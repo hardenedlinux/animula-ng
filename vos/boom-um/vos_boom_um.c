@@ -8,8 +8,8 @@
  * the core is the kernel-tier core: no floating point, no display.
  * Pool size: ANIMULA_BOOM_POOL_KB (default 4096).
  */
-#include "../vos.h"
 #include "../boom/boom_pool.h"
+#include "../vos.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,8 +19,7 @@
 static boom_pool pool;
 static int pool_ready;
 
-static void
-pool_setup (void)
+static void pool_setup (void)
 {
   const char *env = getenv ("ANIMULA_BOOM_POOL_KB");
   size_t kb = env ? (size_t)strtoul (env, NULL, 0) : 4096u;
@@ -31,51 +30,45 @@ pool_setup (void)
   region = mmap (NULL, kb * 1024u, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (region == MAP_FAILED)
-    {
-      fprintf (stderr, "boom-um: cannot reserve pool\n");
-      exit (3);
-    }
+  {
+    fprintf (stderr, "boom-um: cannot reserve pool\n");
+    exit (3);
+  }
   boom_pool_init (&pool, region, kb * 1024u);
   pool_ready = 1;
 }
 
-void *
-os_malloc (size_t size)
+void *os_malloc (size_t size)
 {
   if (!pool_ready)
     pool_setup ();
   return boom_pool_alloc (&pool, size);
 }
 
-void
-os_free (void *ptr)
+void os_free (void *ptr)
 {
   if (pool_ready)
     boom_pool_free (&pool, ptr);
 }
 
-void
-os_write (const char *buf, size_t len)
+void os_write (const char *buf, size_t len)
 {
   (void)fwrite (buf, 1, len, stdout);
 }
 
-void
-os_log (int level, const char *msg)
+void os_log (int level, const char *msg)
 {
   fprintf (stderr, "boom-um[%d]: %s\n", level, msg);
 }
 
-uint64_t
-os_time_ns (void)
+uint64_t os_time_ns (void)
 {
   struct timespec ts;
   clock_gettime (CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
-const char *
-os_platform (void)
+const char *os_platform (void)
 {
   return "boom-um";
 }
@@ -84,14 +77,12 @@ os_platform (void)
 int boom_um_pool_check (void);
 size_t boom_um_pool_used (void);
 
-int
-boom_um_pool_check (void)
+int boom_um_pool_check (void)
 {
   return pool_ready ? boom_pool_check (&pool) : 0;
 }
 
-size_t
-boom_um_pool_used (void)
+size_t boom_um_pool_used (void)
 {
   return pool.used;
 }

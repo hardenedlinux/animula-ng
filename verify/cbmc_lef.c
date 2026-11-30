@@ -8,21 +8,40 @@
 #include <stdlib.h>
 
 #ifndef CBMC_LEN
-#  define CBMC_LEN 40
+#define CBMC_LEN 40
 #endif
 
 uint32_t nondet_u32 (void);
 uint8_t nondet_u8 (void);
 
-void *os_malloc (size_t size) { return malloc (size); }
-void os_free (void *ptr) { free (ptr); }
-void os_write (const char *buf, size_t len) { (void)buf; (void)len; }
-void os_log (int level, const char *msg) { (void)level; (void)msg; }
-uint64_t os_time_ns (void) { return 0; }
-const char *os_platform (void) { return "cbmc"; }
+void *os_malloc (size_t size)
+{
+  return malloc (size);
+}
+void os_free (void *ptr)
+{
+  free (ptr);
+}
+void os_write (const char *buf, size_t len)
+{
+  (void)buf;
+  (void)len;
+}
+void os_log (int level, const char *msg)
+{
+  (void)level;
+  (void)msg;
+}
+uint64_t os_time_ns (void)
+{
+  return 0;
+}
+const char *os_platform (void)
+{
+  return "cbmc";
+}
 
-int
-main (void)
+int main (void)
 {
   uint8_t buf[CBMC_LEN];
   uint32_t len = nondet_u32 ();

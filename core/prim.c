@@ -16,16 +16,15 @@
 /* Budget                                                             */
 /* ---------------------------------------------------------------- */
 
-static an_status
-charge (an_vm *vm, uint32_t n)
+static an_status charge (an_vm *vm, uint32_t n)
 {
   if (vm->unlimited)
     return AN_OK;
   if (vm->budget < n)
-    {
-      vm->budget = 0;
-      return AN_E_BUDGET;
-    }
+  {
+    vm->budget = 0;
+    return AN_E_BUDGET;
+  }
   vm->budget -= n;
   return AN_OK;
 }
@@ -52,75 +51,68 @@ typedef struct num
 } num;
 
 #if !defined(AN_NO_FLOAT)
-static float
-bits_to_float (uint32_t b)
+static float bits_to_float (uint32_t b)
 {
   float f;
   an_memcpy (&f, &b, 4);
   return f;
 }
 
-static uint32_t
-float_to_bits (float f)
+static uint32_t float_to_bits (float f)
 {
   uint32_t b;
   an_memcpy (&b, &f, 4);
   return b;
 }
 
-an_obj
-an_real (double d)
+an_obj an_real (double d)
 {
   return an_mk (AN_T_REAL, 0, float_to_bits ((float)d));
 }
 
-double
-an_real_val (an_obj o)
+double an_real_val (an_obj o)
 {
   return (double)bits_to_float (o.v);
 }
 #endif
 
-bool
-an_is_number (an_obj o)
+bool an_is_number (an_obj o)
 {
   return o.t == AN_T_INT || o.t == AN_T_RAT_POS || o.t == AN_T_RAT_NEG
          || o.t == AN_T_REAL || o.t == AN_T_CPX || o.t == AN_T_CPX_INEXACT;
 }
 
-static bool
-to_num (an_obj o, num *x)
+static bool to_num (an_obj o, num *x)
 {
   an_memset (x, 0, sizeof (*x));
   switch (o.t)
-    {
-    case AN_T_INT:
-      x->k = NK_INT;
-      x->n = (int64_t)an_int_val (o);
-      x->d = 1;
-      return true;
-    case AN_T_RAT_POS:
-    case AN_T_RAT_NEG:
-      x->k = NK_RAT;
-      x->n = (int64_t)(o.v >> 16);
-      x->d = (int64_t)(o.v & 0xFFFFu);
-      if (o.t == AN_T_RAT_NEG)
-        x->n = -x->n;
-      return x->d != 0;
+  {
+  case AN_T_INT:
+    x->k = NK_INT;
+    x->n = (int64_t)an_int_val (o);
+    x->d = 1;
+    return true;
+  case AN_T_RAT_POS:
+  case AN_T_RAT_NEG:
+    x->k = NK_RAT;
+    x->n = (int64_t)(o.v >> 16);
+    x->d = (int64_t)(o.v & 0xFFFFu);
+    if (o.t == AN_T_RAT_NEG)
+      x->n = -x->n;
+    return x->d != 0;
 #if !defined(AN_NO_FLOAT)
-    case AN_T_REAL:
-      x->k = NK_REAL;
-      x->r = an_real_val (o);
-      return true;
+  case AN_T_REAL:
+    x->k = NK_REAL;
+    x->r = an_real_val (o);
+    return true;
 #endif
-    default:
-      return false;
-    }
+  default:
+    return false;
+  }
 }
 
 #if !defined(AN_NO_FLOAT)
-static double
-num_to_double (const num *x)
+static double num_to_double (const num *x)
 {
   if (x->k == NK_REAL)
     return x->r;
@@ -128,8 +120,7 @@ num_to_double (const num *x)
 }
 #endif
 
-static int64_t
-gcd64 (int64_t a, int64_t b)
+static int64_t gcd64 (int64_t a, int64_t b)
 {
   uint32_t guard = 200; /* Euclid on 64-bit values needs < 93 steps */
   if (a < 0)
@@ -138,12 +129,12 @@ gcd64 (int64_t a, int64_t b)
     b = -b;
   /*@ loop variant guard; */
   while (b != 0 && guard > 0u)
-    {
-      int64_t t = a % b;
-      a = b;
-      b = t;
-      guard--;
-    }
+  {
+    int64_t t = a % b;
+    a = b;
+    b = t;
+    guard--;
+  }
   return a;
 }
 
@@ -155,57 +146,56 @@ gcd64 (int64_t a, int64_t b)
  *     builds).  There is no bignum yet.
  * `rat' (a rational took part) is kept for a future wider encoding.
  * `xo' (exact only): kernel tier, never produce inexact results. */
-static an_status
-make_exact (int64_t n, int64_t d, bool rat, bool xo, an_obj *out)
+static an_status make_exact (int64_t n, int64_t d, bool rat, bool xo,
+                             an_obj *out)
 {
   int64_t g, an;
   if (d == 0)
     return AN_E_DIVZERO;
   if (d < 0)
-    {
-      n = -n;
-      d = -d;
-    }
+  {
+    n = -n;
+    d = -d;
+  }
   g = gcd64 (n, d);
   if (g > 1)
-    {
-      n /= g;
-      d /= g;
-    }
+  {
+    n /= g;
+    d /= g;
+  }
   an = n < 0 ? -n : n;
   (void)rat;
   if (d == 1 && n >= INT32_MIN && n <= INT32_MAX)
-    {
-      *out = an_int ((int32_t)n);
-      return AN_OK;
-    }
+  {
+    *out = an_int ((int32_t)n);
+    return AN_OK;
+  }
   if (d != 1 && an <= 0xFFFF && d <= 0xFFFF)
-    {
-      *out = an_mk (n < 0 ? AN_T_RAT_NEG : AN_T_RAT_POS, 0,
-                    ((uint32_t)an << 16) | (uint32_t)d);
-      return AN_OK;
-    }
+  {
+    *out = an_mk (n < 0 ? AN_T_RAT_NEG : AN_T_RAT_POS, 0,
+                  ((uint32_t)an << 16) | (uint32_t)d);
+    return AN_OK;
+  }
 #if !defined(AN_NO_FLOAT)
   if (!xo)
-    {
-      *out = an_real ((double)n / (double)d);
-      return AN_OK;
-    }
+  {
+    *out = an_real ((double)n / (double)d);
+    return AN_OK;
+  }
 #endif
   (void)xo;
   return AN_E_OVERFLOW;
 }
 
 #if !defined(AN_NO_FLOAT)
-static an_status
-from_num (const num *x, bool xo, an_obj *out)
+static an_status from_num (const num *x, bool xo, an_obj *out)
 {
 #if !defined(AN_NO_FLOAT)
   if (x->k == NK_REAL)
-    {
-      *out = an_real (x->r);
-      return AN_OK;
-    }
+  {
+    *out = an_real (x->r);
+    return AN_OK;
+  }
 #endif
   return make_exact (x->n, x->d, x->k == NK_RAT, xo, out);
 }
@@ -219,8 +209,7 @@ enum
   AR_DIV
 };
 
-static an_status
-arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
+static an_status arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
 {
   num x, y, z;
   if (!to_num (a, &x) || !to_num (b, &y))
@@ -228,49 +217,48 @@ arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
   an_memset (&z, 0, sizeof (z));
 #if !defined(AN_NO_FLOAT)
   if (x.k == NK_REAL || y.k == NK_REAL)
+  {
+    double p = num_to_double (&x), q = num_to_double (&y);
+    z.k = NK_REAL;
+    switch (op)
     {
-      double p = num_to_double (&x), q = num_to_double (&y);
-      z.k = NK_REAL;
-      switch (op)
-        {
-        case AR_ADD:
-          z.r = p + q;
-          break;
-        case AR_SUB:
-          z.r = p - q;
-          break;
-        case AR_MUL:
-          z.r = p * q;
-          break;
-        default:
-          z.r = p / q;
-          break;
-        }
-      return from_num (&z, xo, out);
+    case AR_ADD:
+      z.r = p + q;
+      break;
+    case AR_SUB:
+      z.r = p - q;
+      break;
+    case AR_MUL:
+      z.r = p * q;
+      break;
+    default:
+      z.r = p / q;
+      break;
     }
+    return from_num (&z, xo, out);
+  }
 #endif
   /* exact: |n| < 2^31, d < 2^16, so every product fits in 63 bits */
   {
     bool rat = (x.k == NK_RAT || y.k == NK_RAT);
     switch (op)
-      {
-      case AR_ADD:
-        return make_exact (x.n * y.d + y.n * x.d, x.d * y.d, rat, xo, out);
-      case AR_SUB:
-        return make_exact (x.n * y.d - y.n * x.d, x.d * y.d, rat, xo, out);
-      case AR_MUL:
-        return make_exact (x.n * y.n, x.d * y.d, rat, xo, out);
-      default:
-        if (y.n == 0)
-          return AN_E_DIVZERO;
-        return make_exact (x.n * y.d, x.d * y.n, rat, xo, out);
-      }
+    {
+    case AR_ADD:
+      return make_exact (x.n * y.d + y.n * x.d, x.d * y.d, rat, xo, out);
+    case AR_SUB:
+      return make_exact (x.n * y.d - y.n * x.d, x.d * y.d, rat, xo, out);
+    case AR_MUL:
+      return make_exact (x.n * y.n, x.d * y.d, rat, xo, out);
+    default:
+      if (y.n == 0)
+        return AN_E_DIVZERO;
+      return make_exact (x.n * y.d, x.d * y.n, rat, xo, out);
+    }
   }
 }
 
 /* -1, 0, 1; NaN compares as "unordered" -> *unordered = true */
-static an_status
-compare (an_obj a, an_obj b, int *res, bool *unordered)
+static an_status compare (an_obj a, an_obj b, int *res, bool *unordered)
 {
   num x, y;
   *unordered = false;
@@ -278,17 +266,17 @@ compare (an_obj a, an_obj b, int *res, bool *unordered)
     return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
   if (x.k == NK_REAL || y.k == NK_REAL)
+  {
+    double p = num_to_double (&x), q = num_to_double (&y);
+    if (p != p || q != q)
     {
-      double p = num_to_double (&x), q = num_to_double (&y);
-      if (p != p || q != q)
-        {
-          *unordered = true;
-          *res = 0;
-        }
-      else
-        *res = (p < q) ? -1 : (p > q) ? 1 : 0;
-      return AN_OK;
+      *unordered = true;
+      *res = 0;
     }
+    else
+      *res = (p < q) ? -1 : (p > q) ? 1 : 0;
+    return AN_OK;
+  }
 #endif
   {
     int64_t l = x.n * y.d, r = y.n * x.d;
@@ -297,8 +285,7 @@ compare (an_obj a, an_obj b, int *res, bool *unordered)
   return AN_OK;
 }
 
-static int
-sign_of (const num *x)
+static int sign_of (const num *x)
 {
 #if !defined(AN_NO_FLOAT)
   if (x->k == NK_REAL)
@@ -307,8 +294,7 @@ sign_of (const num *x)
   return (x->n > 0) ? 1 : (x->n < 0) ? -1 : 0;
 }
 
-static int64_t
-floor_div (int64_t n, int64_t d)
+static int64_t floor_div (int64_t n, int64_t d)
 {
   int64_t q = n / d;
   if ((n % d != 0) && ((n < 0) != (d < 0)))
@@ -318,8 +304,7 @@ floor_div (int64_t n, int64_t d)
 
 #if !defined(AN_NO_FLOAT)
 /* double rounding helpers without libm */
-static double
-dfloor (double x)
+static double dfloor (double x)
 {
   double t;
   if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0)
@@ -332,22 +317,19 @@ dfloor (double x)
   return t;
 }
 
-static double
-dtrunc (double x)
+static double dtrunc (double x)
 {
   if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0)
     return x;
   return (double)(int64_t)x;
 }
 
-static double
-dceil (double x)
+static double dceil (double x)
 {
   return -dfloor (-x);
 }
 
-static double
-dround_even (double x)
+static double dround_even (double x)
 {
   double f = dfloor (x);
   double diff = x - f;
@@ -365,8 +347,7 @@ dround_even (double x)
 
 #if !defined(AN_NO_FLOAT)
 /* floor(sqrt(n)) for 0 <= n < 2^62, bounded Newton iteration */
-static int64_t
-isqrt64 (int64_t n)
+static int64_t isqrt64 (int64_t n)
 {
   int64_t x, y;
   uint32_t guard = 80;
@@ -376,11 +357,11 @@ isqrt64 (int64_t n)
   y = (x + 1) / 2;
   /*@ loop variant guard; */
   while (y < x && guard > 0u)
-    {
-      x = y;
-      y = (x + n / x) / 2;
-      guard--;
-    }
+  {
+    x = y;
+    y = (x + n / x) / 2;
+    guard--;
+  }
   return x;
 }
 #endif
@@ -393,82 +374,80 @@ enum
   RD_ROUND
 };
 
-static an_status
-round_op (int mode, an_obj a, bool xo, an_obj *out)
+static an_status round_op (int mode, an_obj a, bool xo, an_obj *out)
 {
   num x;
   if (!to_num (a, &x))
     return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
   if (x.k == NK_REAL)
+  {
+    double r = x.r;
+    switch (mode)
     {
-      double r = x.r;
-      switch (mode)
-        {
-        case RD_FLOOR:
-          r = dfloor (r);
-          break;
-        case RD_CEIL:
-          r = dceil (r);
-          break;
-        case RD_TRUNC:
-          r = dtrunc (r);
-          break;
-        default:
-          r = dround_even (r);
-          break;
-        }
-      *out = an_real (r);
-      return AN_OK;
+    case RD_FLOOR:
+      r = dfloor (r);
+      break;
+    case RD_CEIL:
+      r = dceil (r);
+      break;
+    case RD_TRUNC:
+      r = dtrunc (r);
+      break;
+    default:
+      r = dround_even (r);
+      break;
     }
+    *out = an_real (r);
+    return AN_OK;
+  }
 #endif
   {
     int64_t fl = floor_div (x.n, x.d);
     int64_t q = fl;
     switch (mode)
-      {
-      case RD_FLOOR:
-        break;
-      case RD_CEIL:
-        q = (fl * x.d == x.n) ? fl : fl + 1;
-        break;
-      case RD_TRUNC:
-        q = (x.n < 0 && fl * x.d != x.n) ? fl + 1 : fl;
-        break;
-      default:
-        {
-          int64_t rem2 = 2 * (x.n - fl * x.d); /* 2 * fractional part * d */
-          if (rem2 > x.d)
-            q = fl + 1;
-          else if (rem2 == x.d)
-            q = (fl % 2 == 0) ? fl : fl + 1;
-          break;
-        }
-      }
+    {
+    case RD_FLOOR:
+      break;
+    case RD_CEIL:
+      q = (fl * x.d == x.n) ? fl : fl + 1;
+      break;
+    case RD_TRUNC:
+      q = (x.n < 0 && fl * x.d != x.n) ? fl + 1 : fl;
+      break;
+    default:
+    {
+      int64_t rem2 = 2 * (x.n - fl * x.d); /* 2 * fractional part * d */
+      if (rem2 > x.d)
+        q = fl + 1;
+      else if (rem2 == x.d)
+        q = (fl % 2 == 0) ? fl : fl + 1;
+      break;
+    }
+    }
     return make_exact (q, 1, false, xo, out);
   }
 }
 
 /* integer-valued argument for odd?/even?/quotient... */
-static an_status
-int_arg (an_obj a, int64_t *out, bool *inexact)
+static an_status int_arg (an_obj a, int64_t *out, bool *inexact)
 {
   *inexact = false;
   if (a.t == AN_T_INT)
-    {
-      *out = an_int_val (a);
-      return AN_OK;
-    }
+  {
+    *out = an_int_val (a);
+    return AN_OK;
+  }
 #if !defined(AN_NO_FLOAT)
   if (a.t == AN_T_REAL)
-    {
-      double r = an_real_val (a);
-      if (r != r || dfloor (r) != r || r > 9.0e15 || r < -9.0e15)
-        return AN_E_TYPE;
-      *out = (int64_t)r;
-      *inexact = true;
-      return AN_OK;
-    }
+  {
+    double r = an_real_val (a);
+    if (r != r || dfloor (r) != r || r > 9.0e15 || r < -9.0e15)
+      return AN_E_TYPE;
+    *out = (int64_t)r;
+    *inexact = true;
+    return AN_OK;
+  }
 #endif
   return AN_E_TYPE;
 }
@@ -481,8 +460,7 @@ enum
   IQ_TRUNC_QUO
 };
 
-static an_status
-int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
+static an_status int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
 {
   int64_t n, d, r;
   bool ia, ib;
@@ -494,26 +472,26 @@ int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
   if (d == 0)
     return AN_E_DIVZERO;
   switch (op)
-    {
-    case IQ_MODULO:
-      r = n - floor_div (n, d) * d;
-      break;
-    case IQ_REMAINDER:
-      r = n % d;
-      break;
-    case IQ_FLOOR_QUO:
-      r = floor_div (n, d);
-      break;
-    default:
-      r = n / d;
-      break;
-    }
+  {
+  case IQ_MODULO:
+    r = n - floor_div (n, d) * d;
+    break;
+  case IQ_REMAINDER:
+    r = n % d;
+    break;
+  case IQ_FLOOR_QUO:
+    r = floor_div (n, d);
+    break;
+  default:
+    r = n / d;
+    break;
+  }
 #if !defined(AN_NO_FLOAT)
   if (ia || ib)
-    {
-      *out = an_real ((double)r);
-      return AN_OK;
-    }
+  {
+    *out = an_real ((double)r);
+    return AN_OK;
+  }
 #endif
   return make_exact (r, 1, false, xo, out);
 }
@@ -522,8 +500,7 @@ int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
 /* Strings and bytevectors                                            */
 /* ---------------------------------------------------------------- */
 
-static uint32_t
-lit_strlen (const an_vm *vm, uint32_t off)
+static uint32_t lit_strlen (const an_vm *vm, uint32_t off)
 {
   uint32_t i = 0;
   const an_prog *p = vm->prog;
@@ -534,60 +511,55 @@ lit_strlen (const an_vm *vm, uint32_t off)
 }
 
 /* Byte sequences shared by strings and bytevectors. */
-uint32_t
-an_seq_len (const an_vm *vm, an_obj o)
+uint32_t an_seq_len (const an_vm *vm, an_obj o)
 {
   switch (o.t)
-    {
-    case AN_T_STRING:
-    case AN_T_SYMBOL:
-    case AN_T_KEYWORD:
-      return lit_strlen (vm, o.v);
-    case AN_T_BV:
-      return o.x;
-    case AN_T_MSTRING:
-    case AN_T_MBV:
-      return an_heap_word (vm, o.v, AN_BYTES_W_LEN);
-    default:
-      return 0;
-    }
+  {
+  case AN_T_STRING:
+  case AN_T_SYMBOL:
+  case AN_T_KEYWORD:
+    return lit_strlen (vm, o.v);
+  case AN_T_BV:
+    return o.x;
+  case AN_T_MSTRING:
+  case AN_T_MBV:
+    return an_heap_word (vm, o.v, AN_BYTES_W_LEN);
+  default:
+    return 0;
+  }
 }
 
-uint8_t
-an_seq_byte (const an_vm *vm, an_obj o, uint32_t i)
+uint8_t an_seq_byte (const an_vm *vm, an_obj o, uint32_t i)
 {
   switch (o.t)
-    {
-    case AN_T_STRING:
-    case AN_T_SYMBOL:
-    case AN_T_KEYWORD:
-    case AN_T_BV:
-      if (o.v + i < vm->prog->body_len)
-        return vm->prog->body[o.v + i];
-      return 0;
-    case AN_T_MSTRING:
-    case AN_T_MBV:
-      return an_heap_byte (vm, o.v, i);
-    default:
-      return 0;
-    }
+  {
+  case AN_T_STRING:
+  case AN_T_SYMBOL:
+  case AN_T_KEYWORD:
+  case AN_T_BV:
+    if (o.v + i < vm->prog->body_len)
+      return vm->prog->body[o.v + i];
+    return 0;
+  case AN_T_MSTRING:
+  case AN_T_MBV:
+    return an_heap_byte (vm, o.v, i);
+  default:
+    return 0;
+  }
 }
 
-static bool
-is_bv (an_obj o)
+static bool is_bv (an_obj o)
 {
   return o.t == AN_T_BV || o.t == AN_T_MBV;
 }
 
-static bool
-is_str (an_obj o)
+static bool is_str (an_obj o)
 {
   return o.t == AN_T_STRING || o.t == AN_T_MSTRING;
 }
 
 /* allocate a mutable bytes object of `len' bytes, type t */
-static an_status
-new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out)
+static an_status new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out)
 {
   uint32_t ref;
   if (len > 0xFFFFu)
@@ -600,20 +572,17 @@ new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out)
   return AN_OK;
 }
 
-static an_status
-index_arg (an_obj o, uint32_t limit, uint32_t *out)
+static an_status index_arg (an_obj o, uint32_t limit, uint32_t *out)
 {
-  if (o.t != AN_T_INT || an_int_val (o) < 0
-      || (uint32_t)an_int_val (o) > limit)
+  if (o.t != AN_T_INT || an_int_val (o) < 0 || (uint32_t)an_int_val (o) > limit)
     return AN_E_RANGE;
   *out = (uint32_t)an_int_val (o);
   return AN_OK;
 }
 
 /* copy [start,end) of src into dst at `at' (dst mutable, ranges checked) */
-static an_status
-seq_copy (an_vm *vm, an_obj dst, uint32_t at, an_obj src, uint32_t start,
-          uint32_t end)
+static an_status seq_copy (an_vm *vm, an_obj dst, uint32_t at, an_obj src,
+                           uint32_t start, uint32_t end)
 {
   uint32_t i, n = end - start;
   uint32_t dlen = an_seq_len (vm, dst);
@@ -624,24 +593,24 @@ seq_copy (an_vm *vm, an_obj dst, uint32_t at, an_obj src, uint32_t start,
   if (st != AN_OK)
     return st;
   if (dst.v == src.v && at > start && dst.t == src.t)
-    {
-      /* overlapping, copy backwards */
-      /*@ loop variant i; */
-      for (i = n; i > 0u; i--)
-        an_heap_set_byte (vm, dst.v, at + i - 1u,
-                          an_seq_byte (vm, src, start + i - 1u));
-    }
+  {
+    /* overlapping, copy backwards */
+    /*@ loop variant i; */
+    for (i = n; i > 0u; i--)
+      an_heap_set_byte (vm, dst.v, at + i - 1u,
+                        an_seq_byte (vm, src, start + i - 1u));
+  }
   else
-    {
-      /*@ loop variant n - i; */
-      for (i = 0; i < n; i++)
-        an_heap_set_byte (vm, dst.v, at + i, an_seq_byte (vm, src, start + i));
-    }
+  {
+    /*@ loop variant n - i; */
+    for (i = 0; i < n; i++)
+      an_heap_set_byte (vm, dst.v, at + i, an_seq_byte (vm, src, start + i));
+  }
   return AN_OK;
 }
 
-static an_status
-seq_sub (an_vm *vm, uint8_t t, an_obj src, an_obj s, an_obj e, an_obj *out)
+static an_status seq_sub (an_vm *vm, uint8_t t, an_obj src, an_obj s, an_obj e,
+                          an_obj *out)
 {
   uint32_t len = an_seq_len (vm, src), start, end;
   an_status st = index_arg (s, len, &start);
@@ -657,8 +626,8 @@ seq_sub (an_vm *vm, uint8_t t, an_obj src, an_obj s, an_obj e, an_obj *out)
   return seq_copy (vm, *out, 0, src, start, end);
 }
 
-static an_status
-seq_append (an_vm *vm, uint8_t t, an_obj a, an_obj b, an_obj *out)
+static an_status seq_append (an_vm *vm, uint8_t t, an_obj a, an_obj b,
+                             an_obj *out)
 {
   uint32_t la = an_seq_len (vm, a), lb = an_seq_len (vm, b);
   an_status st = new_bytes (vm, t, la + lb, out);
@@ -674,18 +643,17 @@ seq_append (an_vm *vm, uint8_t t, an_obj a, an_obj b, an_obj *out)
 /* Lists                                                              */
 /* ---------------------------------------------------------------- */
 
-an_status
-an_cons (an_vm *vm, an_obj car, an_obj cdr, an_obj *out)
+an_status an_cons (an_vm *vm, an_obj car, an_obj cdr, an_obj *out)
 {
   uint32_t ref;
   /* car/cdr may be the only references: keep them rooted across GC */
   if (!an_push_root (vm, car))
     return AN_E_INTERNAL;
   if (!an_push_root (vm, cdr))
-    {
-      an_pop_roots (vm, 1);
-      return AN_E_INTERNAL;
-    }
+  {
+    an_pop_roots (vm, 1);
+    return AN_E_INTERNAL;
+  }
   ref = an_alloc (vm, AN_HK_PAIR, 4);
   an_pop_roots (vm, 2);
   if (ref == 0u)
@@ -696,111 +664,106 @@ an_cons (an_vm *vm, an_obj car, an_obj cdr, an_obj *out)
   return AN_OK;
 }
 
-an_obj
-an_car (const an_vm *vm, an_obj p)
+an_obj an_car (const an_vm *vm, an_obj p)
 {
   return an_heap_get (vm, p.v, 0);
 }
 
-an_obj
-an_cdr (const an_vm *vm, an_obj p)
+an_obj an_cdr (const an_vm *vm, an_obj p)
 {
   return an_heap_get (vm, p.v, 2);
 }
 
-static an_status
-list_tail (an_vm *vm, an_obj l, uint32_t k, an_obj *out)
+static an_status list_tail (an_vm *vm, an_obj l, uint32_t k, an_obj *out)
 {
   uint32_t i;
   /*@ loop variant k - i; */
   for (i = 0; i < k; i++)
-    {
-      an_status st = charge (vm, 1);
-      if (st != AN_OK)
-        return st;
-      if (l.t != AN_T_PAIR)
-        return AN_E_RANGE;
-      l = an_cdr (vm, l);
-    }
+  {
+    an_status st = charge (vm, 1);
+    if (st != AN_OK)
+      return st;
+    if (l.t != AN_T_PAIR)
+      return AN_E_RANGE;
+    l = an_cdr (vm, l);
+  }
   *out = l;
   return AN_OK;
 }
 
 /* proper-list check with cycle detection; bounded by heap size */
-static bool
-is_list (an_vm *vm, an_obj l)
+static bool is_list (an_vm *vm, an_obj l)
 {
   an_obj slow = l;
   uint32_t guard = vm->heap_words;
   /*@ loop variant guard; */
   while (guard > 0u)
-    {
-      guard--;
-      if (l.t == AN_T_NULL)
-        return true;
-      if (l.t != AN_T_PAIR)
-        return false;
-      l = an_cdr (vm, l);
-      if (l.t == AN_T_NULL)
-        return true;
-      if (l.t != AN_T_PAIR)
-        return false;
-      l = an_cdr (vm, l);
-      slow = an_cdr (vm, slow);
-      if (l.t == AN_T_PAIR && l.v == slow.v)
-        return false;
-    }
+  {
+    guard--;
+    if (l.t == AN_T_NULL)
+      return true;
+    if (l.t != AN_T_PAIR)
+      return false;
+    l = an_cdr (vm, l);
+    if (l.t == AN_T_NULL)
+      return true;
+    if (l.t != AN_T_PAIR)
+      return false;
+    l = an_cdr (vm, l);
+    slow = an_cdr (vm, slow);
+    if (l.t == AN_T_PAIR && l.v == slow.v)
+      return false;
+  }
   return false;
 }
 
 /* (append a b): copy a, share b */
-static an_status
-append2 (an_vm *vm, an_obj a, an_obj b, an_obj *out)
+static an_status append2 (an_vm *vm, an_obj a, an_obj b, an_obj *out)
 {
   an_obj head = an_null (), tail = an_null ();
   uint32_t guard = vm->heap_words;
   an_status st = AN_OK;
 
   if (a.t == AN_T_NULL)
-    {
-      *out = b;
-      return AN_OK;
-    }
+  {
+    *out = b;
+    return AN_OK;
+  }
   if (!an_push_root (vm, a) || !an_push_root (vm, b))
     return AN_E_INTERNAL;
   if (!an_push_root (vm, an_null ()))
-    {
-      an_pop_roots (vm, 2);
-      return AN_E_INTERNAL;
-    }
+  {
+    an_pop_roots (vm, 2);
+    return AN_E_INTERNAL;
+  }
   /*@ loop variant guard; */
   while (a.t == AN_T_PAIR && guard > 0u)
+  {
+    an_obj cell;
+    guard--;
+    st = charge (vm, 1);
+    if (st != AN_OK)
+      break;
+    st = an_cons (vm, an_car (vm, a), an_null (), &cell);
+    if (st != AN_OK)
+      break;
+    if (head.t == AN_T_NULL)
     {
-      an_obj cell;
-      guard--;
-      st = charge (vm, 1);
-      if (st != AN_OK)
-        break;
-      st = an_cons (vm, an_car (vm, a), an_null (), &cell);
-      if (st != AN_OK)
-        break;
-      if (head.t == AN_T_NULL)
-        {
-          head = cell;
-          vm->roots[vm->nroots - 1u] = head;
-        }
-      else
-        an_heap_set (vm, tail.v, 2, cell);
-      tail = cell;
-      a = an_cdr (vm, a);
+      head = cell;
+      vm->roots[vm->nroots - 1u] = head;
     }
+    else
+      an_heap_set (vm, tail.v, 2, cell);
+    tail = cell;
+    a = an_cdr (vm, a);
+  }
   if (st == AN_OK && a.t != AN_T_NULL)
     st = AN_E_TYPE;
   if (st == AN_OK)
-    {
-      an_heap_set (vm, tail.v, 2, b);
-      *out = head;
-    }
+  {
+    an_heap_set (vm, tail.v, 2, b);
+    *out = head;
+  }
   an_pop_roots (vm, 3);
   return st;
 }
@@ -809,26 +772,24 @@ append2 (an_vm *vm, an_obj a, an_obj b, an_obj *out)
 /* Equivalence                                                        */
 /* ---------------------------------------------------------------- */
 
-bool
-an_eqv (an_obj a, an_obj b)
+bool an_eqv (an_obj a, an_obj b)
 {
   if (a.t != b.t)
     return false;
   switch (a.t)
-    {
-    case AN_T_NULL:
-    case AN_T_NONE:
-      return true;
-    case AN_T_PROC:
-      return a.v == b.v;
-    default:
-      return a.v == b.v && a.x == b.x;
-    }
+  {
+  case AN_T_NULL:
+  case AN_T_NONE:
+    return true;
+  case AN_T_PROC:
+    return a.v == b.v;
+  default:
+    return a.v == b.v && a.x == b.x;
+  }
 }
 
 /* equal?: iterative, explicit bounded work stack */
-bool
-an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
+bool an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
 {
   /* work stack lives in the VM context: keeps kernel stack frames small */
   an_obj *sa = vm->eq_a, *sb = vm->eq_b;
@@ -839,66 +800,66 @@ an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
   *st = AN_OK;
   /*@ loop variant (vm->budget); */
   while (n > 0u)
+  {
+    an_obj x, y;
+    *st = charge (vm, 1);
+    if (*st != AN_OK)
+      return false;
+    n--;
+    x = sa[n];
+    y = sb[n];
+    if (x.t == AN_T_PAIR && y.t == AN_T_PAIR)
     {
-      an_obj x, y;
-      *st = charge (vm, 1);
-      if (*st != AN_OK)
+      if (x.v == y.v)
+        continue;
+      if (n + 2u > AN_EQUAL_DEPTH)
+      {
+        *st = AN_E_RANGE;
         return false;
-      n--;
-      x = sa[n];
-      y = sb[n];
-      if (x.t == AN_T_PAIR && y.t == AN_T_PAIR)
-        {
-          if (x.v == y.v)
-            continue;
-          if (n + 2u > AN_EQUAL_DEPTH)
-            {
-              *st = AN_E_RANGE;
-              return false;
-            }
-          sa[n] = an_cdr (vm, x);
-          sb[n] = an_cdr (vm, y);
-          n++;
-          sa[n] = an_car (vm, x);
-          sb[n] = an_car (vm, y);
-          n++;
-          continue;
-        }
-      if (x.t == AN_T_VECTOR && y.t == AN_T_VECTOR)
-        {
-          uint32_t i;
-          if (x.x != y.x)
-            return false;
-          if (x.v == y.v)
-            continue;
-          if (n + x.x > AN_EQUAL_DEPTH)
-            {
-              *st = AN_E_RANGE;
-              return false;
-            }
-          /*@ loop variant x.x - i; */
-          for (i = 0; i < x.x; i++)
-            {
-              sa[n] = an_heap_get (vm, x.v, 2u * i);
-              sb[n] = an_heap_get (vm, y.v, 2u * i);
-              n++;
-            }
-          continue;
-        }
-      if ((is_str (x) && is_str (y)) || (is_bv (x) && is_bv (y)))
-        {
-          uint32_t i, l = an_seq_len (vm, x);
-          if (l != an_seq_len (vm, y))
-            return false;
-          /*@ loop variant l - i; */
-          for (i = 0; i < l; i++)
-            if (an_seq_byte (vm, x, i) != an_seq_byte (vm, y, i))
-              return false;
-          continue;
-        }
-      if (!an_eqv (x, y))
-        return false;
+      }
+      sa[n] = an_cdr (vm, x);
+      sb[n] = an_cdr (vm, y);
+      n++;
+      sa[n] = an_car (vm, x);
+      sb[n] = an_car (vm, y);
+      n++;
+      continue;
     }
+    if (x.t == AN_T_VECTOR && y.t == AN_T_VECTOR)
+    {
+      uint32_t i;
+      if (x.x != y.x)
+        return false;
+      if (x.v == y.v)
+        continue;
+      if (n + x.x > AN_EQUAL_DEPTH)
+      {
+        *st = AN_E_RANGE;
+        return false;
+      }
+      /*@ loop variant x.x - i; */
+      for (i = 0; i < x.x; i++)
+      {
+        sa[n] = an_heap_get (vm, x.v, 2u * i);
+        sb[n] = an_heap_get (vm, y.v, 2u * i);
+        n++;
+      }
+      continue;
+    }
+    if ((is_str (x) && is_str (y)) || (is_bv (x) && is_bv (y)))
+    {
+      uint32_t i, l = an_seq_len (vm, x);
+      if (l != an_seq_len (vm, y))
+        return false;
+      /*@ loop variant l - i; */
+      for (i = 0; i < l; i++)
+        if (an_seq_byte (vm, x, i) != an_seq_byte (vm, y, i))
+          return false;
+      continue;
+    }
+    if (!an_eqv (x, y))
+      return false;
+  }
   return true;
 }
 
@@ -906,51 +867,118 @@ an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
 /* Dispatch                                                           */
 /* ---------------------------------------------------------------- */
 
-bool
-an_prim_implemented (uint16_t pn)
+bool an_prim_implemented (uint16_t pn)
 {
   switch (pn)
-    {
-    case 0:  case 1:  case 2:  case 3:  case 4:  case 5:
-    case 8:  case 9:  case 10: case 11: case 12: case 13: case 14:
-    case 16: case 17: case 20: case 21: case 22: case 23: case 24: case 25:
-    case 31: case 32: case 33: case 37: case 40: case 41: case 46:
-    case 55: case 56: case 57: case 58: case 59: case 60: case 61: case 62:
-    case 63: case 64: case 65: case 66: case 67: case 68: case 69:
-    case 71: case 72: case 73: case 74: case 75: case 76: case 77: case 78:
-    case 80: case 82: case 83: case 84: case 86: case 87: case 89: case 90:
-    case 91: case 92: case 93: case 94: case 95: case 96:
-    case 97: case 98: case 99: case 100: case 101: case 102: case 105:
-    case 108: case 110: case 111: case 112: case 113: case 114: case 115:
-    case 116: case 117: case 118:
-      return true;
+  {
+  case 0:
+  case 1:
+  case 2:
+  case 3:
+  case 4:
+  case 5:
+  case 8:
+  case 9:
+  case 10:
+  case 11:
+  case 12:
+  case 13:
+  case 14:
+  case 16:
+  case 17:
+  case 20:
+  case 21:
+  case 22:
+  case 23:
+  case 24:
+  case 25:
+  case 31:
+  case 32:
+  case 33:
+  case 37:
+  case 40:
+  case 41:
+  case 46:
+  case 55:
+  case 56:
+  case 57:
+  case 58:
+  case 59:
+  case 60:
+  case 61:
+  case 62:
+  case 63:
+  case 64:
+  case 65:
+  case 66:
+  case 67:
+  case 68:
+  case 69:
+  case 71:
+  case 72:
+  case 73:
+  case 74:
+  case 75:
+  case 76:
+  case 77:
+  case 78:
+  case 80:
+  case 82:
+  case 83:
+  case 84:
+  case 86:
+  case 87:
+  case 89:
+  case 90:
+  case 91:
+  case 92:
+  case 93:
+  case 94:
+  case 95:
+  case 96:
+  case 97:
+  case 98:
+  case 99:
+  case 100:
+  case 101:
+  case 102:
+  case 105:
+  case 108:
+  case 110:
+  case 111:
+  case 112:
+  case 113:
+  case 114:
+  case 115:
+  case 116:
+  case 117:
+  case 118:
+    return true;
 #if !defined(AN_KERNEL)
-    case 6:  /* display */
-    case 7:  /* apply */
-    case 18: /* for-each */
-    case 19: /* map */
-    case 45: /* with-exception-handler */
-      return true;
+  case 6:  /* display */
+  case 7:  /* apply */
+  case 18: /* for-each */
+  case 19: /* map */
+  case 45: /* with-exception-handler */
+    return true;
 #endif
 #if !defined(AN_NO_FLOAT)
-    case 103: /* sqrt */
-      return true;
+  case 103: /* sqrt */
+    return true;
 #endif
-    default:
-      return false;
-    }
+  default:
+    return false;
+  }
 }
 
-static an_obj
-type_pred (an_obj o, uint8_t t)
+static an_obj type_pred (an_obj o, uint8_t t)
 {
   return an_bool (o.t == t);
 }
 
 /* Run primitive pn on args[0..arity).  Arguments stay on the stack (and
  * therefore rooted) until the caller pops them. */
-an_status
-an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
+an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
 {
   an_obj a = args[0], b = args[1], c = args[2];
   an_status st = AN_OK;
@@ -961,486 +989,486 @@ an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
 
   *out = an_unspec ();
   switch (pn)
-    {
-    case 2:
-      return arith (AR_ADD, a, b, xo, out);
-    case 3:
-      return arith (AR_SUB, a, b, xo, out);
-    case 4:
-      return arith (AR_MUL, a, b, xo, out);
-    case 5:
-      return arith (AR_DIV, a, b, xo, out);
+  {
+  case 2:
+    return arith (AR_ADD, a, b, xo, out);
+  case 3:
+    return arith (AR_SUB, a, b, xo, out);
+  case 4:
+    return arith (AR_MUL, a, b, xo, out);
+  case 5:
+    return arith (AR_DIV, a, b, xo, out);
 #if !defined(AN_KERNEL)
-    case 6:
-      st = an_display (vm, a);
-      *out = an_unspec ();
+  case 6:
+    st = an_display (vm, a);
+    *out = an_unspec ();
+    return st;
+#endif
+  case 8:
+    *out = an_bool (an_is_false (a));
+    return AN_OK;
+  case 9:
+  case 10:
+  case 11:
+  case 12:
+  case 13:
+    st = compare (a, b, &cmp, &unord);
+    if (st != AN_OK)
       return st;
-#endif
-    case 8:
-      *out = an_bool (an_is_false (a));
-      return AN_OK;
-    case 9:
-    case 10:
-    case 11:
-    case 12:
-    case 13:
-      st = compare (a, b, &cmp, &unord);
-      if (st != AN_OK)
-        return st;
-      if (unord)
-        *out = an_false ();
-      else
-        switch (pn)
-          {
-          case 9:
-            *out = an_bool (cmp == 0);
-            break;
-          case 10:
-            *out = an_bool (cmp < 0);
-            break;
-          case 11:
-            *out = an_bool (cmp > 0);
-            break;
-          case 12:
-            *out = an_bool (cmp <= 0);
-            break;
-          default:
-            *out = an_bool (cmp >= 0);
-            break;
-          }
-      return AN_OK;
-    case 16:
-      return int_div (IQ_MODULO, a, b, xo, out);
-    case 17:
-      return int_div (IQ_REMAINDER, a, b, xo, out);
-    case 20:
+    if (unord)
+      *out = an_false ();
+    else
+      switch (pn)
       {
-        uint32_t k;
-        an_obj t;
-        if (b.t != AN_T_INT || an_int_val (b) < 0)
-          return AN_E_RANGE;
-        k = (uint32_t)an_int_val (b);
-        st = list_tail (vm, a, k, &t);
-        if (st != AN_OK)
-          return st;
-        if (t.t != AN_T_PAIR)
-          return AN_E_RANGE;
-        *out = an_car (vm, t);
-        return AN_OK;
+      case 9:
+        *out = an_bool (cmp == 0);
+        break;
+      case 10:
+        *out = an_bool (cmp < 0);
+        break;
+      case 11:
+        *out = an_bool (cmp > 0);
+        break;
+      case 12:
+        *out = an_bool (cmp <= 0);
+        break;
+      default:
+        *out = an_bool (cmp >= 0);
+        break;
       }
-    case 21:
-      {
-        uint32_t k;
-        an_obj t;
-        if (b.t != AN_T_INT || an_int_val (b) < 0)
-          return AN_E_RANGE;
-        k = (uint32_t)an_int_val (b);
-        st = list_tail (vm, a, k, &t);
-        if (st != AN_OK)
-          return st;
-        if (t.t != AN_T_PAIR)
-          return AN_E_RANGE;
-        an_heap_set (vm, t.v, 0, c);
-        return AN_OK;
-      }
-    case 22:
-      return append2 (vm, a, b, out);
-    case 23:
-    case 24:
-      *out = an_bool (an_eqv (a, b));
-      return AN_OK;
-    case 25:
-      *out = an_bool (an_equal (vm, a, b, &st));
+    return AN_OK;
+  case 16:
+    return int_div (IQ_MODULO, a, b, xo, out);
+  case 17:
+    return int_div (IQ_REMAINDER, a, b, xo, out);
+  case 20:
+  {
+    uint32_t k;
+    an_obj t;
+    if (b.t != AN_T_INT || an_int_val (b) < 0)
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (b);
+    st = list_tail (vm, a, k, &t);
+    if (st != AN_OK)
       return st;
-    case 31:
-      return an_cons (vm, a, b, out);
-    case 32:
-      if (a.t != AN_T_PAIR)
+    if (t.t != AN_T_PAIR)
+      return AN_E_RANGE;
+    *out = an_car (vm, t);
+    return AN_OK;
+  }
+  case 21:
+  {
+    uint32_t k;
+    an_obj t;
+    if (b.t != AN_T_INT || an_int_val (b) < 0)
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (b);
+    st = list_tail (vm, a, k, &t);
+    if (st != AN_OK)
+      return st;
+    if (t.t != AN_T_PAIR)
+      return AN_E_RANGE;
+    an_heap_set (vm, t.v, 0, c);
+    return AN_OK;
+  }
+  case 22:
+    return append2 (vm, a, b, out);
+  case 23:
+  case 24:
+    *out = an_bool (an_eqv (a, b));
+    return AN_OK;
+  case 25:
+    *out = an_bool (an_equal (vm, a, b, &st));
+    return st;
+  case 31:
+    return an_cons (vm, a, b, out);
+  case 32:
+    if (a.t != AN_T_PAIR)
+      return AN_E_TYPE;
+    *out = an_car (vm, a);
+    return AN_OK;
+  case 33:
+    if (a.t != AN_T_PAIR)
+      return AN_E_TYPE;
+    *out = an_cdr (vm, a);
+    return AN_OK;
+  case 37: /* list->string */
+  {
+    uint32_t len = 0, i;
+    an_obj l = a;
+    uint32_t guard = vm->heap_words;
+    /*@ loop variant guard; */
+    while (l.t == AN_T_PAIR && guard > 0u)
+    {
+      if (an_car (vm, l).t != AN_T_CHAR)
         return AN_E_TYPE;
-      *out = an_car (vm, a);
-      return AN_OK;
-    case 33:
-      if (a.t != AN_T_PAIR)
-        return AN_E_TYPE;
-      *out = an_cdr (vm, a);
-      return AN_OK;
-    case 37: /* list->string */
-      {
-        uint32_t len = 0, i;
-        an_obj l = a;
-        uint32_t guard = vm->heap_words;
-        /*@ loop variant guard; */
-        while (l.t == AN_T_PAIR && guard > 0u)
-          {
-            if (an_car (vm, l).t != AN_T_CHAR)
-              return AN_E_TYPE;
-            len++;
-            guard--;
-            l = an_cdr (vm, l);
-          }
-        if (l.t != AN_T_NULL)
-          return AN_E_TYPE;
-        st = charge (vm, len);
-        if (st == AN_OK)
-          st = new_bytes (vm, AN_T_MSTRING, len, out);
-        if (st != AN_OK)
-          return st;
-        l = a;
-        /*@ loop variant len - i; */
-        for (i = 0; i < len; i++)
-          {
-            an_heap_set_byte (vm, out->v, i, (uint8_t)an_car (vm, l).v);
-            l = an_cdr (vm, l);
-          }
-        return AN_OK;
-      }
-    case 40:
-      *out = type_pred (a, AN_T_NULL);
-      return AN_OK;
-    case 41:
-      *out = type_pred (a, AN_T_PAIR);
-      return AN_OK;
-    case 46:
-      return AN_E_INTERNAL; /* raise: handled in interp.c */
-    case 55:
-      *out = an_bool (is_list (vm, a));
-      return AN_OK;
-    case 56:
-      *out = an_bool (is_str (a));
-      return AN_OK;
-    case 57:
-      *out = type_pred (a, AN_T_CHAR);
-      return AN_OK;
-    case 58:
-      *out = type_pred (a, AN_T_KEYWORD);
-      return AN_OK;
-    case 59:
-      *out = type_pred (a, AN_T_SYMBOL);
-      return AN_OK;
-    case 60:
-      *out = an_bool (a.t == AN_T_PROC || a.t == AN_T_CLOSURE
-                      || a.t == AN_T_PRIM);
-      return AN_OK;
-    case 61:
-      *out = type_pred (a, AN_T_PRIM);
-      return AN_OK;
-    case 62:
-      *out = type_pred (a, AN_T_BOOL);
-      return AN_OK;
-    case 63: /* number? */
-    case 67: /* complex? */
-      *out = an_bool (an_is_number (a));
-      return AN_OK;
-    case 64: /* integer? */
-      {
-        int64_t iv;
-        bool inex;
-        *out = an_bool (int_arg (a, &iv, &inex) == AN_OK);
-        return AN_OK;
-      }
-    case 65: /* real? */
-      *out = an_bool (an_is_number (a) && a.t != AN_T_CPX
-                      && a.t != AN_T_CPX_INEXACT);
-      return AN_OK;
-    case 66: /* rational? */
-      if (a.t == AN_T_INT || a.t == AN_T_RAT_POS || a.t == AN_T_RAT_NEG)
-        *out = an_true ();
-#if !defined(AN_NO_FLOAT)
-      else if (a.t == AN_T_REAL)
-        {
-          double r = an_real_val (a);
-          *out = an_bool (r == r && r - r == 0.0);
-        }
-#endif
-      else
-        *out = an_false ();
-      return AN_OK;
-    case 68: /* exact? */
-    case 69: /* inexact? */
-      if (!an_is_number (a))
-        return AN_E_TYPE;
-      {
-        bool inexact = (a.t == AN_T_REAL || a.t == AN_T_CPX_INEXACT);
-        *out = an_bool (pn == 68 ? !inexact : inexact);
-      }
-      return AN_OK;
-    case 71:
-      *out = an_bool (is_bv (a));
-      return AN_OK;
-    case 72: /* %make-bytevector k fill */
-    case 108: /* %make-string k char */
-      {
-        uint32_t k, i;
-        uint8_t fill;
-        if (a.t != AN_T_INT || an_int_val (a) < 0 || an_int_val (a) > 0xFFFF)
-          return AN_E_RANGE;
-        k = (uint32_t)an_int_val (a);
-        if (pn == 72)
-          {
-            if (b.t != AN_T_INT || an_int_val (b) < 0 || an_int_val (b) > 255)
-              return AN_E_RANGE;
-          }
-        else if (b.t != AN_T_CHAR)
-          return AN_E_TYPE;
-        fill = (uint8_t)b.v;
-        st = charge (vm, k);
-        if (st == AN_OK)
-          st = new_bytes (vm, pn == 72 ? AN_T_MBV : AN_T_MSTRING, k, out);
-        if (st != AN_OK)
-          return st;
-        /*@ loop variant k - i; */
-        for (i = 0; i < k; i++)
-          an_heap_set_byte (vm, out->v, i, fill);
-        return AN_OK;
-      }
-    case 73:
-      if (!is_bv (a))
-        return AN_E_TYPE;
-      *out = an_int ((int32_t)an_seq_len (vm, a));
-      return AN_OK;
-    case 74: /* bytevector-u8-ref */
-    case 111: /* string-ref */
-      {
-        uint32_t k, len;
-        if (pn == 74 ? !is_bv (a) : !is_str (a))
-          return AN_E_TYPE;
-        len = an_seq_len (vm, a);
-        if (b.t != AN_T_INT || an_int_val (b) < 0
-            || (uint32_t)an_int_val (b) >= len)
-          return AN_E_RANGE;
-        k = (uint32_t)an_int_val (b);
-        if (pn == 74)
-          *out = an_int ((int32_t)an_seq_byte (vm, a, k));
-        else
-          *out = an_mk (AN_T_CHAR, 0, an_seq_byte (vm, a, k));
-        return AN_OK;
-      }
-    case 75: /* bytevector-u8-set! */
-    case 112: /* string-set! */
-      {
-        uint32_t k;
-        uint8_t val;
-        if (a.t != (pn == 75 ? AN_T_MBV : AN_T_MSTRING))
-          return AN_E_TYPE;
-        if (b.t != AN_T_INT || an_int_val (b) < 0
-            || (uint32_t)an_int_val (b) >= an_seq_len (vm, a))
-          return AN_E_RANGE;
-        k = (uint32_t)an_int_val (b);
-        if (pn == 75)
-          {
-            if (c.t != AN_T_INT || an_int_val (c) < 0 || an_int_val (c) > 255)
-              return AN_E_RANGE;
-          }
-        else if (c.t != AN_T_CHAR)
-          return AN_E_TYPE;
-        val = (uint8_t)c.v;
-        an_heap_set_byte (vm, a.v, k, val);
-        return AN_OK;
-      }
-    case 76: /* %bytevector-copy bv start end */
-    case 116: /* %string-copy s start end */
-      if (pn == 76 ? !is_bv (a) : !is_str (a))
-        return AN_E_TYPE;
-      return seq_sub (vm, pn == 76 ? AN_T_MBV : AN_T_MSTRING, a, b, c, out);
-    case 114: /* substring s start end */
-      if (!is_str (a))
-        return AN_E_TYPE;
-      return seq_sub (vm, AN_T_MSTRING, a, b, c, out);
-    case 77: /* %bytevector-copy! to at from start end */
-    case 117: /* %string-copy! */
-      {
-        an_obj to = args[0], at = args[1], from = args[2];
-        uint32_t ati, s, e, flen;
-        if (to.t != (pn == 77 ? AN_T_MBV : AN_T_MSTRING)
-            || (pn == 77 ? !is_bv (from) : !is_str (from)))
-          return AN_E_TYPE;
-        flen = an_seq_len (vm, from);
-        st = index_arg (at, an_seq_len (vm, to), &ati);
-        if (st == AN_OK)
-          st = index_arg (args[3], flen, &s);
-        if (st == AN_OK)
-          st = index_arg (args[4], flen, &e);
-        if (st != AN_OK)
-          return st;
-        return seq_copy (vm, to, ati, from, s, e);
-      }
-    case 78:
-      if (!is_bv (a) || !is_bv (b))
-        return AN_E_TYPE;
-      return seq_append (vm, AN_T_MBV, a, b, out);
-    case 115:
-      if (!is_str (a) || !is_str (b))
-        return AN_E_TYPE;
-      return seq_append (vm, AN_T_MSTRING, a, b, out);
-    case 118: /* %string-fill! s char start end */
-      {
-        uint32_t s, e, i, len;
-        if (a.t != AN_T_MSTRING || b.t != AN_T_CHAR)
-          return AN_E_TYPE;
-        len = an_seq_len (vm, a);
-        st = index_arg (c, len, &s);
-        if (st == AN_OK)
-          st = index_arg (args[3], len, &e);
-        if (st == AN_OK && s > e)
-          st = AN_E_RANGE;
-        if (st == AN_OK)
-          st = charge (vm, e - s);
-        if (st != AN_OK)
-          return st;
-        /*@ loop variant e - i; */
-        for (i = s; i < e; i++)
-          an_heap_set_byte (vm, a.v, i, (uint8_t)b.v);
-        return AN_OK;
-      }
-    case 110:
-      if (!is_str (a))
-        return AN_E_TYPE;
-      *out = an_int ((int32_t)an_seq_len (vm, a));
-      return AN_OK;
-    case 113:
-      {
-        uint32_t i, l;
-        if (!is_str (a) || !is_str (b))
-          return AN_E_TYPE;
-        l = an_seq_len (vm, a);
-        *out = an_false ();
-        if (l != an_seq_len (vm, b))
-          return AN_OK;
-        st = charge (vm, l);
-        if (st != AN_OK)
-          return st;
-        /*@ loop variant l - i; */
-        for (i = 0; i < l; i++)
-          if (an_seq_byte (vm, a, i) != an_seq_byte (vm, b, i))
-            return AN_OK;
-        *out = an_true ();
-        return AN_OK;
-      }
-    case 80:
-      return round_op (RD_FLOOR, a, xo, out);
-    case 82:
-      return round_op (RD_CEIL, a, xo, out);
-    case 83:
-      return round_op (RD_TRUNC, a, xo, out);
-    case 84:
-      return round_op (RD_ROUND, a, xo, out);
-    case 86:
-      return int_div (IQ_FLOOR_QUO, a, b, xo, out);
-    case 87:
-      return int_div (IQ_MODULO, a, b, xo, out);
-    case 89:
-      return int_div (IQ_TRUNC_QUO, a, b, xo, out);
-    case 90:
-      return int_div (IQ_REMAINDER, a, b, xo, out);
-    case 91:
-    case 92:
-      if (!to_num (a, &x))
-        return AN_E_TYPE;
-#if !defined(AN_NO_FLOAT)
-      if (x.k == NK_REAL)
-        return AN_E_UNSUPPORTED;
-#endif
-      return make_exact (pn == 91 ? x.n : x.d, 1, false, xo, out);
-    case 93:
-      *out = type_pred (a, AN_T_INT);
-      return AN_OK;
-    case 94: /* finite? */
-    case 95: /* infinite? */
-    case 96: /* nan? */
-      if (!an_is_number (a))
-        return AN_E_TYPE;
-#if !defined(AN_NO_FLOAT)
-      if (a.t == AN_T_REAL)
-        {
-          double r = an_real_val (a);
-          bool nan = (r != r);
-          bool inf = !nan && (r - r != 0.0);
-          *out = an_bool (pn == 94 ? (!nan && !inf) : pn == 95 ? inf : nan);
-          return AN_OK;
-        }
-#endif
-      *out = an_bool (pn == 94);
-      return AN_OK;
-    case 97:
-    case 98:
-    case 99:
-      if (!to_num (a, &x))
-        return AN_E_TYPE;
-      {
-        int s = sign_of (&x);
-        *out = an_bool (pn == 97 ? s == 0 : pn == 98 ? s > 0 : s < 0);
-      }
-      return AN_OK;
-    case 100:
-    case 101:
-      {
-        int64_t iv;
-        bool inex;
-        st = int_arg (a, &iv, &inex);
-        if (st != AN_OK)
-          return st;
-        *out = an_bool ((iv % 2 != 0) == (pn == 100));
-        return AN_OK;
-      }
-    case 102:
-      return arith (AR_MUL, a, a, xo, out);
-    case 105: /* expt: exact base, non-negative integer exponent */
-      {
-        int64_t e;
-        bool inex;
-        uint32_t guard = 64;
-        an_obj acc = an_int (1), base = a;
-        st = int_arg (b, &e, &inex);
-        if (st != AN_OK || inex || e < 0)
-          return (st != AN_OK) ? st : AN_E_UNSUPPORTED;
-        /*@ loop variant guard; */
-        while (e > 0 && guard > 0u)
-          {
-            guard--;
-            if ((e & 1) != 0)
-              {
-                st = arith (AR_MUL, acc, base, xo, &acc);
-                if (st != AN_OK)
-                  return st;
-              }
-            e >>= 1;
-            if (e > 0)
-              {
-                st = arith (AR_MUL, base, base, xo, &base);
-                if (st != AN_OK)
-                  return st;
-              }
-          }
-        *out = acc;
-        return AN_OK;
-      }
-#if !defined(AN_NO_FLOAT)
-    case 103: /* sqrt: exact for perfect squares, else inexact */
-      {
-        double r, g;
-        uint32_t i;
-        if (!to_num (a, &x))
-          return AN_E_TYPE;
-        if (x.k != NK_REAL && x.n >= 0)
-          {
-            int64_t sn = isqrt64 (x.n), sd = isqrt64 (x.d);
-            if (sn * sn == x.n && sd * sd == x.d)
-              return make_exact (sn, sd, x.k == NK_RAT, xo, out);
-          }
-        r = num_to_double (&x);
-        if (r < 0.0)
-          return AN_E_UNSUPPORTED; /* no complex results */
-        g = (r > 1.0) ? r / 2.0 : 1.0;
-        /*@ loop variant 64 - i; */
-        for (i = 0; i < 64u && r > 0.0; i++)
-          g = 0.5 * (g + r / g);
-        if (r == 0.0)
-          g = r;
-        *out = an_real (g);
-        return AN_OK;
-      }
-#endif
-    default:
-      return AN_E_UNSUPPORTED;
+      len++;
+      guard--;
+      l = an_cdr (vm, l);
     }
+    if (l.t != AN_T_NULL)
+      return AN_E_TYPE;
+    st = charge (vm, len);
+    if (st == AN_OK)
+      st = new_bytes (vm, AN_T_MSTRING, len, out);
+    if (st != AN_OK)
+      return st;
+    l = a;
+    /*@ loop variant len - i; */
+    for (i = 0; i < len; i++)
+    {
+      an_heap_set_byte (vm, out->v, i, (uint8_t)an_car (vm, l).v);
+      l = an_cdr (vm, l);
+    }
+    return AN_OK;
+  }
+  case 40:
+    *out = type_pred (a, AN_T_NULL);
+    return AN_OK;
+  case 41:
+    *out = type_pred (a, AN_T_PAIR);
+    return AN_OK;
+  case 46:
+    return AN_E_INTERNAL; /* raise: handled in interp.c */
+  case 55:
+    *out = an_bool (is_list (vm, a));
+    return AN_OK;
+  case 56:
+    *out = an_bool (is_str (a));
+    return AN_OK;
+  case 57:
+    *out = type_pred (a, AN_T_CHAR);
+    return AN_OK;
+  case 58:
+    *out = type_pred (a, AN_T_KEYWORD);
+    return AN_OK;
+  case 59:
+    *out = type_pred (a, AN_T_SYMBOL);
+    return AN_OK;
+  case 60:
+    *out
+      = an_bool (a.t == AN_T_PROC || a.t == AN_T_CLOSURE || a.t == AN_T_PRIM);
+    return AN_OK;
+  case 61:
+    *out = type_pred (a, AN_T_PRIM);
+    return AN_OK;
+  case 62:
+    *out = type_pred (a, AN_T_BOOL);
+    return AN_OK;
+  case 63: /* number? */
+  case 67: /* complex? */
+    *out = an_bool (an_is_number (a));
+    return AN_OK;
+  case 64: /* integer? */
+  {
+    int64_t iv;
+    bool inex;
+    *out = an_bool (int_arg (a, &iv, &inex) == AN_OK);
+    return AN_OK;
+  }
+  case 65: /* real? */
+    *out = an_bool (an_is_number (a) && a.t != AN_T_CPX
+                    && a.t != AN_T_CPX_INEXACT);
+    return AN_OK;
+  case 66: /* rational? */
+    if (a.t == AN_T_INT || a.t == AN_T_RAT_POS || a.t == AN_T_RAT_NEG)
+      *out = an_true ();
+#if !defined(AN_NO_FLOAT)
+    else if (a.t == AN_T_REAL)
+    {
+      double r = an_real_val (a);
+      *out = an_bool (r == r && r - r == 0.0);
+    }
+#endif
+    else
+      *out = an_false ();
+    return AN_OK;
+  case 68: /* exact? */
+  case 69: /* inexact? */
+    if (!an_is_number (a))
+      return AN_E_TYPE;
+    {
+      bool inexact = (a.t == AN_T_REAL || a.t == AN_T_CPX_INEXACT);
+      *out = an_bool (pn == 68 ? !inexact : inexact);
+    }
+    return AN_OK;
+  case 71:
+    *out = an_bool (is_bv (a));
+    return AN_OK;
+  case 72:  /* %make-bytevector k fill */
+  case 108: /* %make-string k char */
+  {
+    uint32_t k, i;
+    uint8_t fill;
+    if (a.t != AN_T_INT || an_int_val (a) < 0 || an_int_val (a) > 0xFFFF)
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (a);
+    if (pn == 72)
+    {
+      if (b.t != AN_T_INT || an_int_val (b) < 0 || an_int_val (b) > 255)
+        return AN_E_RANGE;
+    }
+    else if (b.t != AN_T_CHAR)
+      return AN_E_TYPE;
+    fill = (uint8_t)b.v;
+    st = charge (vm, k);
+    if (st == AN_OK)
+      st = new_bytes (vm, pn == 72 ? AN_T_MBV : AN_T_MSTRING, k, out);
+    if (st != AN_OK)
+      return st;
+    /*@ loop variant k - i; */
+    for (i = 0; i < k; i++)
+      an_heap_set_byte (vm, out->v, i, fill);
+    return AN_OK;
+  }
+  case 73:
+    if (!is_bv (a))
+      return AN_E_TYPE;
+    *out = an_int ((int32_t)an_seq_len (vm, a));
+    return AN_OK;
+  case 74:  /* bytevector-u8-ref */
+  case 111: /* string-ref */
+  {
+    uint32_t k, len;
+    if (pn == 74 ? !is_bv (a) : !is_str (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    if (b.t != AN_T_INT || an_int_val (b) < 0
+        || (uint32_t)an_int_val (b) >= len)
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (b);
+    if (pn == 74)
+      *out = an_int ((int32_t)an_seq_byte (vm, a, k));
+    else
+      *out = an_mk (AN_T_CHAR, 0, an_seq_byte (vm, a, k));
+    return AN_OK;
+  }
+  case 75:  /* bytevector-u8-set! */
+  case 112: /* string-set! */
+  {
+    uint32_t k;
+    uint8_t val;
+    if (a.t != (pn == 75 ? AN_T_MBV : AN_T_MSTRING))
+      return AN_E_TYPE;
+    if (b.t != AN_T_INT || an_int_val (b) < 0
+        || (uint32_t)an_int_val (b) >= an_seq_len (vm, a))
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (b);
+    if (pn == 75)
+    {
+      if (c.t != AN_T_INT || an_int_val (c) < 0 || an_int_val (c) > 255)
+        return AN_E_RANGE;
+    }
+    else if (c.t != AN_T_CHAR)
+      return AN_E_TYPE;
+    val = (uint8_t)c.v;
+    an_heap_set_byte (vm, a.v, k, val);
+    return AN_OK;
+  }
+  case 76:  /* %bytevector-copy bv start end */
+  case 116: /* %string-copy s start end */
+    if (pn == 76 ? !is_bv (a) : !is_str (a))
+      return AN_E_TYPE;
+    return seq_sub (vm, pn == 76 ? AN_T_MBV : AN_T_MSTRING, a, b, c, out);
+  case 114: /* substring s start end */
+    if (!is_str (a))
+      return AN_E_TYPE;
+    return seq_sub (vm, AN_T_MSTRING, a, b, c, out);
+  case 77:  /* %bytevector-copy! to at from start end */
+  case 117: /* %string-copy! */
+  {
+    an_obj to = args[0], at = args[1], from = args[2];
+    uint32_t ati, s, e, flen;
+    if (to.t != (pn == 77 ? AN_T_MBV : AN_T_MSTRING)
+        || (pn == 77 ? !is_bv (from) : !is_str (from)))
+      return AN_E_TYPE;
+    flen = an_seq_len (vm, from);
+    st = index_arg (at, an_seq_len (vm, to), &ati);
+    if (st == AN_OK)
+      st = index_arg (args[3], flen, &s);
+    if (st == AN_OK)
+      st = index_arg (args[4], flen, &e);
+    if (st != AN_OK)
+      return st;
+    return seq_copy (vm, to, ati, from, s, e);
+  }
+  case 78:
+    if (!is_bv (a) || !is_bv (b))
+      return AN_E_TYPE;
+    return seq_append (vm, AN_T_MBV, a, b, out);
+  case 115:
+    if (!is_str (a) || !is_str (b))
+      return AN_E_TYPE;
+    return seq_append (vm, AN_T_MSTRING, a, b, out);
+  case 118: /* %string-fill! s char start end */
+  {
+    uint32_t s, e, i, len;
+    if (a.t != AN_T_MSTRING || b.t != AN_T_CHAR)
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    st = index_arg (c, len, &s);
+    if (st == AN_OK)
+      st = index_arg (args[3], len, &e);
+    if (st == AN_OK && s > e)
+      st = AN_E_RANGE;
+    if (st == AN_OK)
+      st = charge (vm, e - s);
+    if (st != AN_OK)
+      return st;
+    /*@ loop variant e - i; */
+    for (i = s; i < e; i++)
+      an_heap_set_byte (vm, a.v, i, (uint8_t)b.v);
+    return AN_OK;
+  }
+  case 110:
+    if (!is_str (a))
+      return AN_E_TYPE;
+    *out = an_int ((int32_t)an_seq_len (vm, a));
+    return AN_OK;
+  case 113:
+  {
+    uint32_t i, l;
+    if (!is_str (a) || !is_str (b))
+      return AN_E_TYPE;
+    l = an_seq_len (vm, a);
+    *out = an_false ();
+    if (l != an_seq_len (vm, b))
+      return AN_OK;
+    st = charge (vm, l);
+    if (st != AN_OK)
+      return st;
+    /*@ loop variant l - i; */
+    for (i = 0; i < l; i++)
+      if (an_seq_byte (vm, a, i) != an_seq_byte (vm, b, i))
+        return AN_OK;
+    *out = an_true ();
+    return AN_OK;
+  }
+  case 80:
+    return round_op (RD_FLOOR, a, xo, out);
+  case 82:
+    return round_op (RD_CEIL, a, xo, out);
+  case 83:
+    return round_op (RD_TRUNC, a, xo, out);
+  case 84:
+    return round_op (RD_ROUND, a, xo, out);
+  case 86:
+    return int_div (IQ_FLOOR_QUO, a, b, xo, out);
+  case 87:
+    return int_div (IQ_MODULO, a, b, xo, out);
+  case 89:
+    return int_div (IQ_TRUNC_QUO, a, b, xo, out);
+  case 90:
+    return int_div (IQ_REMAINDER, a, b, xo, out);
+  case 91:
+  case 92:
+    if (!to_num (a, &x))
+      return AN_E_TYPE;
+#if !defined(AN_NO_FLOAT)
+    if (x.k == NK_REAL)
+      return AN_E_UNSUPPORTED;
+#endif
+    return make_exact (pn == 91 ? x.n : x.d, 1, false, xo, out);
+  case 93:
+    *out = type_pred (a, AN_T_INT);
+    return AN_OK;
+  case 94: /* finite? */
+  case 95: /* infinite? */
+  case 96: /* nan? */
+    if (!an_is_number (a))
+      return AN_E_TYPE;
+#if !defined(AN_NO_FLOAT)
+    if (a.t == AN_T_REAL)
+    {
+      double r = an_real_val (a);
+      bool nan = (r != r);
+      bool inf = !nan && (r - r != 0.0);
+      *out = an_bool (pn == 94 ? (!nan && !inf) : pn == 95 ? inf : nan);
+      return AN_OK;
+    }
+#endif
+    *out = an_bool (pn == 94);
+    return AN_OK;
+  case 97:
+  case 98:
+  case 99:
+    if (!to_num (a, &x))
+      return AN_E_TYPE;
+    {
+      int s = sign_of (&x);
+      *out = an_bool (pn == 97 ? s == 0 : pn == 98 ? s > 0 : s < 0);
+    }
+    return AN_OK;
+  case 100:
+  case 101:
+  {
+    int64_t iv;
+    bool inex;
+    st = int_arg (a, &iv, &inex);
+    if (st != AN_OK)
+      return st;
+    *out = an_bool ((iv % 2 != 0) == (pn == 100));
+    return AN_OK;
+  }
+  case 102:
+    return arith (AR_MUL, a, a, xo, out);
+  case 105: /* expt: exact base, non-negative integer exponent */
+  {
+    int64_t e;
+    bool inex;
+    uint32_t guard = 64;
+    an_obj acc = an_int (1), base = a;
+    st = int_arg (b, &e, &inex);
+    if (st != AN_OK || inex || e < 0)
+      return (st != AN_OK) ? st : AN_E_UNSUPPORTED;
+    /*@ loop variant guard; */
+    while (e > 0 && guard > 0u)
+    {
+      guard--;
+      if ((e & 1) != 0)
+      {
+        st = arith (AR_MUL, acc, base, xo, &acc);
+        if (st != AN_OK)
+          return st;
+      }
+      e >>= 1;
+      if (e > 0)
+      {
+        st = arith (AR_MUL, base, base, xo, &base);
+        if (st != AN_OK)
+          return st;
+      }
+    }
+    *out = acc;
+    return AN_OK;
+  }
+#if !defined(AN_NO_FLOAT)
+  case 103: /* sqrt: exact for perfect squares, else inexact */
+  {
+    double r, g;
+    uint32_t i;
+    if (!to_num (a, &x))
+      return AN_E_TYPE;
+    if (x.k != NK_REAL && x.n >= 0)
+    {
+      int64_t sn = isqrt64 (x.n), sd = isqrt64 (x.d);
+      if (sn * sn == x.n && sd * sd == x.d)
+        return make_exact (sn, sd, x.k == NK_RAT, xo, out);
+    }
+    r = num_to_double (&x);
+    if (r < 0.0)
+      return AN_E_UNSUPPORTED; /* no complex results */
+    g = (r > 1.0) ? r / 2.0 : 1.0;
+    /*@ loop variant 64 - i; */
+    for (i = 0; i < 64u && r > 0.0; i++)
+      g = 0.5 * (g + r / g);
+    if (r == 0.0)
+      g = r;
+    *out = an_real (g);
+    return AN_OK;
+  }
+#endif
+  default:
+    return AN_E_UNSUPPORTED;
+  }
 }

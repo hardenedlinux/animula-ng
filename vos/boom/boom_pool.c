@@ -25,14 +25,12 @@ typedef struct bhdr
 
 #define MAGIC 0xB00Bu
 
-static bhdr *
-at (const boom_pool *p, size_t off)
+static bhdr *at (const boom_pool *p, size_t off)
 {
   return (bhdr *)(void *)(p->base + off);
 }
 
-void
-boom_pool_init (boom_pool *p, void *region, size_t size)
+void boom_pool_init (boom_pool *p, void *region, size_t size)
 {
   bhdr *h;
   size &= ~(size_t)15u;
@@ -45,10 +43,10 @@ boom_pool_init (boom_pool *p, void *region, size_t size)
   p->allocs = 0;
   p->failures = 0;
   if (size < 2u * HDR)
-    {
-      p->size = 0;
-      return;
-    }
+  {
+    p->size = 0;
+    return;
+  }
   h = at (p, 0);
   h->size = (uint32_t)(size - HDR);
   h->prev = 0;
@@ -56,52 +54,50 @@ boom_pool_init (boom_pool *p, void *region, size_t size)
   h->magic = MAGIC;
 }
 
-void *
-boom_pool_alloc (boom_pool *p, size_t size)
+void *boom_pool_alloc (boom_pool *p, size_t size)
 {
   size_t off = 0, guard = p->size / HDR + 1u;
   size_t need = (size + 15u) & ~(size_t)15u;
   if (need == 0u)
     need = 16u;
   if (p->size == 0u || need > p->size)
-    {
-      p->failures++;
-      return NULL;
-    }
+  {
+    p->failures++;
+    return NULL;
+  }
   while (off < p->size && guard-- > 0u)
+  {
+    bhdr *h = at (p, off);
+    if ((h->flags & USED) == 0u && h->size >= need)
     {
-      bhdr *h = at (p, off);
-      if ((h->flags & USED) == 0u && h->size >= need)
-        {
-          if (h->size >= need + HDR + 16u)
-            {
-              /* split */
-              size_t noff = off + HDR + need;
-              bhdr *n = at (p, noff);
-              size_t after = noff + HDR + (h->size - need - HDR);
-              n->size = (uint32_t)(h->size - need - HDR);
-              n->prev = (uint32_t)need;
-              n->flags = 0;
-              n->magic = MAGIC;
-              h->size = (uint32_t)need;
-              if (after < p->size)
-                at (p, after)->prev = n->size;
-            }
-          h->flags = USED;
-          p->used += h->size + HDR;
-          if (p->used > p->peak)
-            p->peak = p->used;
-          p->allocs++;
-          return p->base + off + HDR;
-        }
-      off += HDR + h->size;
+      if (h->size >= need + HDR + 16u)
+      {
+        /* split */
+        size_t noff = off + HDR + need;
+        bhdr *n = at (p, noff);
+        size_t after = noff + HDR + (h->size - need - HDR);
+        n->size = (uint32_t)(h->size - need - HDR);
+        n->prev = (uint32_t)need;
+        n->flags = 0;
+        n->magic = MAGIC;
+        h->size = (uint32_t)need;
+        if (after < p->size)
+          at (p, after)->prev = n->size;
+      }
+      h->flags = USED;
+      p->used += h->size + HDR;
+      if (p->used > p->peak)
+        p->peak = p->used;
+      p->allocs++;
+      return p->base + off + HDR;
     }
+    off += HDR + h->size;
+  }
   p->failures++;
   return NULL;
 }
 
-void
-boom_pool_free (boom_pool *p, void *ptr)
+void boom_pool_free (boom_pool *p, void *ptr)
 {
   size_t off;
   bhdr *h;
@@ -120,53 +116,52 @@ boom_pool_free (boom_pool *p, void *ptr)
   {
     size_t noff = off + HDR + h->size;
     if (noff < p->size)
+    {
+      bhdr *n = at (p, noff);
+      if ((n->flags & USED) == 0u)
       {
-        bhdr *n = at (p, noff);
-        if ((n->flags & USED) == 0u)
-          {
-            size_t after = noff + HDR + n->size;
-            h->size += HDR + n->size;
-            n->magic = 0;
-            if (after < p->size)
-              at (p, after)->prev = h->size;
-          }
+        size_t after = noff + HDR + n->size;
+        h->size += HDR + n->size;
+        n->magic = 0;
+        if (after < p->size)
+          at (p, after)->prev = h->size;
       }
+    }
   }
   /* merge with previous */
   if (off > 0u)
+  {
+    size_t poff = off - HDR - h->prev;
+    bhdr *pr = at (p, poff);
+    if ((pr->flags & USED) == 0u)
     {
-      size_t poff = off - HDR - h->prev;
-      bhdr *pr = at (p, poff);
-      if ((pr->flags & USED) == 0u)
-        {
-          size_t after = off + HDR + h->size;
-          pr->size += HDR + h->size;
-          h->magic = 0;
-          if (after < p->size)
-            at (p, after)->prev = pr->size;
-        }
+      size_t after = off + HDR + h->size;
+      pr->size += HDR + h->size;
+      h->magic = 0;
+      if (after < p->size)
+        at (p, after)->prev = pr->size;
     }
+  }
 }
 
-int
-boom_pool_check (const boom_pool *p)
+int boom_pool_check (const boom_pool *p)
 {
   size_t off = 0, prev = 0, used = 0, guard = p->size / HDR + 1u;
   bool prev_free = false;
   while (off < p->size && guard-- > 0u)
-    {
-      bhdr *h = at (p, off);
-      bool is_free = (h->flags & USED) == 0u;
-      if (h->magic != MAGIC || h->prev != prev)
-        return 1;
-      if (is_free && prev_free)
-        return 2; /* two adjacent free blocks: merge missed */
-      if (!is_free)
-        used += h->size + HDR;
-      prev = h->size;
-      prev_free = is_free;
-      off += HDR + h->size;
-    }
+  {
+    bhdr *h = at (p, off);
+    bool is_free = (h->flags & USED) == 0u;
+    if (h->magic != MAGIC || h->prev != prev)
+      return 1;
+    if (is_free && prev_free)
+      return 2; /* two adjacent free blocks: merge missed */
+    if (!is_free)
+      used += h->size + HDR;
+    prev = h->size;
+    prev_free = is_free;
+    off += HDR + h->size;
+  }
   if (off != p->size)
     return 3;
   if (used != p->used)

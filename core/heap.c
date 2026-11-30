@@ -16,14 +16,13 @@
  */
 #include "an_internal.h"
 
-#define HDR_SIZE(h) ((h)&0x00FFFFFFu)
+#define HDR_SIZE(h) ((h) & 0x00FFFFFFu)
 #define HDR_KIND(h) (((h) >> 24) & 0xFu)
-#define HDR_MARK    0x40000000u
-#define MK_HDR(kind, size) (((uint32_t)(kind) << 24) | ((size)&0x00FFFFFFu))
+#define HDR_MARK 0x40000000u
+#define MK_HDR(kind, size) (((uint32_t)(kind) << 24) | ((size) & 0x00FFFFFFu))
 #define MAX_PAYLOAD 0x00FFFFFFu
 
-void
-an_memcpy (void *dst, const void *src, size_t n)
+void an_memcpy (void *dst, const void *src, size_t n)
 {
 #if defined(__CPROVER__)
   /* CBMC models the builtin directly; the byte loop would need an unwind
@@ -40,8 +39,7 @@ an_memcpy (void *dst, const void *src, size_t n)
 #endif
 }
 
-void
-an_memset (void *dst, uint8_t c, size_t n)
+void an_memset (void *dst, uint8_t c, size_t n)
 {
 #if defined(__CPROVER__)
   __builtin_memset (dst, c, n);
@@ -55,24 +53,22 @@ an_memset (void *dst, uint8_t c, size_t n)
 #endif
 }
 
-void
-an_strlcpy (char *dst, const char *src, uint32_t cap)
+void an_strlcpy (char *dst, const char *src, uint32_t cap)
 {
   uint32_t i = 0;
   if (cap == 0u)
     return;
   /*@ loop variant cap - i; */
   while (i + 1u < cap && src[i] != '\0')
-    {
-      dst[i] = src[i];
-      i++;
-    }
+  {
+    dst[i] = src[i];
+    i++;
+  }
   dst[i] = '\0';
 }
 
 /* "msg: num" into err, no libc. */
-void
-an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
+void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
 {
   char digits[11];
   uint32_t n = 0, i = 0, len;
@@ -89,26 +85,23 @@ an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
   err[len++] = ' ';
   /*@ loop variant 10 - n; */
   do
-    {
-      digits[n++] = (char)('0' + (char)(num % 10u));
-      num /= 10u;
-    }
-  while (num != 0u && n < 10u);
+  {
+    digits[n++] = (char)('0' + (char)(num % 10u));
+    num /= 10u;
+  } while (num != 0u && n < 10u);
   /*@ loop variant n - i; */
   for (i = 0; i < n && len + 1u < errlen; i++)
     err[len++] = digits[n - 1u - i];
   err[len] = '\0';
 }
 
-bool
-an_is_heap_type (uint8_t t)
+bool an_is_heap_type (uint8_t t)
 {
   return t == AN_T_PAIR || t == AN_T_VECTOR || t == AN_T_CLOSURE
          || t == AN_T_MSTRING || t == AN_T_MBV || t == AN_T_CPX_INEXACT;
 }
 
-static an_obj
-load_obj (const uint32_t *w)
+static an_obj load_obj (const uint32_t *w)
 {
   an_obj o;
   o.t = (uint8_t)(w[0] & 0xFFu);
@@ -118,15 +111,13 @@ load_obj (const uint32_t *w)
   return o;
 }
 
-static void
-store_obj (uint32_t *w, an_obj o)
+static void store_obj (uint32_t *w, an_obj o)
 {
   w[0] = (uint32_t)o.t | ((uint32_t)o.f << 8) | ((uint32_t)o.x << 16);
   w[1] = o.v;
 }
 
-an_status
-an_heap_init (an_vm *vm, uint32_t bytes)
+an_status an_heap_init (an_vm *vm, uint32_t bytes)
 {
   uint32_t words = bytes / 4u;
   if (words < 16u)
@@ -148,8 +139,7 @@ an_heap_init (an_vm *vm, uint32_t bytes)
   return AN_OK;
 }
 
-static bool
-valid_ref (const an_vm *vm, uint32_t ref)
+static bool valid_ref (const an_vm *vm, uint32_t ref)
 {
   uint32_t h;
   if (ref == 0u || ref >= vm->heap_words)
@@ -158,40 +148,35 @@ valid_ref (const an_vm *vm, uint32_t ref)
   return HDR_SIZE (h) < vm->heap_words - ref;
 }
 
-uint32_t
-an_heap_size (const an_vm *vm, uint32_t ref)
+uint32_t an_heap_size (const an_vm *vm, uint32_t ref)
 {
   if (!valid_ref (vm, ref))
     return 0;
   return HDR_SIZE (vm->heap[ref]);
 }
 
-an_obj
-an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
+an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
 {
   if (!valid_ref (vm, ref) || w + 2u > HDR_SIZE (vm->heap[ref]))
     return an_unspec ();
   return load_obj (&vm->heap[ref + 1u + w]);
 }
 
-void
-an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
+void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
 {
   if (!valid_ref (vm, ref) || w + 2u > HDR_SIZE (vm->heap[ref]))
     return;
   store_obj (&vm->heap[ref + 1u + w], o);
 }
 
-uint32_t
-an_heap_word (const an_vm *vm, uint32_t ref, uint32_t w)
+uint32_t an_heap_word (const an_vm *vm, uint32_t ref, uint32_t w)
 {
   if (!valid_ref (vm, ref) || w >= HDR_SIZE (vm->heap[ref]))
     return 0;
   return vm->heap[ref + 1u + w];
 }
 
-void
-an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
+void an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
 {
   if (!valid_ref (vm, ref) || w >= HDR_SIZE (vm->heap[ref]))
     return;
@@ -200,16 +185,14 @@ an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
 
 /* Bytes objects: word 0 is the length, bytes start at word 1, packed
  * little-endian within each word. */
-uint8_t
-an_heap_byte (const an_vm *vm, uint32_t ref, uint32_t i)
+uint8_t an_heap_byte (const an_vm *vm, uint32_t ref, uint32_t i)
 {
   uint32_t w = 1u + i / 4u;
   uint32_t word = an_heap_word (vm, ref, w);
   return (uint8_t)((word >> ((i % 4u) * 8u)) & 0xFFu);
 }
 
-void
-an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t i, uint8_t b)
+void an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t i, uint8_t b)
 {
   uint32_t w = 1u + i / 4u;
   uint32_t shift = (i % 4u) * 8u;
@@ -218,8 +201,7 @@ an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t i, uint8_t b)
   an_heap_set_word (vm, ref, w, word);
 }
 
-bool
-an_push_root (an_vm *vm, an_obj o)
+bool an_push_root (an_vm *vm, an_obj o)
 {
   if (vm->nroots >= AN_TMP_ROOTS)
     return false;
@@ -227,8 +209,7 @@ an_push_root (an_vm *vm, an_obj o)
   return true;
 }
 
-void
-an_pop_roots (an_vm *vm, uint32_t n)
+void an_pop_roots (an_vm *vm, uint32_t n)
 {
   vm->nroots = (n > vm->nroots) ? 0u : vm->nroots - n;
 }
@@ -237,51 +218,49 @@ an_pop_roots (an_vm *vm, uint32_t n)
 /* Allocation                                                         */
 /* ---------------------------------------------------------------- */
 
-static uint32_t
-try_alloc (an_vm *vm, uint32_t kind, uint32_t n)
+static uint32_t try_alloc (an_vm *vm, uint32_t kind, uint32_t n)
 {
   uint32_t prev = 0, cur = vm->free_head;
   uint32_t guard = vm->heap_words;
 
   /*@ loop variant guard; */
   while (cur != 0u && guard > 0u)
+  {
+    uint32_t size, next;
+    guard--;
+    if (!valid_ref (vm, cur))
+      return 0; /* corrupt free list: refuse */
+    size = HDR_SIZE (vm->heap[cur]);
+    next = (size > 0u) ? vm->heap[cur + 1u] : 0u;
+    if (size >= n)
     {
-      uint32_t size, next;
-      guard--;
-      if (!valid_ref (vm, cur))
-        return 0; /* corrupt free list: refuse */
-      size = HDR_SIZE (vm->heap[cur]);
-      next = (size > 0u) ? vm->heap[cur + 1u] : 0u;
-      if (size >= n)
-        {
-          uint32_t taken = n;
-          uint32_t repl = next;
-          if (size >= n + 2u)
-            {
-              /* split: remainder becomes a free block */
-              uint32_t rem = cur + 1u + n;
-              vm->heap[rem] = MK_HDR (AN_HK_FREE, size - n - 1u);
-              vm->heap[rem + 1u] = next;
-              repl = rem;
-            }
-          else
-            taken = size;
-          if (prev == 0u)
-            vm->free_head = repl;
-          else
-            vm->heap[prev + 1u] = repl;
-          vm->heap[cur] = MK_HDR (kind, taken);
-          an_memset (&vm->heap[cur + 1u], 0, (size_t)taken * 4u);
-          return cur;
-        }
-      prev = cur;
-      cur = next;
+      uint32_t taken = n;
+      uint32_t repl = next;
+      if (size >= n + 2u)
+      {
+        /* split: remainder becomes a free block */
+        uint32_t rem = cur + 1u + n;
+        vm->heap[rem] = MK_HDR (AN_HK_FREE, size - n - 1u);
+        vm->heap[rem + 1u] = next;
+        repl = rem;
+      }
+      else
+        taken = size;
+      if (prev == 0u)
+        vm->free_head = repl;
+      else
+        vm->heap[prev + 1u] = repl;
+      vm->heap[cur] = MK_HDR (kind, taken);
+      an_memset (&vm->heap[cur + 1u], 0, (size_t)taken * 4u);
+      return cur;
     }
+    prev = cur;
+    cur = next;
+  }
   return 0;
 }
 
-uint32_t
-an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words)
+uint32_t an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words)
 {
   uint32_t r;
   if (payload_words == 0u)
@@ -299,8 +278,7 @@ an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words)
 /* Mark & sweep                                                       */
 /* ---------------------------------------------------------------- */
 
-static void
-mark_ref (an_vm *vm, uint32_t ref)
+static void mark_ref (an_vm *vm, uint32_t ref)
 {
   if (!valid_ref (vm, ref))
     return;
@@ -315,8 +293,7 @@ mark_ref (an_vm *vm, uint32_t ref)
     vm->mark_overflow = true;
 }
 
-static void
-mark_obj (an_vm *vm, an_obj o)
+static void mark_obj (an_vm *vm, an_obj o)
 {
   if (an_is_heap_type (o.t))
     mark_ref (vm, o.v);
@@ -324,121 +301,116 @@ mark_obj (an_vm *vm, an_obj o)
     mark_ref (vm, o.v);
 }
 
-static void
-scan_block (an_vm *vm, uint32_t ref)
+static void scan_block (an_vm *vm, uint32_t ref)
 {
   uint32_t size = HDR_SIZE (vm->heap[ref]);
   uint32_t kind = HDR_KIND (vm->heap[ref]);
   uint32_t w;
 
   switch (kind)
+  {
+  case AN_HK_PAIR:
+  case AN_HK_VECTOR:
+    /*@ loop variant size - w; */
+    for (w = 0; w + 2u <= size; w += 2u)
+      mark_obj (vm, load_obj (&vm->heap[ref + 1u + w]));
+    break;
+  case AN_HK_CLOSURE:
+  {
+    uint32_t info = (size > AN_CLO_W_INFO) ? vm->heap[ref + 1u] : 0u;
+    uint32_t env = info & 0xFFu;
+    uint32_t i;
+    if (size > AN_CLO_W_SCLO)
+      mark_ref (vm, vm->heap[ref + 1u + AN_CLO_W_SCLO]);
+    /*@ loop variant env - i; */
+    for (i = 0; i < env; i++)
     {
-    case AN_HK_PAIR:
-    case AN_HK_VECTOR:
-      /*@ loop variant size - w; */
-      for (w = 0; w + 2u <= size; w += 2u)
-        mark_obj (vm, load_obj (&vm->heap[ref + 1u + w]));
-      break;
-    case AN_HK_CLOSURE:
-      {
-        uint32_t info = (size > AN_CLO_W_INFO) ? vm->heap[ref + 1u] : 0u;
-        uint32_t env = info & 0xFFu;
-        uint32_t i;
-        if (size > AN_CLO_W_SCLO)
-          mark_ref (vm, vm->heap[ref + 1u + AN_CLO_W_SCLO]);
-        /*@ loop variant env - i; */
-        for (i = 0; i < env; i++)
-          {
-            uint32_t at = AN_CLO_W_ENV + 2u * i;
-            if (at + 2u > size)
-              break;
-            mark_obj (vm, load_obj (&vm->heap[ref + 1u + at]));
-          }
+      uint32_t at = AN_CLO_W_ENV + 2u * i;
+      if (at + 2u > size)
         break;
-      }
-    default:
-      break;
+      mark_obj (vm, load_obj (&vm->heap[ref + 1u + at]));
     }
+    break;
+  }
+  default:
+    break;
+  }
 }
 
-static void
-drain (an_vm *vm)
+static void drain (an_vm *vm)
 {
   uint32_t guard = vm->heap_words; /* each block is pushed at most once */
   /*@ loop variant guard; */
   while (vm->mark_sp > 0u && guard > 0u)
-    {
-      guard--;
-      vm->mark_sp--;
-      scan_block (vm, vm->mark_stack[vm->mark_sp]);
-    }
+  {
+    guard--;
+    vm->mark_sp--;
+    scan_block (vm, vm->mark_stack[vm->mark_sp]);
+  }
 }
 
-static void
-rescan (an_vm *vm)
+static void rescan (an_vm *vm)
 {
   uint32_t r = 1;
   /*@ loop variant vm->heap_words - r; */
   while (r < vm->heap_words)
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t size = HDR_SIZE (h);
+    if ((h & HDR_MARK) != 0u)
     {
-      uint32_t h = vm->heap[r];
-      uint32_t size = HDR_SIZE (h);
-      if ((h & HDR_MARK) != 0u)
-        {
-          scan_block (vm, r);
-          drain (vm);
-        }
-      if (size >= vm->heap_words - r)
-        break;
-      r += size + 1u;
+      scan_block (vm, r);
+      drain (vm);
     }
+    if (size >= vm->heap_words - r)
+      break;
+    r += size + 1u;
+  }
 }
 
-static void
-sweep (an_vm *vm)
+static void sweep (an_vm *vm)
 {
   uint32_t r = 1;
-  uint32_t run = 0;       /* start of the current free run, 0 = none */
-  uint32_t tail = 0;      /* last free block linked */
+  uint32_t run = 0;  /* start of the current free run, 0 = none */
+  uint32_t tail = 0; /* last free block linked */
 
   vm->free_head = 0;
   /*@ loop variant vm->heap_words - r; */
   while (r < vm->heap_words)
-    {
-      uint32_t h = vm->heap[r];
-      uint32_t size = HDR_SIZE (h);
-      uint32_t next = r + size + 1u;
-      bool live = (h & HDR_MARK) != 0u && HDR_KIND (h) != AN_HK_FREE;
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t size = HDR_SIZE (h);
+    uint32_t next = r + size + 1u;
+    bool live = (h & HDR_MARK) != 0u && HDR_KIND (h) != AN_HK_FREE;
 
-      if (size >= vm->heap_words - r)
-        next = vm->heap_words;
-      if (live)
-        {
-          vm->heap[r] = h & ~HDR_MARK;
-          run = 0;
-        }
-      else if (run != 0u)
-        {
-          /* coalesce into the current run */
-          vm->heap[run] = MK_HDR (AN_HK_FREE, next - run - 1u);
-        }
-      else
-        {
-          run = r;
-          vm->heap[r] = MK_HDR (AN_HK_FREE, next - r - 1u);
-          vm->heap[r + 1u] = 0;
-          if (tail == 0u)
-            vm->free_head = r;
-          else
-            vm->heap[tail + 1u] = r;
-          tail = r;
-        }
-      r = next;
+    if (size >= vm->heap_words - r)
+      next = vm->heap_words;
+    if (live)
+    {
+      vm->heap[r] = h & ~HDR_MARK;
+      run = 0;
     }
+    else if (run != 0u)
+    {
+      /* coalesce into the current run */
+      vm->heap[run] = MK_HDR (AN_HK_FREE, next - run - 1u);
+    }
+    else
+    {
+      run = r;
+      vm->heap[r] = MK_HDR (AN_HK_FREE, next - r - 1u);
+      vm->heap[r + 1u] = 0;
+      if (tail == 0u)
+        vm->free_head = r;
+      else
+        vm->heap[tail + 1u] = r;
+      tail = r;
+    }
+    r = next;
+  }
 }
 
-void
-an_gc (an_vm *vm)
+void an_gc (an_vm *vm)
 {
   uint32_t i;
   uint32_t passes = 0;
@@ -449,36 +421,36 @@ an_gc (an_vm *vm)
 
   /*@ loop variant vm->sp - i; */
   for (i = 0; i < vm->sp && i < vm->stack_cap; i++)
+  {
+    mark_obj (vm, vm->stack[i]);
+    drain (vm);
+  }
+  if (vm->globals != NULL && vm->prog != NULL)
+  {
+    /*@ loop variant vm->prog->nglobals - i; */
+    for (i = 0; i < vm->prog->nglobals; i++)
     {
-      mark_obj (vm, vm->stack[i]);
+      mark_obj (vm, vm->globals[i]);
       drain (vm);
     }
-  if (vm->globals != NULL && vm->prog != NULL)
-    {
-      /*@ loop variant vm->prog->nglobals - i; */
-      for (i = 0; i < vm->prog->nglobals; i++)
-        {
-          mark_obj (vm, vm->globals[i]);
-          drain (vm);
-        }
-    }
+  }
   /*@ loop variant vm->nroots - i; */
   for (i = 0; i < vm->nroots; i++)
-    {
-      mark_obj (vm, vm->roots[i]);
-      drain (vm);
-    }
+  {
+    mark_obj (vm, vm->roots[i]);
+    drain (vm);
+  }
   if (vm->clo != 0u)
-    {
-      mark_ref (vm, vm->clo);
-      drain (vm);
-    }
+  {
+    mark_ref (vm, vm->clo);
+    drain (vm);
+  }
   /*@ loop variant vm->heap_words - passes; */
   while (vm->mark_overflow && passes < vm->heap_words)
-    {
-      passes++;
-      vm->mark_overflow = false;
-      rescan (vm);
-    }
+  {
+    passes++;
+    vm->mark_overflow = false;
+    rescan (vm);
+  }
   sweep (vm);
 }

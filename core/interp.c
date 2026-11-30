@@ -28,8 +28,8 @@
 #include "an_internal.h"
 #include "prim_table.h"
 
-static an_status
-vm_fail (an_vm *vm, an_status st, const char *msg, uint32_t num)
+static an_status vm_fail (an_vm *vm, an_status st, const char *msg,
+                          uint32_t num)
 {
   an_set_err (vm->errmsg, AN_ERRMSG, msg, num);
   vm->status = st;
@@ -40,8 +40,7 @@ vm_fail (an_vm *vm, an_status st, const char *msg, uint32_t num)
 /* Stack                                                              */
 /* ---------------------------------------------------------------- */
 
-static an_status
-push (an_vm *vm, an_obj o)
+static an_status push (an_vm *vm, an_obj o)
 {
   if (vm->sp >= vm->stack_cap)
     return vm_fail (vm, AN_E_STACK, "stack overflow", vm->sp);
@@ -49,8 +48,7 @@ push (an_vm *vm, an_obj o)
   return AN_OK;
 }
 
-static an_status
-pop (an_vm *vm, an_obj *o)
+static an_status pop (an_vm *vm, an_obj *o)
 {
   if (vm->sp == 0u)
     return vm_fail (vm, AN_E_INTERNAL, "stack underflow", 0);
@@ -58,8 +56,7 @@ pop (an_vm *vm, an_obj *o)
   return AN_OK;
 }
 
-static an_status
-push_fh (an_vm *vm, uint8_t kind, uint32_t ret)
+static an_status push_fh (an_vm *vm, uint8_t kind, uint32_t ret)
 {
   an_obj a = an_mk (AN_T_FRAME, (uint16_t)vm->fp, ret);
   an_obj b = an_mk (AN_T_FRAME2, (uint16_t)vm->base, vm->clo);
@@ -71,8 +68,7 @@ push_fh (an_vm *vm, uint8_t kind, uint32_t ret)
   return st;
 }
 
-static bool
-is_frame (const an_vm *vm, uint32_t f)
+static bool is_frame (const an_vm *vm, uint32_t f)
 {
   return f + 1u < vm->sp && vm->stack[f].t == AN_T_FRAME
          && vm->stack[f + 1u].t == AN_T_FRAME2;
@@ -82,31 +78,28 @@ is_frame (const an_vm *vm, uint32_t f)
 /* Variable access                                                    */
 /* ---------------------------------------------------------------- */
 
-static uint32_t
-clo_info (const an_vm *vm, uint32_t clo)
+static uint32_t clo_info (const an_vm *vm, uint32_t clo)
 {
   return an_heap_word (vm, clo, AN_CLO_W_INFO);
 }
 
-static uint32_t
-clo_env (const an_vm *vm, uint32_t clo)
+static uint32_t clo_env (const an_vm *vm, uint32_t clo)
 {
   return (clo == 0u) ? 0u : (clo_info (vm, clo) & 0xFFu);
 }
 
 /* Resolve variable `off' relative to activation (base, clo).
  * Returns a stack index in *idx, or an env index in *env_i (with *in_env). */
-static an_status
-resolve (an_vm *vm, uint32_t base, uint32_t clo, uint32_t off,
-         bool *in_env, uint32_t *idx)
+static an_status resolve (an_vm *vm, uint32_t base, uint32_t clo, uint32_t off,
+                          bool *in_env, uint32_t *idx)
 {
   uint32_t env = clo_env (vm, clo);
   if (off < env)
-    {
-      *in_env = true;
-      *idx = off;
-      return AN_OK;
-    }
+  {
+    *in_env = true;
+    *idx = off;
+    return AN_OK;
+  }
   *in_env = false;
   *idx = base + (off - env);
   if (*idx >= vm->sp)
@@ -117,37 +110,34 @@ resolve (an_vm *vm, uint32_t base, uint32_t clo, uint32_t off,
 /* Walk `up' levels: closures follow their static link, plain procedures
  * follow the frame chain (the caller is the lexical parent for procedures
  * laco lifts out of their parent). */
-static an_status
-walk_up (an_vm *vm, uint32_t up, uint32_t *base, uint32_t *clo)
+static an_status walk_up (an_vm *vm, uint32_t up, uint32_t *base, uint32_t *clo)
 {
   uint32_t b = vm->base, c = vm->clo, f = vm->fp, k;
   /*@ loop variant up - k; */
   for (k = 0; k < up; k++)
+  {
+    if (c != 0u)
     {
-      if (c != 0u)
-        {
-          b = an_heap_word (vm, c, AN_CLO_W_SBASE);
-          c = an_heap_word (vm, c, AN_CLO_W_SCLO);
-          if (c == 0u)
-            break;
-        }
-      else
-        {
-          if (f == AN_NOFP || !is_frame (vm, f))
-            return vm_fail (vm, AN_E_RANGE, "free variable: no outer frame",
-                            up);
-          b = vm->stack[f + 1u].x;
-          c = vm->stack[f + 1u].v;
-          f = vm->stack[f].x;
-        }
+      b = an_heap_word (vm, c, AN_CLO_W_SBASE);
+      c = an_heap_word (vm, c, AN_CLO_W_SCLO);
+      if (c == 0u)
+        break;
     }
+    else
+    {
+      if (f == AN_NOFP || !is_frame (vm, f))
+        return vm_fail (vm, AN_E_RANGE, "free variable: no outer frame", up);
+      b = vm->stack[f + 1u].x;
+      c = vm->stack[f + 1u].v;
+      f = vm->stack[f].x;
+    }
+  }
   *base = b;
   *clo = c;
   return AN_OK;
 }
 
-static an_status
-var_get (an_vm *vm, uint32_t up, uint32_t off, an_obj *o)
+static an_status var_get (an_vm *vm, uint32_t up, uint32_t off, an_obj *o)
 {
   uint32_t b = vm->base, c = vm->clo, idx;
   bool in_env;
@@ -167,8 +157,7 @@ var_get (an_vm *vm, uint32_t up, uint32_t off, an_obj *o)
   return AN_OK;
 }
 
-static an_status
-var_set (an_vm *vm, uint32_t up, uint32_t off, an_obj o)
+static an_status var_set (an_vm *vm, uint32_t up, uint32_t off, an_obj o)
 {
   uint32_t b = vm->base, c = vm->clo, idx;
   bool in_env;
@@ -182,11 +171,11 @@ var_set (an_vm *vm, uint32_t up, uint32_t off, an_obj o)
   if (in_env)
     an_heap_set (vm, c, AN_CLO_W_ENV + 2u * idx, o);
   else
-    {
-      if (vm->stack[idx].t == AN_T_FRAME || vm->stack[idx].t == AN_T_FRAME2)
-        return vm_fail (vm, AN_E_INTERNAL, "frame slot written", off);
-      vm->stack[idx] = o;
-    }
+  {
+    if (vm->stack[idx].t == AN_T_FRAME || vm->stack[idx].t == AN_T_FRAME2)
+      return vm_fail (vm, AN_E_INTERNAL, "frame slot written", off);
+    vm->stack[idx] = o;
+  }
   return AN_OK;
 }
 
@@ -194,22 +183,20 @@ var_set (an_vm *vm, uint32_t up, uint32_t off, an_obj o)
 /* Calls                                                              */
 /* ---------------------------------------------------------------- */
 
-static bool
-is_continuation (an_obj c)
+static bool is_continuation (an_obj c)
 {
   return c.t == AN_T_PRIM && (c.v == 0u || c.v == 14u);
 }
 
 /* Pop the activation at fp and deliver r to it. */
-static an_status
-do_return (an_vm *vm, an_obj r)
+static an_status do_return (an_vm *vm, an_obj r)
 {
   uint32_t f = vm->fp;
   if (f == AN_NOFP)
-    {
-      vm->pc = AN_PC_HALT;
-      return AN_OK;
-    }
+  {
+    vm->pc = AN_PC_HALT;
+    return AN_OK;
+  }
   if (!is_frame (vm, f))
     return vm_fail (vm, AN_E_INTERNAL, "return without frame", f);
   vm->pc = vm->stack[f].v;
@@ -223,33 +210,32 @@ do_return (an_vm *vm, an_obj r)
 }
 
 /* Value of calling primitive/continuation `c' with argc args at args. */
-static an_status
-prim_value (an_vm *vm, an_obj c, const an_obj *args, uint32_t argc,
-            an_obj *r)
+static an_status prim_value (an_vm *vm, an_obj c, const an_obj *args,
+                             uint32_t argc, an_obj *r)
 {
   uint16_t pn = (uint16_t)c.v;
   if (is_continuation (c))
-    {
-      if (argc != 1u)
-        return vm_fail (vm, AN_E_ARITY, "continuation takes one value", argc);
-      *r = args[0];
-      return AN_OK;
-    }
+  {
+    if (argc != 1u)
+      return vm_fail (vm, AN_E_ARITY, "continuation takes one value", argc);
+    *r = args[0];
+    return AN_OK;
+  }
   /* primitives with control effects cannot be called as values (0.0.1) */
   switch (pn)
-    {
-    case 1:
-    case 7:
-    case 18:
-    case 19:
-    case 45:
-    case 46:
-    case 47:
-      return vm_fail (vm, AN_E_UNSUPPORTED,
-                      "control primitive called as a value", pn);
-    default:
-      break;
-    }
+  {
+  case 1:
+  case 7:
+  case 18:
+  case 19:
+  case 45:
+  case 46:
+  case 47:
+    return vm_fail (vm, AN_E_UNSUPPORTED, "control primitive called as a value",
+                    pn);
+  default:
+    break;
+  }
   if (pn >= AN_PRIM_COUNT || argc != 1u + an_prim_arity[pn])
     return vm_fail (vm, AN_E_ARITY, "primitive arity", pn);
   {
@@ -261,8 +247,8 @@ prim_value (an_vm *vm, an_obj c, const an_obj *args, uint32_t argc,
 }
 
 /* Fold arguments [base+opt, base+argc) into a rest list. */
-static an_status
-fold_rest (an_vm *vm, uint32_t base, uint32_t opt, uint32_t argc)
+static an_status fold_rest (an_vm *vm, uint32_t base, uint32_t opt,
+                            uint32_t argc)
 {
   an_obj lst = an_null ();
   uint32_t k;
@@ -271,15 +257,15 @@ fold_rest (an_vm *vm, uint32_t base, uint32_t opt, uint32_t argc)
     return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
   /*@ loop variant k; */
   for (k = argc; k > opt; k--)
+  {
+    st = an_cons (vm, vm->stack[base + k - 1u], lst, &lst);
+    if (st != AN_OK)
     {
-      st = an_cons (vm, vm->stack[base + k - 1u], lst, &lst);
-      if (st != AN_OK)
-        {
-          an_pop_roots (vm, 1);
-          return vm_fail (vm, st, "rest list", k);
-        }
-      vm->roots[vm->nroots - 1u] = lst;
+      an_pop_roots (vm, 1);
+      return vm_fail (vm, st, "rest list", k);
     }
+    vm->roots[vm->nroots - 1u] = lst;
+  }
   an_pop_roots (vm, 1);
   vm->stack[base + opt] = lst;
   vm->sp = base + opt + 1u;
@@ -288,44 +274,43 @@ fold_rest (an_vm *vm, uint32_t base, uint32_t opt, uint32_t argc)
 
 /* Enter procedure/closure c whose argc arguments start at `base'.
  * Frame registers (fp) must already describe the activation's header. */
-static an_status
-enter (an_vm *vm, an_obj c, uint32_t base, uint32_t argc)
+static an_status enter (an_vm *vm, an_obj c, uint32_t base, uint32_t argc)
 {
   const an_prog *p = vm->prog;
   const an_fn *fn;
   uint32_t clo = 0;
 
   if (c.t == AN_T_PROC)
+  {
+    if (c.v >= p->nfns)
+      return vm_fail (vm, AN_E_INTERNAL, "bad procedure", c.v);
+    fn = &p->fns[c.v];
+    if (fn->opt == fn->arity)
     {
-      if (c.v >= p->nfns)
-        return vm_fail (vm, AN_E_INTERNAL, "bad procedure", c.v);
-      fn = &p->fns[c.v];
-      if (fn->opt == fn->arity)
-        {
-          if (argc != fn->arity)
-            return vm_fail (vm, AN_E_ARITY, "wrong number of arguments", argc);
-        }
-      else
-        {
-          an_status st;
-          if (argc < fn->opt)
-            return vm_fail (vm, AN_E_ARITY, "too few arguments", argc);
-          st = fold_rest (vm, base, fn->opt, argc);
-          if (st != AN_OK)
-            return st;
-        }
-    }
-  else if (c.t == AN_T_CLOSURE)
-    {
-      uint32_t info = clo_info (vm, c.v);
-      uint32_t fi = info >> 16;
-      if (fi >= p->nfns)
-        return vm_fail (vm, AN_E_INTERNAL, "bad closure", fi);
-      fn = &p->fns[fi];
-      if (argc != ((info >> 8) & 0xFFu))
+      if (argc != fn->arity)
         return vm_fail (vm, AN_E_ARITY, "wrong number of arguments", argc);
-      clo = c.v;
     }
+    else
+    {
+      an_status st;
+      if (argc < fn->opt)
+        return vm_fail (vm, AN_E_ARITY, "too few arguments", argc);
+      st = fold_rest (vm, base, fn->opt, argc);
+      if (st != AN_OK)
+        return st;
+    }
+  }
+  else if (c.t == AN_T_CLOSURE)
+  {
+    uint32_t info = clo_info (vm, c.v);
+    uint32_t fi = info >> 16;
+    if (fi >= p->nfns)
+      return vm_fail (vm, AN_E_INTERNAL, "bad closure", fi);
+    fn = &p->fns[fi];
+    if (argc != ((info >> 8) & 0xFFu))
+      return vm_fail (vm, AN_E_ARITY, "wrong number of arguments", argc);
+    clo = c.v;
+  }
   else
     return vm_fail (vm, AN_E_TYPE, "not callable", c.t);
 
@@ -338,22 +323,21 @@ enter (an_vm *vm, an_obj c, uint32_t base, uint32_t argc)
 }
 
 /* Normal call: header at f, argc arguments at f+FH. */
-static an_status
-call_at (an_vm *vm, an_obj c, uint32_t f, uint32_t argc)
+static an_status call_at (an_vm *vm, an_obj c, uint32_t f, uint32_t argc)
 {
   if (!is_frame (vm, f) || f + AN_FH + argc != vm->sp)
     return vm_fail (vm, AN_E_INTERNAL, "call frame mismatch", f);
 
   if (c.t == AN_T_PRIM)
-    {
-      an_obj r;
-      an_status st = prim_value (vm, c, &vm->stack[f + AN_FH], argc, &r);
-      if (st != AN_OK)
-        return st;
-      vm->depth++; /* balanced by do_return */
-      vm->fp = f;
-      return do_return (vm, r);
-    }
+  {
+    an_obj r;
+    an_status st = prim_value (vm, c, &vm->stack[f + AN_FH], argc, &r);
+    if (st != AN_OK)
+      return st;
+    vm->depth++; /* balanced by do_return */
+    vm->fp = f;
+    return do_return (vm, r);
+  }
   if (vm->depth >= vm->cfg.depth_limit)
     return vm_fail (vm, AN_E_DEPTH, "call depth limit", vm->depth);
   vm->depth++;
@@ -361,8 +345,7 @@ call_at (an_vm *vm, an_obj c, uint32_t f, uint32_t argc)
   return enter (vm, c, f + AN_FH, argc);
 }
 
-static an_status
-tail_call (an_vm *vm, an_obj c, uint32_t argc)
+static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
 {
   uint32_t src, i;
 
@@ -371,31 +354,31 @@ tail_call (an_vm *vm, an_obj c, uint32_t argc)
   src = vm->sp - argc;
 
   if (c.t == AN_T_PRIM)
-    {
-      an_obj r;
-      an_status st = prim_value (vm, c, &vm->stack[src], argc, &r);
-      if (st != AN_OK)
-        return st;
-      return do_return (vm, r);
-    }
+  {
+    an_obj r;
+    an_status st = prim_value (vm, c, &vm->stack[src], argc, &r);
+    if (st != AN_OK)
+      return st;
+    return do_return (vm, r);
+  }
 
   if (vm->fp == AN_NOFP)
-    {
-      /* top level: insert a header below the arguments so the callee has
-       * somewhere to return to; returning there halts the program */
-      an_status st;
-      if (vm->sp + AN_FH > vm->stack_cap)
-        return vm_fail (vm, AN_E_STACK, "stack overflow", vm->sp);
-      /*@ loop variant i; */
-      for (i = argc; i > 0u; i--)
-        vm->stack[src + AN_FH + i - 1u] = vm->stack[src + i - 1u];
-      vm->sp = src;
-      st = push_fh (vm, AN_FK_TOP, AN_PC_HALT);
-      if (st != AN_OK)
-        return st;
-      vm->sp += argc;
-      return call_at (vm, c, src, argc);
-    }
+  {
+    /* top level: insert a header below the arguments so the callee has
+     * somewhere to return to; returning there halts the program */
+    an_status st;
+    if (vm->sp + AN_FH > vm->stack_cap)
+      return vm_fail (vm, AN_E_STACK, "stack overflow", vm->sp);
+    /*@ loop variant i; */
+    for (i = argc; i > 0u; i--)
+      vm->stack[src + AN_FH + i - 1u] = vm->stack[src + i - 1u];
+    vm->sp = src;
+    st = push_fh (vm, AN_FK_TOP, AN_PC_HALT);
+    if (st != AN_OK)
+      return st;
+    vm->sp += argc;
+    return call_at (vm, c, src, argc);
+  }
 
   if (vm->base > src)
     return vm_fail (vm, AN_E_INTERNAL, "tail call below base", vm->base);
@@ -406,11 +389,11 @@ tail_call (an_vm *vm, an_obj c, uint32_t argc)
    * region: the callee runs on top of it and returns straight to our
    * caller.  Stack growth is bounded by the capacity check in enter(). */
   if (c.t == AN_T_CLOSURE)
-    {
-      uint32_t sbase = an_heap_word (vm, c.v, AN_CLO_W_SBASE);
-      if (sbase >= vm->base && sbase < src + argc)
-        return enter (vm, c, src, argc);
-    }
+  {
+    uint32_t sbase = an_heap_word (vm, c.v, AN_CLO_W_SBASE);
+    if (sbase >= vm->base && sbase < src + argc)
+      return enter (vm, c, src, argc);
+  }
 
   /* replace the current activation: move args down to base */
   if (!an_push_root (vm, c))
@@ -433,20 +416,19 @@ tail_call (an_vm *vm, an_obj c, uint32_t argc)
 /* ---------------------------------------------------------------- */
 
 /* state slots after the header */
-#define BF_PROC 2u   /* map/for-each: procedure */
-#define BF_REST 3u   /* map/for-each: remaining list */
-#define BF_HEAD 4u   /* map: result head */
-#define BF_TAIL 5u   /* map: result tail */
+#define BF_PROC 2u /* map/for-each: procedure */
+#define BF_REST 3u /* map/for-each: remaining list */
+#define BF_HEAD 4u /* map: result head */
+#define BF_TAIL 5u /* map: result tail */
 #define BF_MAP_SLOTS 6u
-#define BF_HANDLER 2u   /* handler frame: handler procedure */
-#define BF_RAISED 3u    /* handler frame: raised object */
+#define BF_HANDLER 2u /* handler frame: handler procedure */
+#define BF_RAISED 3u  /* handler frame: raised object */
 #define BF_H_SLOTS 4u
 
 /* Call `proc' with (k, a0[, a1]) from a builtin frame; returns into
  * AN_PC_RESUME. */
-static an_status
-call_from_builtin (an_vm *vm, an_obj proc, uint32_t nargs, an_obj a0,
-                   an_obj a1)
+static an_status call_from_builtin (an_vm *vm, an_obj proc, uint32_t nargs,
+                                    an_obj a0, an_obj a1)
 {
   uint32_t f = vm->sp;
   an_status st;
@@ -464,17 +446,16 @@ call_from_builtin (an_vm *vm, an_obj proc, uint32_t nargs, an_obj a0,
   return call_at (vm, proc, f, 1u + nargs);
 }
 
-static an_status
-iter_step (an_vm *vm)
+static an_status iter_step (an_vm *vm)
 {
   uint32_t f = vm->fp;
   an_obj rest = vm->stack[f + BF_REST];
   if (rest.t == AN_T_NULL)
-    {
-      an_obj r = (vm->stack[f].f == AN_FK_MAP) ? vm->stack[f + BF_HEAD]
-                                               : an_unspec ();
-      return do_return (vm, r);
-    }
+  {
+    an_obj r
+      = (vm->stack[f].f == AN_FK_MAP) ? vm->stack[f + BF_HEAD] : an_unspec ();
+    return do_return (vm, r);
+  }
   if (rest.t != AN_T_PAIR)
     return vm_fail (vm, AN_E_TYPE, "map/for-each over an improper list", 0);
   vm->stack[f + BF_REST] = an_cdr (vm, rest);
@@ -483,8 +464,7 @@ iter_step (an_vm *vm)
 }
 
 /* map / for-each: (proc lst) on the stack */
-static an_status
-start_iter (an_vm *vm, uint8_t kind, uint32_t ret)
+static an_status start_iter (an_vm *vm, uint8_t kind, uint32_t ret)
 {
   uint32_t f;
   an_obj proc, lst;
@@ -516,8 +496,7 @@ start_iter (an_vm *vm, uint8_t kind, uint32_t ret)
 }
 
 /* (apply proc args): becomes a normal call */
-static an_status
-start_apply (an_vm *vm, uint32_t ret)
+static an_status start_apply (an_vm *vm, uint32_t ret)
 {
   uint32_t f, n = 0;
   an_obj proc, lst, l;
@@ -531,11 +510,11 @@ start_apply (an_vm *vm, uint32_t ret)
   l = lst;
   /*@ loop variant guard; */
   while (l.t == AN_T_PAIR && guard > 0u)
-    {
-      n++;
-      guard--;
-      l = an_cdr (vm, l);
-    }
+  {
+    n++;
+    guard--;
+    l = an_cdr (vm, l);
+  }
   if (l.t != AN_T_NULL)
     return vm_fail (vm, AN_E_RANGE, "apply: list too long or improper", n);
   if (f + AN_FH + 1u + n > vm->stack_cap)
@@ -550,10 +529,10 @@ start_apply (an_vm *vm, uint32_t ret)
   l = lst;
   /*@ loop variant n; */
   while (st == AN_OK && l.t == AN_T_PAIR)
-    {
-      st = push (vm, an_car (vm, l));
-      l = an_cdr (vm, l);
-    }
+  {
+    st = push (vm, an_car (vm, l));
+    l = an_cdr (vm, l);
+  }
   an_pop_roots (vm, 2);
   if (st != AN_OK)
     return st;
@@ -561,8 +540,7 @@ start_apply (an_vm *vm, uint32_t ret)
 }
 
 /* (with-exception-handler handler thunk) */
-static an_status
-start_handler (an_vm *vm, uint32_t ret)
+static an_status start_handler (an_vm *vm, uint32_t ret)
 {
   uint32_t f;
   an_obj handler, thunk;
@@ -591,29 +569,28 @@ start_handler (an_vm *vm, uint32_t ret)
 }
 
 /* (raise obj): escape to the nearest active handler frame */
-static an_status
-do_raise (an_vm *vm, an_obj obj)
+static an_status do_raise (an_vm *vm, an_obj obj)
 {
   uint32_t h = vm->fp, popped = 0;
   uint32_t guard = vm->stack_cap;
   /*@ loop variant guard; */
   while (h != AN_NOFP && guard > 0u)
-    {
-      guard--;
-      if (!is_frame (vm, h))
-        return vm_fail (vm, AN_E_INTERNAL, "corrupt frame chain", h);
-      if (vm->stack[h].f == AN_FK_HANDLER)
-        break;
-      h = vm->stack[h].x;
-      popped++;
-    }
+  {
+    guard--;
+    if (!is_frame (vm, h))
+      return vm_fail (vm, AN_E_INTERNAL, "corrupt frame chain", h);
+    if (vm->stack[h].f == AN_FK_HANDLER)
+      break;
+    h = vm->stack[h].x;
+    popped++;
+  }
   if (h == AN_NOFP || guard == 0u)
-    {
-      os_write ("Uncaught exception: ", 20);
-      (void)an_display (vm, obj);
-      os_write ("\n", 1);
-      return vm_fail (vm, AN_E_RAISE, "uncaught raise", 0);
-    }
+  {
+    os_write ("Uncaught exception: ", 20);
+    (void)an_display (vm, obj);
+    os_write ("\n", 1);
+    return vm_fail (vm, AN_E_RAISE, "uncaught raise", 0);
+  }
   vm->depth = (vm->depth > popped) ? vm->depth - popped : 0u;
   vm->stack[h].f = AN_FK_RAISED;
   vm->stack[h + BF_RAISED] = obj;
@@ -626,8 +603,7 @@ do_raise (an_vm *vm, an_obj obj)
 }
 
 /* A callee returned into a builtin frame (pc == AN_PC_RESUME). */
-static an_status
-resume (an_vm *vm)
+static an_status resume (an_vm *vm)
 {
   uint32_t f = vm->fp;
   an_obj v;
@@ -638,47 +614,45 @@ resume (an_vm *vm)
   if (st != AN_OK)
     return st;
   switch (vm->stack[f].f)
-    {
-    case AN_FK_MAP:
-      {
-        an_obj cell;
-        st = an_cons (vm, v, an_null (), &cell);
-        if (st != AN_OK)
-          return vm_fail (vm, st, "map", 0);
-        if (vm->stack[f + BF_HEAD].t == AN_T_NULL)
-          vm->stack[f + BF_HEAD] = cell;
-        else
-          an_heap_set (vm, vm->stack[f + BF_TAIL].v, 2, cell);
-        vm->stack[f + BF_TAIL] = cell;
-        return iter_step (vm);
-      }
-    case AN_FK_FOREACH:
-      return iter_step (vm);
-    case AN_FK_HANDLER:
-      return do_return (vm, v);
-    case AN_FK_RAISED:
-      os_write ("Exception occurred with non-continuable object: ", 49);
-      (void)an_display (vm, vm->stack[f + BF_RAISED]);
-      os_write ("\n", 1);
-      return vm_fail (vm, AN_E_RAISE, "non-continuable raise", 0);
-    default:
-      return vm_fail (vm, AN_E_INTERNAL, "unknown builtin frame", f);
-    }
+  {
+  case AN_FK_MAP:
+  {
+    an_obj cell;
+    st = an_cons (vm, v, an_null (), &cell);
+    if (st != AN_OK)
+      return vm_fail (vm, st, "map", 0);
+    if (vm->stack[f + BF_HEAD].t == AN_T_NULL)
+      vm->stack[f + BF_HEAD] = cell;
+    else
+      an_heap_set (vm, vm->stack[f + BF_TAIL].v, 2, cell);
+    vm->stack[f + BF_TAIL] = cell;
+    return iter_step (vm);
+  }
+  case AN_FK_FOREACH:
+    return iter_step (vm);
+  case AN_FK_HANDLER:
+    return do_return (vm, v);
+  case AN_FK_RAISED:
+    os_write ("Exception occurred with non-continuable object: ", 49);
+    (void)an_display (vm, vm->stack[f + BF_RAISED]);
+    os_write ("\n", 1);
+    return vm_fail (vm, AN_E_RAISE, "non-continuable raise", 0);
+  default:
+    return vm_fail (vm, AN_E_INTERNAL, "unknown builtin frame", f);
+  }
 }
 
 #else /* AN_KERNEL */
 
 /* Kernel tier: no builtin frames.  raise aborts the invocation; the caller
  * applies the fail-closed policy. */
-static an_status
-do_raise (an_vm *vm, an_obj obj)
+static an_status do_raise (an_vm *vm, an_obj obj)
 {
   (void)obj;
   return vm_fail (vm, AN_E_RAISE, "raise", 0);
 }
 
-static an_status
-resume (an_vm *vm)
+static an_status resume (an_vm *vm)
 {
   return vm_fail (vm, AN_E_INTERNAL, "resume in kernel tier", 0);
 }
@@ -689,8 +663,7 @@ resume (an_vm *vm)
 /* Literals                                                           */
 /* ---------------------------------------------------------------- */
 
-static an_status
-build_list (an_vm *vm, uint32_t n)
+static an_status build_list (an_vm *vm, uint32_t n)
 {
   an_obj lst = an_null ();
   uint32_t k, start;
@@ -702,22 +675,21 @@ build_list (an_vm *vm, uint32_t n)
     return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
   /*@ loop variant k; */
   for (k = n; k > 0u; k--)
+  {
+    st = an_cons (vm, vm->stack[start + k - 1u], lst, &lst);
+    if (st != AN_OK)
     {
-      st = an_cons (vm, vm->stack[start + k - 1u], lst, &lst);
-      if (st != AN_OK)
-        {
-          an_pop_roots (vm, 1);
-          return vm_fail (vm, st, "list literal", n);
-        }
-      vm->roots[vm->nroots - 1u] = lst;
+      an_pop_roots (vm, 1);
+      return vm_fail (vm, st, "list literal", n);
     }
+    vm->roots[vm->nroots - 1u] = lst;
+  }
   an_pop_roots (vm, 1);
   vm->sp = start;
   return push (vm, lst);
 }
 
-static an_status
-build_vector (an_vm *vm, uint32_t n)
+static an_status build_vector (an_vm *vm, uint32_t n)
 {
   uint32_t ref, i, start;
   if (vm->sp < n)
@@ -733,8 +705,8 @@ build_vector (an_vm *vm, uint32_t n)
   return push (vm, an_mk (AN_T_VECTOR, (uint16_t)n, ref));
 }
 
-static an_status
-build_closure (an_vm *vm, uint32_t arity, uint32_t env, uint32_t fi)
+static an_status build_closure (an_vm *vm, uint32_t arity, uint32_t env,
+                                uint32_t fi)
 {
   uint32_t ref, i, start;
   if (vm->sp < env)
@@ -753,8 +725,7 @@ build_closure (an_vm *vm, uint32_t arity, uint32_t env, uint32_t fi)
   return push (vm, an_mk (AN_T_CLOSURE, (uint16_t)arity, ref));
 }
 
-static an_status
-build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
+static an_status build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
 {
   uint32_t ref, i;
   ref = an_alloc (vm, AN_HK_BYTES, 1u + (len + 4u) / 4u);
@@ -772,32 +743,32 @@ build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
 /* ---------------------------------------------------------------- */
 
 #if defined(AN_DISPATCH_SWITCH)
-#  define DISPATCH_BEGIN switch (op) {
-#  define DISPATCH_END                                           \
-  default:                                                       \
-    return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op);     \
+#define DISPATCH_BEGIN \
+  switch (op)          \
+  {
+#define DISPATCH_END                                         \
+  default:                                                   \
+    return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op); \
     }
-#  define CASE(x) case x:
+#define CASE(x) case x:
 #else
-#  define DISPATCH_BEGIN                                         \
-  if (op >= (uint8_t)OP__COUNT)                                  \
-    return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op);     \
+#define DISPATCH_BEGIN                                       \
+  if (op >= (uint8_t)OP__COUNT)                              \
+    return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op); \
   goto *jump_table[op];
-#  define DISPATCH_END
-#  define CASE(x) L_##x:
+#define DISPATCH_END
+#define CASE(x) L_##x:
 #endif
 #define NEXT goto fetch
-#define CHECK(expr)          \
-  do                         \
-    {                        \
-      st = (expr);           \
-      if (st != AN_OK)       \
-        return st;           \
-    }                        \
-  while (0)
+#define CHECK(expr)  \
+  do                 \
+  {                  \
+    st = (expr);     \
+    if (st != AN_OK) \
+      return st;     \
+  } while (0)
 
-static an_status
-run (an_vm *vm)
+static an_status run (an_vm *vm)
 {
   const uint32_t *ir = vm->prog->ir;
   const uint32_t *pool = vm->prog->pool;
@@ -860,22 +831,22 @@ run (an_vm *vm)
 
 fetch:
   if (!vm->unlimited)
-    {
-      if (vm->budget == 0u)
-        return vm_fail (vm, AN_E_BUDGET, "instruction budget exhausted", 0);
-      vm->budget--;
-    }
+  {
+    if (vm->budget == 0u)
+      return vm_fail (vm, AN_E_BUDGET, "instruction budget exhausted", 0);
+    vm->budget--;
+  }
   if (vm->pc >= ir_len)
+  {
+    if (vm->pc == AN_PC_RESUME)
     {
-      if (vm->pc == AN_PC_RESUME)
-        {
-          CHECK (resume (vm));
-          NEXT;
-        }
-      if (vm->pc == AN_PC_HALT)
-        return AN_HALT;
-      return vm_fail (vm, AN_E_INTERNAL, "pc out of range", vm->pc);
+      CHECK (resume (vm));
+      NEXT;
     }
+    if (vm->pc == AN_PC_HALT)
+      return AN_HALT;
+    return vm_fail (vm, AN_E_INTERNAL, "pc out of range", vm->pc);
+  }
   w = ir[vm->pc];
   op = AN_IR_OP (w);
   a = AN_IR_A (w);
@@ -951,17 +922,17 @@ fetch:
   goto do_call;
 
 do_call:
-  {
-    uint32_t f;
-    if (vm->sp < (uint32_t)a + AN_FH)
-      return vm_fail (vm, AN_E_INTERNAL, "call underflow", a);
-    f = vm->sp - a - AN_FH;
-    if (!is_frame (vm, f))
-      return vm_fail (vm, AN_E_INTERNAL, "call without header", f);
-    vm->stack[f].v = vm->pc + 1u;
-    CHECK (call_at (vm, c, f, a));
-    NEXT;
-  }
+{
+  uint32_t f;
+  if (vm->sp < (uint32_t)a + AN_FH)
+    return vm_fail (vm, AN_E_INTERNAL, "call underflow", a);
+  f = vm->sp - a - AN_FH;
+  if (!is_frame (vm, f))
+    return vm_fail (vm, AN_E_INTERNAL, "call without header", f);
+  vm->stack[f].v = vm->pc + 1u;
+  CHECK (call_at (vm, c, f, a));
+  NEXT;
+}
 
   CASE (OP_TCALL_LOCAL)
   CHECK (var_get (vm, 0, b, &c));
@@ -1000,28 +971,28 @@ do_tcall:
     if (b >= AN_PRIM_COUNT)
       return vm_fail (vm, AN_E_INTERNAL, "primitive number", b);
     switch (b)
-      {
+    {
 #if !defined(AN_KERNEL)
-      case 7:
-        CHECK (start_apply (vm, vm->pc + 1u));
-        NEXT;
-      case 18:
-        CHECK (start_iter (vm, AN_FK_FOREACH, vm->pc + 1u));
-        NEXT;
-      case 19:
-        CHECK (start_iter (vm, AN_FK_MAP, vm->pc + 1u));
-        NEXT;
-      case 45:
-        CHECK (start_handler (vm, vm->pc + 1u));
-        NEXT;
+    case 7:
+      CHECK (start_apply (vm, vm->pc + 1u));
+      NEXT;
+    case 18:
+      CHECK (start_iter (vm, AN_FK_FOREACH, vm->pc + 1u));
+      NEXT;
+    case 19:
+      CHECK (start_iter (vm, AN_FK_MAP, vm->pc + 1u));
+      NEXT;
+    case 45:
+      CHECK (start_handler (vm, vm->pc + 1u));
+      NEXT;
 #endif
-      case 46:
-        CHECK (pop (vm, &o));
-        CHECK (do_raise (vm, o));
-        NEXT;
-      default:
-        break;
-      }
+    case 46:
+      CHECK (pop (vm, &o));
+      CHECK (do_raise (vm, o));
+      NEXT;
+    default:
+      break;
+    }
     ar = an_prim_arity[b];
     if (vm->sp < ar)
       return vm_fail (vm, AN_E_INTERNAL, "primitive underflow", b);
@@ -1082,8 +1053,8 @@ do_tcall:
   CASE (OP_KEYWORD)
   CASE (OP_REAL)
   {
-    static const uint8_t tags[5] = { AN_T_SYMBOL, AN_T_INT, AN_T_STRING,
-                                     AN_T_KEYWORD, AN_T_REAL };
+    static const uint8_t tags[5]
+      = {AN_T_SYMBOL, AN_T_INT, AN_T_STRING, AN_T_KEYWORD, AN_T_REAL};
     uint32_t k = (op == OP_SYMBOL)    ? 0u
                  : (op == OP_INT)     ? 1u
                  : (op == OP_STRING)  ? 2u
@@ -1099,10 +1070,10 @@ do_tcall:
   CASE (OP_PROC)
   if (b >= vm->prog->nfns)
     return vm_fail (vm, AN_E_INTERNAL, "procedure index", b);
-  CHECK (push (vm, an_mk (AN_T_PROC,
-                          (uint16_t)(vm->prog->fns[b].arity
-                                     | (vm->prog->fns[b].opt << 8)),
-                          b)));
+  CHECK (push (
+    vm, an_mk (AN_T_PROC,
+               (uint16_t)(vm->prog->fns[b].arity | (vm->prog->fns[b].opt << 8)),
+               b)));
   vm->pc++;
   NEXT;
 
@@ -1188,8 +1159,7 @@ do_tcall:
 /* VM lifecycle                                                       */
 /* ---------------------------------------------------------------- */
 
-an_status
-an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
+an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
 {
   uint32_t n, i;
   an_status st;
@@ -1205,24 +1175,23 @@ an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
   n = (p->nglobals == 0u) ? 1u : p->nglobals;
   vm->globals = (an_obj *)os_malloc ((size_t)n * sizeof (an_obj));
   if (vm->stack == NULL || vm->globals == NULL)
-    {
-      an_vm_fini (vm);
-      return AN_E_NOMEM;
-    }
+  {
+    an_vm_fini (vm);
+    return AN_E_NOMEM;
+  }
   /*@ loop variant n - i; */
   for (i = 0; i < n; i++)
     vm->globals[i] = an_unspec ();
   st = an_heap_init (vm, cfg->heap_bytes);
   if (st != AN_OK)
-    {
-      an_vm_fini (vm);
-      return st;
-    }
+  {
+    an_vm_fini (vm);
+    return st;
+  }
   return AN_OK;
 }
 
-void
-an_vm_fini (an_vm *vm)
+void an_vm_fini (an_vm *vm)
 {
   if (vm->stack)
     os_free (vm->stack);
@@ -1235,8 +1204,7 @@ an_vm_fini (an_vm *vm)
   vm->heap = NULL;
 }
 
-static void
-reset_regs (an_vm *vm, uint32_t entry)
+static void reset_regs (an_vm *vm, uint32_t entry)
 {
   vm->pc = entry;
   vm->sp = 0;
@@ -1247,8 +1215,7 @@ reset_regs (an_vm *vm, uint32_t entry)
   vm->nroots = 0;
 }
 
-an_status
-an_vm_run (an_vm *vm)
+an_status an_vm_run (an_vm *vm)
 {
   an_prog *p = vm->prog;
   an_status st;
@@ -1273,50 +1240,68 @@ an_vm_run (an_vm *vm)
   reset_regs (vm, p->fns[p->fn_main].entry);
   st = run (vm);
   if (st == AN_HALT)
-    {
-      st = AN_OK;
-      vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
-    }
+  {
+    st = AN_OK;
+    vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
+  }
   vm->status = st;
   return st;
 }
 
-const char *
-an_status_name (an_status s)
+const char *an_status_name (an_status s)
 {
   switch (s)
-    {
-    case AN_OK: return "ok";
-    case AN_HALT: return "halt";
-    case AN_E_FORMAT: return "format";
-    case AN_E_VERIFY: return "verify";
-    case AN_E_NOMEM: return "nomem";
-    case AN_E_HEAP: return "heap";
-    case AN_E_STACK: return "stack";
-    case AN_E_DEPTH: return "depth";
-    case AN_E_BUDGET: return "budget";
-    case AN_E_TYPE: return "type";
-    case AN_E_RANGE: return "range";
-    case AN_E_ARITY: return "arity";
-    case AN_E_DIVZERO: return "divzero";
-    case AN_E_OVERFLOW: return "overflow";
-    case AN_E_RAISE: return "raise";
-    case AN_E_UNSUPPORTED: return "unsupported";
-    case AN_E_INTERNAL: return "internal";
-    default: return "?";
-    }
+  {
+  case AN_OK:
+    return "ok";
+  case AN_HALT:
+    return "halt";
+  case AN_E_FORMAT:
+    return "format";
+  case AN_E_VERIFY:
+    return "verify";
+  case AN_E_NOMEM:
+    return "nomem";
+  case AN_E_HEAP:
+    return "heap";
+  case AN_E_STACK:
+    return "stack";
+  case AN_E_DEPTH:
+    return "depth";
+  case AN_E_BUDGET:
+    return "budget";
+  case AN_E_TYPE:
+    return "type";
+  case AN_E_RANGE:
+    return "range";
+  case AN_E_ARITY:
+    return "arity";
+  case AN_E_DIVZERO:
+    return "divzero";
+  case AN_E_OVERFLOW:
+    return "overflow";
+  case AN_E_RAISE:
+    return "raise";
+  case AN_E_UNSUPPORTED:
+    return "unsupported";
+  case AN_E_INTERNAL:
+    return "internal";
+  default:
+    return "?";
+  }
 }
 
-const char *
-an_op_name (uint8_t op)
+const char *an_op_name (uint8_t op)
 {
-  static const char *const names[OP__COUNT] = {
-    "nop", "local", "local-set", "free", "free-set", "global", "global-set",
-    "frame", "call-local", "call-free", "call-global", "call-fn",
-    "tcall-local", "tcall-free", "tcall-global", "tcall-fn", "jmp", "fjmp",
-    "prim", "ret", "pop", "closure", "false", "true", "null", "unspec",
-    "char", "symbol", "int", "string", "keyword", "proc", "primobj", "pair",
-    "list", "vector", "real", "rat", "cpx", "cpxi", "bv", "mbv", "halt"
-  };
+  static const char *const names[OP__COUNT]
+    = {"nop",         "local",      "local-set",   "free",       "free-set",
+       "global",      "global-set", "frame",       "call-local", "call-free",
+       "call-global", "call-fn",    "tcall-local", "tcall-free", "tcall-global",
+       "tcall-fn",    "jmp",        "fjmp",        "prim",       "ret",
+       "pop",         "closure",    "false",       "true",       "null",
+       "unspec",      "char",       "symbol",      "int",        "string",
+       "keyword",     "proc",       "primobj",     "pair",       "list",
+       "vector",      "real",       "rat",         "cpx",        "cpxi",
+       "bv",          "mbv",        "halt"};
   return (op < (uint8_t)OP__COUNT) ? names[op] : "?";
 }

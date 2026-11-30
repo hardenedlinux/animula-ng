@@ -9,18 +9,37 @@
 #include <stdlib.h>
 
 #ifndef EVA_LEN
-#  define EVA_LEN 64
+#define EVA_LEN 64
 #endif
 
-void *os_malloc (size_t size) { return malloc (size); }
-void os_free (void *ptr) { free (ptr); }
-void os_write (const char *buf, size_t len) { (void)buf; (void)len; }
-void os_log (int level, const char *msg) { (void)level; (void)msg; }
-uint64_t os_time_ns (void) { return 0; }
-const char *os_platform (void) { return "eva"; }
+void *os_malloc (size_t size)
+{
+  return malloc (size);
+}
+void os_free (void *ptr)
+{
+  free (ptr);
+}
+void os_write (const char *buf, size_t len)
+{
+  (void)buf;
+  (void)len;
+}
+void os_log (int level, const char *msg)
+{
+  (void)level;
+  (void)msg;
+}
+uint64_t os_time_ns (void)
+{
+  return 0;
+}
+const char *os_platform (void)
+{
+  return "eva";
+}
 
-int
-main (void)
+int main (void)
 {
   static uint8_t buf[EVA_LEN];
   uint32_t len = Frama_C_unsigned_int_interval (0, EVA_LEN);
@@ -38,10 +57,10 @@ main (void)
   cfg.budget = 64;
   cfg.tier = AN_TIER_KERNEL;
   if (an_vm_init (&vm, &prog, &cfg) == AN_OK)
-    {
-      (void)an_vm_run (&vm);
-      an_vm_fini (&vm);
-    }
+  {
+    (void)an_vm_run (&vm);
+    an_vm_fini (&vm);
+  }
   an_unload (&prog);
   return 0;
 }

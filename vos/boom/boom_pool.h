@@ -18,8 +18,8 @@
 typedef struct boom_pool
 {
   uint8_t *base;
-  size_t size;      /* bytes, multiple of 16 */
-  size_t used;      /* bytes in allocated blocks, headers included */
+  size_t size; /* bytes, multiple of 16 */
+  size_t used; /* bytes in allocated blocks, headers included */
   size_t peak;
   uint32_t allocs;
   uint32_t failures;

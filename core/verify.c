@@ -47,11 +47,11 @@ enum
 typedef struct dins
 {
   uint8_t kind;
-  uint8_t sub;   /* object type / prelude mode */
-  uint16_t a;    /* offset, argc, arity, up */
-  uint32_t b;    /* index, target, pn, value, body offset */
-  uint32_t c;    /* second operand: den, length, opt, env */
-  uint32_t len;  /* encoded length in bytes */
+  uint8_t sub;  /* object type / prelude mode */
+  uint16_t a;   /* offset, argc, arity, up */
+  uint32_t b;   /* index, target, pn, value, body offset */
+  uint32_t c;   /* second operand: den, length, opt, env */
+  uint32_t len; /* encoded length in bytes */
 } dins;
 
 #define UNVISITED 0xFFFFu
@@ -61,18 +61,17 @@ typedef struct vctx
   an_prog *p;
   char *err;
   uint32_t errlen;
-  uint32_t n;          /* total instructions */
-  uint32_t gn;         /* instructions in the global segment */
-  uint32_t *off;       /* body offset of each instruction */
-  uint16_t *depth;     /* abstract state: depth (UNVISITED if not yet) */
-  uint16_t *pend;      /* abstract state: pending chain (0 = none) */
-  uint16_t *owner;     /* function index + 1 */
+  uint32_t n;      /* total instructions */
+  uint32_t gn;     /* instructions in the global segment */
+  uint32_t *off;   /* body offset of each instruction */
+  uint16_t *depth; /* abstract state: depth (UNVISITED if not yet) */
+  uint16_t *pend;  /* abstract state: pending chain (0 = none) */
+  uint16_t *owner; /* function index + 1 */
   uint32_t *work;
   uint32_t nwork;
 } vctx;
 
-static an_status
-fail (vctx *v, const char *msg, uint32_t num)
+static an_status fail (vctx *v, const char *msg, uint32_t num)
 {
   an_set_err (v->err, v->errlen, msg, num);
   return AN_E_VERIFY;
@@ -83,9 +82,8 @@ fail (vctx *v, const char *msg, uint32_t num)
 /* ---------------------------------------------------------------- */
 
 /* Decode one instruction at body offset `at' within [seg, seg_end). */
-static bool
-decode (const an_prog *p, uint32_t seg, uint32_t seg_end, uint32_t at,
-        dins *d)
+static bool decode (const an_prog *p, uint32_t seg, uint32_t seg_end,
+                    uint32_t at, dins *d)
 {
   const uint8_t *b = p->body;
   uint32_t avail;
@@ -100,301 +98,299 @@ decode (const an_prog *p, uint32_t seg, uint32_t seg_end, uint32_t at,
   lo = (uint8_t)(op & 0xFu);
 
   switch (hi)
+  {
+  case 0x0:
+  case 0x1:
+    d->kind = K_LOCAL;
+    d->a = (uint16_t)(lo + (hi == 1u ? 16u : 0u));
+    d->len = 1;
+    return true;
+  case 0x4:
+  case 0x5:
+    d->kind = K_CALL_LOCAL;
+    d->a = (uint16_t)(lo + (hi == 5u ? 16u : 0u));
+    d->len = 1;
+    return true;
+  case 0x2:
+  case 0x3:
+  case 0x6:
+  {
+    uint8_t fr;
+    if (avail < 2u)
+      return false;
+    fr = b[at + 1u];
+    d->kind = (hi == 2u) ? K_FREE : (hi == 3u) ? K_CALL_FREE : K_FREE_SET;
+    d->b = (uint32_t)((lo << 2) | (fr >> 6)); /* offset */
+    d->a = (uint16_t)(fr & 63u);              /* up */
+    d->len = 2;
+    return true;
+  }
+  case 0x7:
+    if (avail < 2u)
+      return false;
+    d->kind = K_LOCAL_SET;
+    d->a = (uint16_t)(((uint32_t)lo << 8) | b[at + 1u]);
+    d->len = 2;
+    return true;
+  case 0xA:
+  {
+    uint8_t x;
+    if (avail < 2u)
+      return false;
+    x = b[at + 1u];
+    d->len = 2;
+    switch (lo)
     {
-    case 0x0:
-    case 0x1:
+    case 0:
+      d->kind = K_PRELUDE;
+      d->a = (uint16_t)(x >> 2);
+      d->sub = (uint8_t)(x & 3u);
+      return true;
+    case 1:
       d->kind = K_LOCAL;
-      d->a = (uint16_t)(lo + (hi == 1u ? 16u : 0u));
-      d->len = 1;
+      d->a = (uint16_t)(x + 32u);
       return true;
-    case 0x4:
-    case 0x5:
+    case 2:
       d->kind = K_CALL_LOCAL;
-      d->a = (uint16_t)(lo + (hi == 5u ? 16u : 0u));
-      d->len = 1;
+      d->a = (uint16_t)(x + 32u);
       return true;
-    case 0x2:
-    case 0x3:
-    case 0x6:
-      {
-        uint8_t fr;
-        if (avail < 2u)
-          return false;
-        fr = b[at + 1u];
-        d->kind = (hi == 2u) ? K_FREE : (hi == 3u) ? K_CALL_FREE : K_FREE_SET;
-        d->b = (uint32_t)((lo << 2) | (fr >> 6)); /* offset */
-        d->a = (uint16_t)(fr & 63u);              /* up */
-        d->len = 2;
-        return true;
-      }
-    case 0x7:
-      if (avail < 2u)
-        return false;
-      d->kind = K_LOCAL_SET;
-      d->a = (uint16_t)(((uint32_t)lo << 8) | b[at + 1u]);
-      d->len = 2;
+    case 3:
+      d->kind = K_GLOBAL_SET;
+      d->b = x;
       return true;
-    case 0xA:
-      {
-        uint8_t x;
-        if (avail < 2u)
-          return false;
-        x = b[at + 1u];
-        d->len = 2;
-        switch (lo)
-          {
-          case 0:
-            d->kind = K_PRELUDE;
-            d->a = (uint16_t)(x >> 2);
-            d->sub = (uint8_t)(x & 3u);
-            return true;
-          case 1:
-            d->kind = K_LOCAL;
-            d->a = (uint16_t)(x + 32u);
-            return true;
-          case 2:
-            d->kind = K_CALL_LOCAL;
-            d->a = (uint16_t)(x + 32u);
-            return true;
-          case 3:
-            d->kind = K_GLOBAL_SET;
-            d->b = x;
-            return true;
-          case 4:
-            d->kind = K_GLOBAL;
-            d->b = x;
-            return true;
-          case 5:
-            d->kind = K_CALL_GLOBAL;
-            d->b = x;
-            return true;
-          default:
-            return false;
-          }
-      }
-    case 0xB:
-      {
-        uint32_t v16;
-        if (avail < 3u)
-          return false;
-        v16 = an_be16 (&b[at + 1u]);
-        d->len = 3;
-        switch (lo)
-          {
-          case 0:
-            d->kind = K_CALL_PROC;
-            d->b = v16;
-            return true;
-          case 1:
-            d->kind = K_FJMP;
-            d->b = v16;
-            return true;
-          case 2:
-            d->kind = K_JMP;
-            d->b = v16;
-            return true;
-          case 4:
-            d->kind = K_GLOBAL_SET;
-            d->b = v16 + 256u;
-            return true;
-          case 5:
-            d->kind = K_GLOBAL;
-            d->b = v16 + 256u;
-            return true;
-          case 6:
-            d->kind = K_CALL_GLOBAL;
-            d->b = v16 + 256u;
-            return true;
-          default:
-            return false; /* VEC_REF and reserved */
-          }
-      }
-    case 0x8:
-      if (avail < 4u || lo != 1u)
-        return false; /* only CLOSURE_ON_HEAP */
-      d->kind = K_CLOSURE;
-      d->a = (uint16_t)(b[at + 1u] >> 4);   /* arity */
-      d->c = (uint32_t)(b[at + 1u] & 0xFu); /* env size */
-      d->b = an_be16 (&b[at + 2u]);         /* entry */
-      d->len = 4;
+    case 4:
+      d->kind = K_GLOBAL;
+      d->b = x;
       return true;
-    case 0xC:
-      d->kind = K_PRIM;
-      d->b = lo;
-      d->len = 1;
-      return true;
-    case 0xD:
-      if (avail < 2u)
-        return false;
-      d->kind = K_PRIM;
-      d->b = (((uint32_t)lo << 8) | b[at + 1u]) + 16u;
-      d->len = 2;
-      return true;
-    case 0xE:
-      d->kind = K_OBJ;
-      switch (lo)
-        {
-        case 0:
-          d->sub = AN_T_BOOL;
-          d->b = 0;
-          d->len = 1;
-          return true;
-        case 1:
-          d->sub = AN_T_BOOL;
-          d->b = 1;
-          d->len = 1;
-          return true;
-        case 3:
-          if (avail < 2u)
-            return false;
-          d->sub = AN_T_CHAR;
-          d->b = b[at + 1u];
-          d->len = 2;
-          return true;
-        case 4:
-          d->sub = AN_T_NULL;
-          d->len = 1;
-          return true;
-        case 5:
-          d->sub = AN_T_NONE;
-          d->len = 1;
-          return true;
-        case 6:
-          if (avail < 3u)
-            return false;
-          d->sub = AN_T_SYMBOL;
-          d->b = an_be16 (&b[at + 1u]);
-          d->len = 3;
-          return true;
-        case 2:
-          break;
-        default:
-          return false;
-        }
-      /* general object */
-      if (avail < 2u)
-        return false;
-      d->sub = b[at + 1u];
-      {
-        uint32_t pl = at + 2u; /* payload start */
-        uint32_t room = seg_end - pl;
-        switch (d->sub)
-          {
-          case AN_T_INT:
-          case AN_T_PRIM:
-          case AN_T_REAL:
-            if (room < 4u)
-              return false;
-            d->b = an_be32 (&b[pl]);
-            d->len = 6;
-            return true;
-          case AN_T_STRING:
-          case AN_T_KEYWORD:
-            {
-              uint32_t i = 0;
-              /*@ loop variant room - i; */
-              while (i < room && i <= AN_MAX_STR && b[pl + i] != 0u)
-                i++;
-              if (i >= room || i > AN_MAX_STR)
-                return false;
-              d->b = pl;      /* body offset of the string */
-              d->c = i;       /* length */
-              d->len = 2u + i + 1u;
-              return true;
-            }
-          case AN_T_PROC:
-            if (room < 4u)
-              return false;
-            d->b = an_be16 (&b[pl]);
-            d->a = b[pl + 2u];     /* arity */
-            d->c = b[pl + 3u];     /* opt */
-            d->len = 6;
-            return true;
-          case AN_T_PAIR:
-            d->len = 2;
-            return true;
-          case AN_T_LIST:
-          case AN_T_VECTOR:
-            if (room < 2u)
-              return false;
-            d->b = an_be16 (&b[pl]);
-            d->len = 4;
-            return true;
-          case AN_T_RAT_POS:
-          case AN_T_RAT_NEG:
-          case AN_T_CPX:
-            if (room < 4u)
-              return false;
-            d->b = an_be16 (&b[pl]);
-            d->c = an_be16 (&b[pl + 2u]);
-            d->len = 6;
-            return true;
-          case AN_T_CPX_INEXACT:
-            if (room < 8u)
-              return false;
-            d->b = an_be32 (&b[pl]);
-            d->c = an_be32 (&b[pl + 4u]);
-            d->len = 10;
-            return true;
-          case AN_T_BV:
-          case AN_T_MBV:
-            {
-              uint32_t size;
-              if (room < 2u)
-                return false;
-              size = an_be16 (&b[pl]);
-              if (room - 2u < size)
-                return false;
-              d->b = pl + 2u; /* body offset of the bytes */
-              d->c = size;
-              d->len = 4u + size;
-              return true;
-            }
-          default:
-            return false;
-          }
-      }
-    case 0xF:
-      if (lo != 0xFu)
-        return false;
-      d->kind = K_HALT;
-      d->len = 1;
+    case 5:
+      d->kind = K_CALL_GLOBAL;
+      d->b = x;
       return true;
     default:
-      return false; /* 1001 reserved */
+      return false;
     }
+  }
+  case 0xB:
+  {
+    uint32_t v16;
+    if (avail < 3u)
+      return false;
+    v16 = an_be16 (&b[at + 1u]);
+    d->len = 3;
+    switch (lo)
+    {
+    case 0:
+      d->kind = K_CALL_PROC;
+      d->b = v16;
+      return true;
+    case 1:
+      d->kind = K_FJMP;
+      d->b = v16;
+      return true;
+    case 2:
+      d->kind = K_JMP;
+      d->b = v16;
+      return true;
+    case 4:
+      d->kind = K_GLOBAL_SET;
+      d->b = v16 + 256u;
+      return true;
+    case 5:
+      d->kind = K_GLOBAL;
+      d->b = v16 + 256u;
+      return true;
+    case 6:
+      d->kind = K_CALL_GLOBAL;
+      d->b = v16 + 256u;
+      return true;
+    default:
+      return false; /* VEC_REF and reserved */
+    }
+  }
+  case 0x8:
+    if (avail < 4u || lo != 1u)
+      return false; /* only CLOSURE_ON_HEAP */
+    d->kind = K_CLOSURE;
+    d->a = (uint16_t)(b[at + 1u] >> 4);   /* arity */
+    d->c = (uint32_t)(b[at + 1u] & 0xFu); /* env size */
+    d->b = an_be16 (&b[at + 2u]);         /* entry */
+    d->len = 4;
+    return true;
+  case 0xC:
+    d->kind = K_PRIM;
+    d->b = lo;
+    d->len = 1;
+    return true;
+  case 0xD:
+    if (avail < 2u)
+      return false;
+    d->kind = K_PRIM;
+    d->b = (((uint32_t)lo << 8) | b[at + 1u]) + 16u;
+    d->len = 2;
+    return true;
+  case 0xE:
+    d->kind = K_OBJ;
+    switch (lo)
+    {
+    case 0:
+      d->sub = AN_T_BOOL;
+      d->b = 0;
+      d->len = 1;
+      return true;
+    case 1:
+      d->sub = AN_T_BOOL;
+      d->b = 1;
+      d->len = 1;
+      return true;
+    case 3:
+      if (avail < 2u)
+        return false;
+      d->sub = AN_T_CHAR;
+      d->b = b[at + 1u];
+      d->len = 2;
+      return true;
+    case 4:
+      d->sub = AN_T_NULL;
+      d->len = 1;
+      return true;
+    case 5:
+      d->sub = AN_T_NONE;
+      d->len = 1;
+      return true;
+    case 6:
+      if (avail < 3u)
+        return false;
+      d->sub = AN_T_SYMBOL;
+      d->b = an_be16 (&b[at + 1u]);
+      d->len = 3;
+      return true;
+    case 2:
+      break;
+    default:
+      return false;
+    }
+    /* general object */
+    if (avail < 2u)
+      return false;
+    d->sub = b[at + 1u];
+    {
+      uint32_t pl = at + 2u; /* payload start */
+      uint32_t room = seg_end - pl;
+      switch (d->sub)
+      {
+      case AN_T_INT:
+      case AN_T_PRIM:
+      case AN_T_REAL:
+        if (room < 4u)
+          return false;
+        d->b = an_be32 (&b[pl]);
+        d->len = 6;
+        return true;
+      case AN_T_STRING:
+      case AN_T_KEYWORD:
+      {
+        uint32_t i = 0;
+        /*@ loop variant room - i; */
+        while (i < room && i <= AN_MAX_STR && b[pl + i] != 0u)
+          i++;
+        if (i >= room || i > AN_MAX_STR)
+          return false;
+        d->b = pl; /* body offset of the string */
+        d->c = i;  /* length */
+        d->len = 2u + i + 1u;
+        return true;
+      }
+      case AN_T_PROC:
+        if (room < 4u)
+          return false;
+        d->b = an_be16 (&b[pl]);
+        d->a = b[pl + 2u]; /* arity */
+        d->c = b[pl + 3u]; /* opt */
+        d->len = 6;
+        return true;
+      case AN_T_PAIR:
+        d->len = 2;
+        return true;
+      case AN_T_LIST:
+      case AN_T_VECTOR:
+        if (room < 2u)
+          return false;
+        d->b = an_be16 (&b[pl]);
+        d->len = 4;
+        return true;
+      case AN_T_RAT_POS:
+      case AN_T_RAT_NEG:
+      case AN_T_CPX:
+        if (room < 4u)
+          return false;
+        d->b = an_be16 (&b[pl]);
+        d->c = an_be16 (&b[pl + 2u]);
+        d->len = 6;
+        return true;
+      case AN_T_CPX_INEXACT:
+        if (room < 8u)
+          return false;
+        d->b = an_be32 (&b[pl]);
+        d->c = an_be32 (&b[pl + 4u]);
+        d->len = 10;
+        return true;
+      case AN_T_BV:
+      case AN_T_MBV:
+      {
+        uint32_t size;
+        if (room < 2u)
+          return false;
+        size = an_be16 (&b[pl]);
+        if (room - 2u < size)
+          return false;
+        d->b = pl + 2u; /* body offset of the bytes */
+        d->c = size;
+        d->len = 4u + size;
+        return true;
+      }
+      default:
+        return false;
+      }
+    }
+  case 0xF:
+    if (lo != 0xFu)
+      return false;
+    d->kind = K_HALT;
+    d->len = 1;
+    return true;
+  default:
+    return false; /* 1001 reserved */
+  }
 }
 
 /* ---------------------------------------------------------------- */
 /* Helpers                                                            */
 /* ---------------------------------------------------------------- */
 
-static bool
-seg_of (const vctx *v, uint32_t i, uint32_t *seg, uint32_t *seg_end,
-        uint32_t *first, uint32_t *last)
+static bool seg_of (const vctx *v, uint32_t i, uint32_t *seg, uint32_t *seg_end,
+                    uint32_t *first, uint32_t *last)
 {
   const an_prog *p = v->p;
   if (i < v->gn)
-    {
-      *seg = p->glob_off;
-      *seg_end = p->glob_off + p->glob_len;
-      *first = 0;
-      *last = v->gn;
-      return true;
-    }
+  {
+    *seg = p->glob_off;
+    *seg_end = p->glob_off + p->glob_len;
+    *first = 0;
+    *last = v->gn;
+    return true;
+  }
   if (i < v->n)
-    {
-      *seg = p->prog_off;
-      *seg_end = p->prog_off + p->prog_len;
-      *first = v->gn;
-      *last = v->n;
-      return true;
-    }
+  {
+    *seg = p->prog_off;
+    *seg_end = p->prog_off + p->prog_len;
+    *first = v->gn;
+    *last = v->n;
+    return true;
+  }
   return false;
 }
 
-static bool
-decode_at (const vctx *v, uint32_t i, dins *d)
+static bool decode_at (const vctx *v, uint32_t i, dins *d)
 {
   uint32_t seg, seg_end, first, last;
   if (!seg_of (v, i, &seg, &seg_end, &first, &last))
@@ -403,8 +399,7 @@ decode_at (const vctx *v, uint32_t i, dins *d)
 }
 
 /* instruction index for segment-relative offset `rel', or UINT32_MAX */
-static uint32_t
-find_insn (const vctx *v, bool program, uint32_t rel)
+static uint32_t find_insn (const vctx *v, bool program, uint32_t rel)
 {
   uint32_t lo = program ? v->gn : 0u;
   uint32_t hi = program ? v->n : v->gn;
@@ -412,20 +407,19 @@ find_insn (const vctx *v, bool program, uint32_t rel)
   uint32_t target = base + rel;
   /*@ loop variant hi - lo; */
   while (lo < hi)
-    {
-      uint32_t mid = lo + (hi - lo) / 2u;
-      if (v->off[mid] == target)
-        return mid;
-      if (v->off[mid] < target)
-        lo = mid + 1u;
-      else
-        hi = mid;
-    }
+  {
+    uint32_t mid = lo + (hi - lo) / 2u;
+    if (v->off[mid] == target)
+      return mid;
+    if (v->off[mid] < target)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
   return UINT32_MAX;
 }
 
-static bool
-is_symbol_start (const an_prog *p, uint32_t rel)
+static bool is_symbol_start (const an_prog *p, uint32_t rel)
 {
   if (rel >= p->sym_len)
     return false;
@@ -435,26 +429,25 @@ is_symbol_start (const an_prog *p, uint32_t rel)
 }
 
 /* Register a function; merge duplicates; reject conflicts. */
-static an_status
-add_fn (vctx *v, uint32_t insn, uint8_t kind, uint8_t arity, uint8_t opt,
-        uint8_t env, uint16_t *out)
+static an_status add_fn (vctx *v, uint32_t insn, uint8_t kind, uint8_t arity,
+                         uint8_t opt, uint8_t env, uint16_t *out)
 {
   an_prog *p = v->p;
   uint16_t i;
   /*@ loop variant p->nfns - i; */
   for (i = 0; i < p->nfns; i++)
+  {
+    an_fn *f = &p->fns[i];
+    if (f->entry == insn)
     {
-      an_fn *f = &p->fns[i];
-      if (f->entry == insn)
-        {
-          if (f->kind != kind || f->arity != arity || f->opt != opt
-              || f->env != env)
-            return fail (v, "function entry used with conflicting shapes",
-                         v->off[insn]);
-          *out = i;
-          return AN_OK;
-        }
+      if (f->kind != kind || f->arity != arity || f->opt != opt
+          || f->env != env)
+        return fail (v, "function entry used with conflicting shapes",
+                     v->off[insn]);
+      *out = i;
+      return AN_OK;
     }
+  }
   if (p->nfns >= AN_MAX_FUNCS)
     return fail (v, "too many functions", p->nfns);
   p->fns[p->nfns].entry = insn;
@@ -468,8 +461,7 @@ add_fn (vctx *v, uint32_t insn, uint8_t kind, uint8_t arity, uint8_t opt,
   return AN_OK;
 }
 
-static uint16_t
-find_fn (const an_prog *p, uint32_t insn)
+static uint16_t find_fn (const an_prog *p, uint32_t insn)
 {
   uint16_t i;
   /*@ loop variant p->nfns - i; */
@@ -483,14 +475,13 @@ find_fn (const an_prog *p, uint32_t insn)
 typedef struct pnode
 {
   uint32_t insn;
-  uint8_t mode;   /* 2 normal, 0/1 tail */
+  uint8_t mode; /* 2 normal, 0/1 tail */
   uint8_t argc;
   uint16_t depth; /* depth before the prelude */
   uint16_t parent;
 } pnode;
 
-static bool
-get_pnode (const vctx *v, uint16_t id, pnode *pn)
+static bool get_pnode (const vctx *v, uint16_t id, pnode *pn)
 {
   dins d;
   uint32_t i;
@@ -508,8 +499,7 @@ get_pnode (const vctx *v, uint16_t id, pnode *pn)
 }
 
 /* Lowest depth an instruction may pop down to under pending chain `pid'. */
-static uint32_t
-pop_floor (const vctx *v, uint16_t pid)
+static uint32_t pop_floor (const vctx *v, uint16_t pid)
 {
   pnode pn;
   if (pid == 0u || !get_pnode (v, pid, &pn))
@@ -519,44 +509,41 @@ pop_floor (const vctx *v, uint16_t pid)
 
 /* A stack slot (depth index) is a frame-header slot of some pending normal
  * prelude in the chain. */
-static bool
-slot_is_fh (const vctx *v, uint16_t pid, uint32_t slot)
+static bool slot_is_fh (const vctx *v, uint16_t pid, uint32_t slot)
 {
   uint32_t guard = AN_MAX_PENDING + 1u;
   /*@ loop variant guard; */
   while (pid != 0u && guard > 0u)
-    {
-      pnode pn;
-      guard--;
-      if (!get_pnode (v, pid, &pn))
-        return true;
-      if (pn.mode == 2u && slot >= pn.depth && slot < (uint32_t)pn.depth + AN_FH)
-        return true;
-      pid = pn.parent;
-    }
+  {
+    pnode pn;
+    guard--;
+    if (!get_pnode (v, pid, &pn))
+      return true;
+    if (pn.mode == 2u && slot >= pn.depth && slot < (uint32_t)pn.depth + AN_FH)
+      return true;
+    pid = pn.parent;
+  }
   return false;
 }
 
-static uint32_t
-chain_len (const vctx *v, uint16_t pid)
+static uint32_t chain_len (const vctx *v, uint16_t pid)
 {
   uint32_t n = 0;
   /*@ loop variant AN_MAX_PENDING + 2 - n; */
   while (pid != 0u && n <= AN_MAX_PENDING)
-    {
-      pnode pn;
-      if (!get_pnode (v, pid, &pn))
-        return AN_MAX_PENDING + 1u;
-      pid = pn.parent;
-      n++;
-    }
+  {
+    pnode pn;
+    if (!get_pnode (v, pid, &pn))
+      return AN_MAX_PENDING + 1u;
+    pid = pn.parent;
+    n++;
+  }
   return n;
 }
 
 /* Local reference `off' readable at depth d with env size env. */
-static bool
-local_ok (const vctx *v, uint32_t off, uint32_t env, uint32_t d,
-          uint16_t pid)
+static bool local_ok (const vctx *v, uint32_t off, uint32_t env, uint32_t d,
+                      uint16_t pid)
 {
   uint32_t s;
   if (off < env)
@@ -567,24 +554,23 @@ local_ok (const vctx *v, uint32_t off, uint32_t env, uint32_t d,
   return !slot_is_fh (v, pid, s);
 }
 
-static an_status
-set_state (vctx *v, uint32_t i, uint32_t d, uint16_t pid, uint16_t fn,
-           uint32_t first, uint32_t last)
+static an_status set_state (vctx *v, uint32_t i, uint32_t d, uint16_t pid,
+                            uint16_t fn, uint32_t first, uint32_t last)
 {
   if (i < first || i >= last)
     return fail (v, "control flow leaves its segment", i);
   if (d >= 0xFFF0u)
     return fail (v, "stack depth too large", d);
   if (v->depth[i] == UNVISITED)
-    {
-      v->depth[i] = (uint16_t)d;
-      v->pend[i] = pid;
-      v->owner[i] = (uint16_t)(fn + 1u);
-      if (v->nwork >= v->n)
-        return fail (v, "internal: worklist overflow", i);
-      v->work[v->nwork++] = i;
-      return AN_OK;
-    }
+  {
+    v->depth[i] = (uint16_t)d;
+    v->pend[i] = pid;
+    v->owner[i] = (uint16_t)(fn + 1u);
+    if (v->nwork >= v->n)
+      return fail (v, "internal: worklist overflow", i);
+    v->work[v->nwork++] = i;
+    return AN_OK;
+  }
   if (v->owner[i] != (uint16_t)(fn + 1u))
     return fail (v, "instruction reachable from two functions", v->off[i]);
   if (v->depth[i] != (uint16_t)d || v->pend[i] != pid)
@@ -592,8 +578,7 @@ set_state (vctx *v, uint32_t i, uint32_t d, uint16_t pid, uint16_t fn,
   return AN_OK;
 }
 
-static bool
-prim_allowed (const an_prog *p, uint32_t pn)
+static bool prim_allowed (const an_prog *p, uint32_t pn)
 {
   uint8_t bit = (p->tier == AN_TIER_KERNEL) ? 2u : 1u;
   if (pn >= AN_PRIM_COUNT)
@@ -607,8 +592,7 @@ prim_allowed (const an_prog *p, uint32_t pn)
 /* Per-function abstract interpretation                               */
 /* ---------------------------------------------------------------- */
 
-static an_status
-verify_fn (vctx *v, uint16_t fi)
+static an_status verify_fn (vctx *v, uint16_t fi)
 {
   an_prog *p = v->p;
   an_fn *f = &p->fns[fi];
@@ -638,240 +622,235 @@ verify_fn (vctx *v, uint16_t fi)
 
   /*@ loop variant v->nwork; */
   while (v->nwork > 0u)
+  {
+    uint32_t i = v->work[--v->nwork];
+    uint32_t d = v->depth[i];
+    uint16_t pid = v->pend[i];
+    uint32_t floor = pop_floor (v, pid);
+    uint32_t next = i + 1u;
+    dins di;
+    uint32_t pops = 0, pushes = 0;
+    bool falls = true;
+    bool custom = false; /* successor state handled explicitly */
+
+    if (!decode_at (v, i, &di))
+      return fail (v, "undecodable instruction", v->off[i]);
+
+    switch (di.kind)
     {
-      uint32_t i = v->work[--v->nwork];
-      uint32_t d = v->depth[i];
-      uint16_t pid = v->pend[i];
-      uint32_t floor = pop_floor (v, pid);
-      uint32_t next = i + 1u;
-      dins di;
-      uint32_t pops = 0, pushes = 0;
-      bool falls = true;
-      bool custom = false; /* successor state handled explicitly */
-
-      if (!decode_at (v, i, &di))
-        return fail (v, "undecodable instruction", v->off[i]);
-
-      switch (di.kind)
-        {
-        case K_LOCAL:
-          if (!local_ok (v, di.a, env, d, pid))
-            return fail (v, "local reference out of range", v->off[i]);
-          pushes = 1;
-          break;
-        case K_LOCAL_SET:
-          if (d < 1u || !local_ok (v, di.a, env, d - 1u, pid))
-            return fail (v, "local assignment out of range", v->off[i]);
-          pops = 1;
-          break;
-        case K_FREE:
-          if (di.a == 0u && !local_ok (v, di.b, env, d, pid))
-            return fail (v, "free reference out of range", v->off[i]);
-          pushes = 1;
-          break;
-        case K_FREE_SET:
-          if (di.a == 0u && (d < 1u || !local_ok (v, di.b, env, d - 1u, pid)))
-            return fail (v, "free assignment out of range", v->off[i]);
-          pops = 1;
-          break;
-        case K_GLOBAL:
-          if (is_init || di.b >= p->nglobals)
-            return fail (v, "global reference out of range", v->off[i]);
-          pushes = 1;
-          break;
-        case K_GLOBAL_SET:
-          if (is_init || di.b >= p->nglobals)
-            return fail (v, "global assignment out of range", v->off[i]);
-          pops = 1;
-          pushes = 1;
-          break;
-        case K_PRELUDE:
-          if (di.sub == 3u)
-            return fail (v, "reserved prelude mode", v->off[i]);
-          if (di.a < 1u || di.a > AN_MAX_ARGC)
-            return fail (v, "bad prelude argument count", v->off[i]);
-          if (chain_len (v, pid) >= AN_MAX_PENDING)
-            return fail (v, "preludes nested too deeply", v->off[i]);
-          if (di.sub != 2u && pid != 0u)
-            {
-              pnode outer;
-              if (get_pnode (v, pid, &outer) && outer.mode == 2u)
-                return fail (v, "tail call inside argument position",
-                             v->off[i]);
-            }
-          custom = true;
-          if (d + (di.sub == 2u ? AN_FH : 0u) > maxd)
-            maxd = d + (di.sub == 2u ? AN_FH : 0u);
-          st = set_state (v, next, d + (di.sub == 2u ? AN_FH : 0u),
-                          (uint16_t)(i + 1u), fi, first, last);
-          if (st != AN_OK)
-            return st;
-          break;
-        case K_CALL_LOCAL:
-        case K_CALL_FREE:
-        case K_CALL_GLOBAL:
-        case K_CALL_PROC:
-          {
-            pnode pn;
-            uint32_t need;
-            if (!get_pnode (v, pid, &pn))
-              return fail (v, "call without prelude", v->off[i]);
-            need = (uint32_t)pn.depth + (pn.mode == 2u ? AN_FH : 0u) + pn.argc;
-            if (d != need)
-              return fail (v, "argument count does not match prelude",
-                           v->off[i]);
-            if (di.kind == K_CALL_LOCAL
-                && !local_ok (v, di.a, env, d, pid))
-              return fail (v, "callee local out of range", v->off[i]);
-            if (di.kind == K_CALL_FREE && di.a == 0u
-                && !local_ok (v, di.b, env, d, pid))
-              return fail (v, "callee free out of range", v->off[i]);
-            if (di.kind == K_CALL_GLOBAL && (is_init || di.b >= p->nglobals))
-              return fail (v, "callee global out of range", v->off[i]);
-            if (di.kind == K_CALL_PROC)
-              {
-                uint32_t t = find_insn (v, true, di.b);
-                uint16_t cf = (t == UINT32_MAX) ? 0xFFFFu : find_fn (p, t);
-                if (cf == 0xFFFFu || p->fns[cf].kind != AN_FN_PROC)
-                  return fail (v, "call-proc target is not a procedure",
-                               v->off[i]);
-                if (p->fns[cf].opt == p->fns[cf].arity
-                        ? pn.argc != p->fns[cf].arity
-                        : pn.argc < p->fns[cf].opt)
-                  return fail (v, "call-proc arity mismatch", v->off[i]);
-              }
-            custom = true;
-            if (pn.mode == 2u)
-              {
-                st = set_state (v, next, (uint32_t)pn.depth + 1u, pn.parent,
-                                fi, first, last);
-                if (st != AN_OK)
-                  return st;
-              }
-            else if (pn.parent != 0u)
-              return fail (v, "tail call with pending frames", v->off[i]);
-            break;
-          }
-        case K_JMP:
-        case K_FJMP:
-          {
-            uint32_t t = find_insn (v, i >= v->gn, di.b);
-            if (t == UINT32_MAX)
-              return fail (v, "jump target is not an instruction", v->off[i]);
-            if (di.kind == K_FJMP)
-              {
-                if (d < floor + 1u)
-                  return fail (v, "fjump pops below frame", v->off[i]);
-                st = set_state (v, t, d - 1u, pid, fi, first, last);
-                if (st != AN_OK)
-                  return st;
-                st = set_state (v, next, d - 1u, pid, fi, first, last);
-              }
-            else
-              st = set_state (v, t, d, pid, fi, first, last);
-            if (st != AN_OK)
-              return st;
-            custom = true;
-            break;
-          }
-        case K_PRIM:
-          if (!prim_allowed (p, di.b))
-            return fail (v, "primitive not allowed", di.b);
-          if (di.b == 14u) /* restore: return */
-            {
-              if (d < floor + 1u || d < 1u)
-                return fail (v, "return with empty stack", v->off[i]);
-              falls = false;
-            }
-          else if (di.b == 0u)
-            ;
-          else if (di.b == 1u)
-            pops = 1;
-          else
-            {
-              pops = an_prim_arity[di.b];
-              pushes = 1;
-            }
-          break;
-        case K_CLOSURE:
-          {
-            uint32_t t = find_insn (v, true, di.b);
-            if (i < v->gn || t == UINT32_MAX)
-              return fail (v, "bad closure entry", v->off[i]);
-            pops = di.c;
-            pushes = 1;
-            break;
-          }
-        case K_OBJ:
-          pushes = 1;
-          switch (di.sub)
-            {
-            case AN_T_PAIR:
-              pops = 2;
-              break;
-            case AN_T_LIST:
-            case AN_T_VECTOR:
-              pops = di.b;
-              break;
-            case AN_T_SYMBOL:
-              if (!is_symbol_start (p, di.b))
-                return fail (v, "bad symbol offset", v->off[i]);
-              break;
-            case AN_T_PRIM:
-              if (!prim_allowed (p, di.b))
-                return fail (v, "primitive object not allowed", di.b);
-              break;
-            case AN_T_PROC:
-              if (find_insn (v, true, di.b) == UINT32_MAX)
-                return fail (v, "bad procedure entry", v->off[i]);
-              break;
-            case AN_T_RAT_POS:
-            case AN_T_RAT_NEG:
-              if (di.c == 0u)
-                return fail (v, "zero denominator", v->off[i]);
-              break;
-            case AN_T_REAL:
-            case AN_T_CPX_INEXACT:
-              if (p->tier == AN_TIER_KERNEL)
-                return fail (v, "inexact number in kernel tier", v->off[i]);
-#if defined(AN_NO_FLOAT)
-              return fail (v, "inexact number in a no-float build", v->off[i]);
-#else
-              break;
-#endif
-            default:
-              break;
-            }
-          break;
-        case K_HALT:
-          falls = false;
-          if (is_init)
-            {
-              if (pid != 0u)
-                return fail (v, "halt with pending frames", v->off[i]);
-              if (have_halt_depth && halt_depth != d)
-                return fail (v, "global init ends with two depths", d);
-              have_halt_depth = true;
-              halt_depth = d;
-            }
-          break;
-        default:
-          return fail (v, "unknown instruction", v->off[i]);
-        }
-
-      if (custom || !falls)
-        continue;
-      if (d < pops || d - pops < floor)
-        return fail (v, "instruction pops below its frame", v->off[i]);
+    case K_LOCAL:
+      if (!local_ok (v, di.a, env, d, pid))
+        return fail (v, "local reference out of range", v->off[i]);
+      pushes = 1;
+      break;
+    case K_LOCAL_SET:
+      if (d < 1u || !local_ok (v, di.a, env, d - 1u, pid))
+        return fail (v, "local assignment out of range", v->off[i]);
+      pops = 1;
+      break;
+    case K_FREE:
+      if (di.a == 0u && !local_ok (v, di.b, env, d, pid))
+        return fail (v, "free reference out of range", v->off[i]);
+      pushes = 1;
+      break;
+    case K_FREE_SET:
+      if (di.a == 0u && (d < 1u || !local_ok (v, di.b, env, d - 1u, pid)))
+        return fail (v, "free assignment out of range", v->off[i]);
+      pops = 1;
+      break;
+    case K_GLOBAL:
+      if (is_init || di.b >= p->nglobals)
+        return fail (v, "global reference out of range", v->off[i]);
+      pushes = 1;
+      break;
+    case K_GLOBAL_SET:
+      if (is_init || di.b >= p->nglobals)
+        return fail (v, "global assignment out of range", v->off[i]);
+      pops = 1;
+      pushes = 1;
+      break;
+    case K_PRELUDE:
+      if (di.sub == 3u)
+        return fail (v, "reserved prelude mode", v->off[i]);
+      if (di.a < 1u || di.a > AN_MAX_ARGC)
+        return fail (v, "bad prelude argument count", v->off[i]);
+      if (chain_len (v, pid) >= AN_MAX_PENDING)
+        return fail (v, "preludes nested too deeply", v->off[i]);
+      if (di.sub != 2u && pid != 0u)
       {
-        uint32_t nd = d - pops + pushes;
-        if (nd > maxd)
-          maxd = nd;
-        st = set_state (v, next, nd, pid, fi, first, last);
+        pnode outer;
+        if (get_pnode (v, pid, &outer) && outer.mode == 2u)
+          return fail (v, "tail call inside argument position", v->off[i]);
+      }
+      custom = true;
+      if (d + (di.sub == 2u ? AN_FH : 0u) > maxd)
+        maxd = d + (di.sub == 2u ? AN_FH : 0u);
+      st = set_state (v, next, d + (di.sub == 2u ? AN_FH : 0u),
+                      (uint16_t)(i + 1u), fi, first, last);
+      if (st != AN_OK)
+        return st;
+      break;
+    case K_CALL_LOCAL:
+    case K_CALL_FREE:
+    case K_CALL_GLOBAL:
+    case K_CALL_PROC:
+    {
+      pnode pn;
+      uint32_t need;
+      if (!get_pnode (v, pid, &pn))
+        return fail (v, "call without prelude", v->off[i]);
+      need = (uint32_t)pn.depth + (pn.mode == 2u ? AN_FH : 0u) + pn.argc;
+      if (d != need)
+        return fail (v, "argument count does not match prelude", v->off[i]);
+      if (di.kind == K_CALL_LOCAL && !local_ok (v, di.a, env, d, pid))
+        return fail (v, "callee local out of range", v->off[i]);
+      if (di.kind == K_CALL_FREE && di.a == 0u
+          && !local_ok (v, di.b, env, d, pid))
+        return fail (v, "callee free out of range", v->off[i]);
+      if (di.kind == K_CALL_GLOBAL && (is_init || di.b >= p->nglobals))
+        return fail (v, "callee global out of range", v->off[i]);
+      if (di.kind == K_CALL_PROC)
+      {
+        uint32_t t = find_insn (v, true, di.b);
+        uint16_t cf = (t == UINT32_MAX) ? 0xFFFFu : find_fn (p, t);
+        if (cf == 0xFFFFu || p->fns[cf].kind != AN_FN_PROC)
+          return fail (v, "call-proc target is not a procedure", v->off[i]);
+        if (p->fns[cf].opt == p->fns[cf].arity ? pn.argc != p->fns[cf].arity
+                                               : pn.argc < p->fns[cf].opt)
+          return fail (v, "call-proc arity mismatch", v->off[i]);
+      }
+      custom = true;
+      if (pn.mode == 2u)
+      {
+        st = set_state (v, next, (uint32_t)pn.depth + 1u, pn.parent, fi, first,
+                        last);
         if (st != AN_OK)
           return st;
       }
+      else if (pn.parent != 0u)
+        return fail (v, "tail call with pending frames", v->off[i]);
+      break;
     }
+    case K_JMP:
+    case K_FJMP:
+    {
+      uint32_t t = find_insn (v, i >= v->gn, di.b);
+      if (t == UINT32_MAX)
+        return fail (v, "jump target is not an instruction", v->off[i]);
+      if (di.kind == K_FJMP)
+      {
+        if (d < floor + 1u)
+          return fail (v, "fjump pops below frame", v->off[i]);
+        st = set_state (v, t, d - 1u, pid, fi, first, last);
+        if (st != AN_OK)
+          return st;
+        st = set_state (v, next, d - 1u, pid, fi, first, last);
+      }
+      else
+        st = set_state (v, t, d, pid, fi, first, last);
+      if (st != AN_OK)
+        return st;
+      custom = true;
+      break;
+    }
+    case K_PRIM:
+      if (!prim_allowed (p, di.b))
+        return fail (v, "primitive not allowed", di.b);
+      if (di.b == 14u) /* restore: return */
+      {
+        if (d < floor + 1u || d < 1u)
+          return fail (v, "return with empty stack", v->off[i]);
+        falls = false;
+      }
+      else if (di.b == 0u)
+        ;
+      else if (di.b == 1u)
+        pops = 1;
+      else
+      {
+        pops = an_prim_arity[di.b];
+        pushes = 1;
+      }
+      break;
+    case K_CLOSURE:
+    {
+      uint32_t t = find_insn (v, true, di.b);
+      if (i < v->gn || t == UINT32_MAX)
+        return fail (v, "bad closure entry", v->off[i]);
+      pops = di.c;
+      pushes = 1;
+      break;
+    }
+    case K_OBJ:
+      pushes = 1;
+      switch (di.sub)
+      {
+      case AN_T_PAIR:
+        pops = 2;
+        break;
+      case AN_T_LIST:
+      case AN_T_VECTOR:
+        pops = di.b;
+        break;
+      case AN_T_SYMBOL:
+        if (!is_symbol_start (p, di.b))
+          return fail (v, "bad symbol offset", v->off[i]);
+        break;
+      case AN_T_PRIM:
+        if (!prim_allowed (p, di.b))
+          return fail (v, "primitive object not allowed", di.b);
+        break;
+      case AN_T_PROC:
+        if (find_insn (v, true, di.b) == UINT32_MAX)
+          return fail (v, "bad procedure entry", v->off[i]);
+        break;
+      case AN_T_RAT_POS:
+      case AN_T_RAT_NEG:
+        if (di.c == 0u)
+          return fail (v, "zero denominator", v->off[i]);
+        break;
+      case AN_T_REAL:
+      case AN_T_CPX_INEXACT:
+        if (p->tier == AN_TIER_KERNEL)
+          return fail (v, "inexact number in kernel tier", v->off[i]);
+#if defined(AN_NO_FLOAT)
+        return fail (v, "inexact number in a no-float build", v->off[i]);
+#else
+        break;
+#endif
+      default:
+        break;
+      }
+      break;
+    case K_HALT:
+      falls = false;
+      if (is_init)
+      {
+        if (pid != 0u)
+          return fail (v, "halt with pending frames", v->off[i]);
+        if (have_halt_depth && halt_depth != d)
+          return fail (v, "global init ends with two depths", d);
+        have_halt_depth = true;
+        halt_depth = d;
+      }
+      break;
+    default:
+      return fail (v, "unknown instruction", v->off[i]);
+    }
+
+    if (custom || !falls)
+      continue;
+    if (d < pops || d - pops < floor)
+      return fail (v, "instruction pops below its frame", v->off[i]);
+    {
+      uint32_t nd = d - pops + pushes;
+      if (nd > maxd)
+        maxd = nd;
+      st = set_state (v, next, nd, pid, fi, first, last);
+      if (st != AN_OK)
+        return st;
+    }
+  }
 
   /* +1 for the transient push of a result, +FH for a top-level tail call */
   maxd += 1u + AN_FH;
@@ -880,11 +859,11 @@ verify_fn (vctx *v, uint16_t fi)
   f->max_stack = (uint16_t)maxd;
 
   if (is_init)
-    {
-      if (!have_halt_depth)
-        return fail (v, "global init does not halt", 0);
-      p->nglobals = (uint16_t)halt_depth;
-    }
+  {
+    if (!have_halt_depth)
+      return fail (v, "global init does not halt", 0);
+    p->nglobals = (uint16_t)halt_depth;
+  }
   return AN_OK;
 }
 
@@ -892,8 +871,7 @@ verify_fn (vctx *v, uint16_t fi)
 /* IR emission                                                        */
 /* ---------------------------------------------------------------- */
 
-static an_status
-emit (vctx *v)
+static an_status emit (vctx *v)
 {
   an_prog *p = v->p;
   uint32_t i;
@@ -901,183 +879,182 @@ emit (vctx *v)
 
   /*@ loop variant v->n - i; */
   for (i = 0; i < v->n; i++)
+  {
+    dins d;
+    uint32_t w = AN_IR (OP_HALT, 0, 0);
+    if (!decode_at (v, i, &d))
+      return fail (v, "internal: re-decode failed", i);
+    if (v->depth[i] == UNVISITED)
     {
-      dins d;
-      uint32_t w = AN_IR (OP_HALT, 0, 0);
-      if (!decode_at (v, i, &d))
-        return fail (v, "internal: re-decode failed", i);
-      if (v->depth[i] == UNVISITED)
-        {
-          p->ir[i] = w; /* unreachable: never executed */
-          continue;
-        }
-      switch (d.kind)
-        {
-        case K_LOCAL:
-          w = AN_IR (OP_LOCAL, 0, d.a);
-          break;
-        case K_LOCAL_SET:
-          w = AN_IR (OP_LOCAL_SET, 0, d.a);
-          break;
-        case K_FREE:
-          w = AN_IR (OP_FREE, d.a, d.b);
-          break;
-        case K_FREE_SET:
-          w = AN_IR (OP_FREE_SET, d.a, d.b);
-          break;
-        case K_GLOBAL:
-          w = AN_IR (OP_GLOBAL, 0, d.b);
-          break;
-        case K_GLOBAL_SET:
-          w = AN_IR (OP_GLOBAL_SET, 0, d.b);
-          break;
-        case K_PRELUDE:
-          w = (d.sub == 2u) ? AN_IR (OP_FRAME, d.a, 0) : AN_IR (OP_NOP, 0, 0);
-          break;
-        case K_CALL_LOCAL:
-        case K_CALL_FREE:
-        case K_CALL_GLOBAL:
-        case K_CALL_PROC:
-          {
-            pnode pn;
-            bool tail;
-            uint32_t b = 0;
-            uint8_t op;
-            if (!get_pnode (v, v->pend[i], &pn))
-              return fail (v, "internal: lost prelude", i);
-            tail = pn.mode != 2u;
-            if (d.kind == K_CALL_LOCAL)
-              {
-                op = tail ? OP_TCALL_LOCAL : OP_CALL_LOCAL;
-                b = d.a;
-              }
-            else if (d.kind == K_CALL_FREE)
-              {
-                op = tail ? OP_TCALL_FREE : OP_CALL_FREE;
-                b = d.b | ((uint32_t)d.a << 8);
-              }
-            else if (d.kind == K_CALL_GLOBAL)
-              {
-                op = tail ? OP_TCALL_GLOBAL : OP_CALL_GLOBAL;
-                b = d.b;
-              }
-            else
-              {
-                op = tail ? OP_TCALL_FN : OP_CALL_FN;
-                b = find_fn (p, find_insn (v, true, d.b));
-              }
-            w = AN_IR (op, pn.argc, b);
-            break;
-          }
-        case K_JMP:
-        case K_FJMP:
-          w = AN_IR (d.kind == K_JMP ? OP_JMP : OP_FJMP, 0,
-                     find_insn (v, i >= v->gn, d.b));
-          break;
-        case K_PRIM:
-          if (d.b == 14u)
-            w = AN_IR (OP_RET, 0, 0);
-          else if (d.b == 0u)
-            w = AN_IR (OP_NOP, 0, 0);
-          else if (d.b == 1u)
-            w = AN_IR (OP_POP, 0, 0);
-          else
-            w = AN_IR (OP_PRIM, 0, d.b);
-          break;
-        case K_CLOSURE:
-          {
-            uint16_t fi = find_fn (p, find_insn (v, true, d.b));
-            w = AN_IR (OP_CLOSURE, (d.a << 4) | d.c, fi);
-            break;
-          }
-        case K_HALT:
-          w = AN_IR (OP_HALT, 0, 0);
-          break;
-        case K_OBJ:
-          switch (d.sub)
-            {
-            case AN_T_BOOL:
-              w = AN_IR (d.b != 0u ? OP_TRUE : OP_FALSE, 0, 0);
-              break;
-            case AN_T_CHAR:
-              w = AN_IR (OP_CHAR, 0, d.b);
-              break;
-            case AN_T_NULL:
-              w = AN_IR (OP_NULL, 0, 0);
-              break;
-            case AN_T_NONE:
-              w = AN_IR (OP_UNSPEC, 0, 0);
-              break;
-            case AN_T_SYMBOL:
-              p->pool[pool] = p->sym_off + d.b;
-              w = AN_IR (OP_SYMBOL, 0, pool);
-              pool++;
-              break;
-            case AN_T_INT:
-              p->pool[pool] = d.b;
-              w = AN_IR (OP_INT, 0, pool);
-              pool++;
-              break;
-            case AN_T_STRING:
-            case AN_T_KEYWORD:
-              p->pool[pool] = d.b;
-              w = AN_IR (d.sub == AN_T_STRING ? OP_STRING : OP_KEYWORD, 0,
-                         pool);
-              pool++;
-              break;
-            case AN_T_PROC:
-              w = AN_IR (OP_PROC, 0, find_fn (p, find_insn (v, true, d.b)));
-              break;
-            case AN_T_PRIM:
-              w = AN_IR (OP_PRIMOBJ, 0, d.b);
-              break;
-            case AN_T_PAIR:
-              w = AN_IR (OP_PAIR, 0, 0);
-              break;
-            case AN_T_LIST:
-              w = AN_IR (OP_LIST, 0, d.b);
-              break;
-            case AN_T_VECTOR:
-              w = AN_IR (OP_VECTOR, 0, d.b);
-              break;
-            case AN_T_REAL:
-              p->pool[pool] = d.b;
-              w = AN_IR (OP_REAL, 0, pool);
-              pool++;
-              break;
-            case AN_T_RAT_POS:
-            case AN_T_RAT_NEG:
-              p->pool[pool] = (d.b << 16) | d.c;
-              w = AN_IR (OP_RAT, d.sub == AN_T_RAT_NEG ? 1u : 0u, pool);
-              pool++;
-              break;
-            case AN_T_CPX:
-              p->pool[pool] = (d.b << 16) | d.c;
-              w = AN_IR (OP_CPX, 0, pool);
-              pool++;
-              break;
-            case AN_T_CPX_INEXACT:
-            case AN_T_BV:
-            case AN_T_MBV:
-              p->pool[pool] = d.b;
-              p->pool[pool + 1u] = d.c;
-              w = AN_IR (d.sub == AN_T_CPX_INEXACT ? OP_CPXI
-                         : d.sub == AN_T_BV        ? OP_BV
-                                                   : OP_MBV,
-                         0, pool);
-              pool += 2u;
-              break;
-            default:
-              return fail (v, "internal: object kind", i);
-            }
-          break;
-        default:
-          return fail (v, "internal: kind", i);
-        }
-      if (pool > p->pool_len || pool > 0xFFFFu)
-        return fail (v, "constant pool too large", pool);
-      p->ir[i] = w;
+      p->ir[i] = w; /* unreachable: never executed */
+      continue;
     }
+    switch (d.kind)
+    {
+    case K_LOCAL:
+      w = AN_IR (OP_LOCAL, 0, d.a);
+      break;
+    case K_LOCAL_SET:
+      w = AN_IR (OP_LOCAL_SET, 0, d.a);
+      break;
+    case K_FREE:
+      w = AN_IR (OP_FREE, d.a, d.b);
+      break;
+    case K_FREE_SET:
+      w = AN_IR (OP_FREE_SET, d.a, d.b);
+      break;
+    case K_GLOBAL:
+      w = AN_IR (OP_GLOBAL, 0, d.b);
+      break;
+    case K_GLOBAL_SET:
+      w = AN_IR (OP_GLOBAL_SET, 0, d.b);
+      break;
+    case K_PRELUDE:
+      w = (d.sub == 2u) ? AN_IR (OP_FRAME, d.a, 0) : AN_IR (OP_NOP, 0, 0);
+      break;
+    case K_CALL_LOCAL:
+    case K_CALL_FREE:
+    case K_CALL_GLOBAL:
+    case K_CALL_PROC:
+    {
+      pnode pn;
+      bool tail;
+      uint32_t b = 0;
+      uint8_t op;
+      if (!get_pnode (v, v->pend[i], &pn))
+        return fail (v, "internal: lost prelude", i);
+      tail = pn.mode != 2u;
+      if (d.kind == K_CALL_LOCAL)
+      {
+        op = tail ? OP_TCALL_LOCAL : OP_CALL_LOCAL;
+        b = d.a;
+      }
+      else if (d.kind == K_CALL_FREE)
+      {
+        op = tail ? OP_TCALL_FREE : OP_CALL_FREE;
+        b = d.b | ((uint32_t)d.a << 8);
+      }
+      else if (d.kind == K_CALL_GLOBAL)
+      {
+        op = tail ? OP_TCALL_GLOBAL : OP_CALL_GLOBAL;
+        b = d.b;
+      }
+      else
+      {
+        op = tail ? OP_TCALL_FN : OP_CALL_FN;
+        b = find_fn (p, find_insn (v, true, d.b));
+      }
+      w = AN_IR (op, pn.argc, b);
+      break;
+    }
+    case K_JMP:
+    case K_FJMP:
+      w = AN_IR (d.kind == K_JMP ? OP_JMP : OP_FJMP, 0,
+                 find_insn (v, i >= v->gn, d.b));
+      break;
+    case K_PRIM:
+      if (d.b == 14u)
+        w = AN_IR (OP_RET, 0, 0);
+      else if (d.b == 0u)
+        w = AN_IR (OP_NOP, 0, 0);
+      else if (d.b == 1u)
+        w = AN_IR (OP_POP, 0, 0);
+      else
+        w = AN_IR (OP_PRIM, 0, d.b);
+      break;
+    case K_CLOSURE:
+    {
+      uint16_t fi = find_fn (p, find_insn (v, true, d.b));
+      w = AN_IR (OP_CLOSURE, (d.a << 4) | d.c, fi);
+      break;
+    }
+    case K_HALT:
+      w = AN_IR (OP_HALT, 0, 0);
+      break;
+    case K_OBJ:
+      switch (d.sub)
+      {
+      case AN_T_BOOL:
+        w = AN_IR (d.b != 0u ? OP_TRUE : OP_FALSE, 0, 0);
+        break;
+      case AN_T_CHAR:
+        w = AN_IR (OP_CHAR, 0, d.b);
+        break;
+      case AN_T_NULL:
+        w = AN_IR (OP_NULL, 0, 0);
+        break;
+      case AN_T_NONE:
+        w = AN_IR (OP_UNSPEC, 0, 0);
+        break;
+      case AN_T_SYMBOL:
+        p->pool[pool] = p->sym_off + d.b;
+        w = AN_IR (OP_SYMBOL, 0, pool);
+        pool++;
+        break;
+      case AN_T_INT:
+        p->pool[pool] = d.b;
+        w = AN_IR (OP_INT, 0, pool);
+        pool++;
+        break;
+      case AN_T_STRING:
+      case AN_T_KEYWORD:
+        p->pool[pool] = d.b;
+        w = AN_IR (d.sub == AN_T_STRING ? OP_STRING : OP_KEYWORD, 0, pool);
+        pool++;
+        break;
+      case AN_T_PROC:
+        w = AN_IR (OP_PROC, 0, find_fn (p, find_insn (v, true, d.b)));
+        break;
+      case AN_T_PRIM:
+        w = AN_IR (OP_PRIMOBJ, 0, d.b);
+        break;
+      case AN_T_PAIR:
+        w = AN_IR (OP_PAIR, 0, 0);
+        break;
+      case AN_T_LIST:
+        w = AN_IR (OP_LIST, 0, d.b);
+        break;
+      case AN_T_VECTOR:
+        w = AN_IR (OP_VECTOR, 0, d.b);
+        break;
+      case AN_T_REAL:
+        p->pool[pool] = d.b;
+        w = AN_IR (OP_REAL, 0, pool);
+        pool++;
+        break;
+      case AN_T_RAT_POS:
+      case AN_T_RAT_NEG:
+        p->pool[pool] = (d.b << 16) | d.c;
+        w = AN_IR (OP_RAT, d.sub == AN_T_RAT_NEG ? 1u : 0u, pool);
+        pool++;
+        break;
+      case AN_T_CPX:
+        p->pool[pool] = (d.b << 16) | d.c;
+        w = AN_IR (OP_CPX, 0, pool);
+        pool++;
+        break;
+      case AN_T_CPX_INEXACT:
+      case AN_T_BV:
+      case AN_T_MBV:
+        p->pool[pool] = d.b;
+        p->pool[pool + 1u] = d.c;
+        w = AN_IR (d.sub == AN_T_CPX_INEXACT ? OP_CPXI
+                   : d.sub == AN_T_BV        ? OP_BV
+                                             : OP_MBV,
+                   0, pool);
+        pool += 2u;
+        break;
+      default:
+        return fail (v, "internal: object kind", i);
+      }
+      break;
+    default:
+      return fail (v, "internal: kind", i);
+    }
+    if (pool > p->pool_len || pool > 0xFFFFu)
+      return fail (v, "constant pool too large", pool);
+    p->ir[i] = w;
+  }
   p->pool_len = pool;
   return AN_OK;
 }
@@ -1088,8 +1065,7 @@ emit (vctx *v)
 
 #define LEF_HDR 22u /* "LEF" + ver[3] + 4 x u32 */
 
-static void
-free_ctx (vctx *v)
+static void free_ctx (vctx *v)
 {
   if (v->off)
     os_free (v->off);
@@ -1103,8 +1079,7 @@ free_ctx (vctx *v)
     os_free (v->work);
 }
 
-void
-an_unload (an_prog *p)
+void an_unload (an_prog *p)
 {
   if (p->body)
     os_free (p->body);
@@ -1117,30 +1092,28 @@ an_unload (an_prog *p)
   an_memset (p, 0, sizeof (*p));
 }
 
-static an_status
-count_and_record (vctx *v, uint32_t seg, uint32_t len, bool record,
-                  uint32_t *count)
+static an_status count_and_record (vctx *v, uint32_t seg, uint32_t len,
+                                   bool record, uint32_t *count)
 {
   uint32_t at = seg, end = seg + len, n = 0;
   /*@ loop variant end - at; */
   while (at < end)
-    {
-      dins d;
-      if (!decode (v->p, seg, end, at, &d) || d.len == 0u)
-        return fail (v, "invalid bytecode at", at - seg);
-      if (record)
-        v->off[*count + n] = at;
-      n++;
-      at += d.len;
-    }
+  {
+    dins d;
+    if (!decode (v->p, seg, end, at, &d) || d.len == 0u)
+      return fail (v, "invalid bytecode at", at - seg);
+    if (record)
+      v->off[*count + n] = at;
+    n++;
+    at += d.len;
+  }
   if (!record)
     *count += n;
   return AN_OK;
 }
 
-an_status
-an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
-         char *err, uint32_t errlen)
+an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
+                   char *err, uint32_t errlen)
 {
   vctx v;
   uint32_t msize, gsize, psize, csize, body;
@@ -1157,35 +1130,35 @@ an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
 
 #if defined(AN_KERNEL)
   if (tier != AN_TIER_KERNEL)
-    {
-      an_set_err (err, errlen, "kernel build accepts only kernel tier", 0);
-      return AN_E_VERIFY;
-    }
+  {
+    an_set_err (err, errlen, "kernel build accepts only kernel tier", 0);
+    return AN_E_VERIFY;
+  }
 #endif
 
   /* 1. header */
   if (buf == NULL || len < LEF_HDR || buf[0] != 'L' || buf[1] != 'E'
       || buf[2] != 'F')
-    {
-      an_set_err (err, errlen, "not a lef file", 0);
-      return AN_E_FORMAT;
-    }
+  {
+    an_set_err (err, errlen, "not a lef file", 0);
+    return AN_E_FORMAT;
+  }
   msize = an_be32 (&buf[6]);
   gsize = an_be32 (&buf[10]);
   psize = an_be32 (&buf[14]);
   csize = an_be32 (&buf[18]);
   if (msize > AN_MAX_CODE || gsize > AN_MAX_CODE || psize > AN_MAX_CODE
       || csize > AN_MAX_CODE)
-    {
-      an_set_err (err, errlen, "segment too large", 0);
-      return AN_E_FORMAT;
-    }
+  {
+    an_set_err (err, errlen, "segment too large", 0);
+    return AN_E_FORMAT;
+  }
   body = msize + gsize + psize + csize;
   if (body > len - LEF_HDR)
-    {
-      an_set_err (err, errlen, "truncated lef body", body);
-      return AN_E_FORMAT;
-    }
+  {
+    an_set_err (err, errlen, "truncated lef body", body);
+    return AN_E_FORMAT;
+  }
   p->body = (uint8_t *)os_malloc (body == 0u ? 1u : body);
   if (p->body == NULL)
     return AN_E_NOMEM;
@@ -1200,21 +1173,21 @@ an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
 
   /* 2. symbol table: cnt u16, size u16, strings, entry u32 */
   if (msize < 8u)
-    {
-      an_set_err (err, errlen, "memory segment too small", msize);
-      an_unload (p);
-      return AN_E_FORMAT;
-    }
+  {
+    an_set_err (err, errlen, "memory segment too small", msize);
+    an_unload (p);
+    return AN_E_FORMAT;
+  }
   {
     uint32_t cnt = an_be16 (&p->body[0]);
     uint32_t ssize = an_be16 (&p->body[2]);
     uint32_t seen = 0;
     if (4u + ssize + 4u > msize)
-      {
-        an_set_err (err, errlen, "symbol table overruns segment", ssize);
-        an_unload (p);
-        return AN_E_FORMAT;
-      }
+    {
+      an_set_err (err, errlen, "symbol table overruns segment", ssize);
+      an_unload (p);
+      return AN_E_FORMAT;
+    }
     p->sym_off = 4;
     p->sym_len = ssize;
     /*@ loop variant ssize - i; */
@@ -1222,32 +1195,32 @@ an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
       if (p->body[4u + i] == 0u)
         seen++;
     if (seen != cnt || (ssize > 0u && p->body[4u + ssize - 1u] != 0u))
-      {
-        an_set_err (err, errlen, "symbol table count mismatch", cnt);
-        an_unload (p);
-        return AN_E_FORMAT;
-      }
+    {
+      an_set_err (err, errlen, "symbol table count mismatch", cnt);
+      an_unload (p);
+      return AN_E_FORMAT;
+    }
     p->entry = an_be32 (&p->body[4u + ssize]);
   }
 
   /* 3. decode */
   st = count_and_record (&v, p->glob_off, gsize, false, &n);
   if (st == AN_OK)
-    {
-      v.gn = n;
-      st = count_and_record (&v, p->prog_off, psize, false, &n);
-    }
+  {
+    v.gn = n;
+    st = count_and_record (&v, p->prog_off, psize, false, &n);
+  }
   if (st != AN_OK)
-    {
-      an_unload (p);
-      return AN_E_VERIFY;
-    }
+  {
+    an_unload (p);
+    return AN_E_VERIFY;
+  }
   if (n == 0u || n > AN_MAX_INSNS)
-    {
-      an_set_err (err, errlen, "instruction count out of range", n);
-      an_unload (p);
-      return AN_E_VERIFY;
-    }
+  {
+    an_set_err (err, errlen, "instruction count out of range", n);
+    an_unload (p);
+    return AN_E_VERIFY;
+  }
   v.n = n;
   v.off = (uint32_t *)os_malloc ((size_t)n * 4u);
   v.depth = (uint16_t *)os_malloc ((size_t)n * 2u);
@@ -1257,78 +1230,77 @@ an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
   p->ir = (uint32_t *)os_malloc ((size_t)n * 4u);
   p->pool = (uint32_t *)os_malloc ((size_t)n * 8u);
   p->fns = (an_fn *)os_malloc (sizeof (an_fn) * AN_MAX_FUNCS);
-  if (!v.off || !v.depth || !v.pend || !v.owner || !v.work || !p->ir
-      || !p->pool || !p->fns)
-    {
-      free_ctx (&v);
-      an_unload (p);
-      return AN_E_NOMEM;
-    }
+  if (!v.off || !v.depth || !v.pend || !v.owner || !v.work || !p->ir || !p->pool
+      || !p->fns)
+  {
+    free_ctx (&v);
+    an_unload (p);
+    return AN_E_NOMEM;
+  }
   p->ir_len = n;
   p->pool_len = n * 2u;
   /*@ loop variant n - i; */
   for (i = 0; i < n; i++)
-    {
-      v.depth[i] = UNVISITED;
-      v.pend[i] = 0;
-      v.owner[i] = 0;
-    }
+  {
+    v.depth[i] = UNVISITED;
+    v.pend[i] = 0;
+    v.owner[i] = 0;
+  }
   {
     uint32_t c = 0;
     st = count_and_record (&v, p->glob_off, gsize, true, &c);
     if (st == AN_OK)
-      {
-        c = v.gn;
-        st = count_and_record (&v, p->prog_off, psize, true, &c);
-      }
+    {
+      c = v.gn;
+      st = count_and_record (&v, p->prog_off, psize, true, &c);
+    }
   }
 
   /* 4. functions: init first, then main, then literals/closures */
   if (st == AN_OK)
-    {
-      if (v.gn == 0u)
-        st = fail (&v, "empty global segment", 0);
-      else
-        st = add_fn (&v, 0, AN_FN_GLOBAL_INIT, 0, 0, 0, &p->fn_init);
-    }
+  {
+    if (v.gn == 0u)
+      st = fail (&v, "empty global segment", 0);
+    else
+      st = add_fn (&v, 0, AN_FN_GLOBAL_INIT, 0, 0, 0, &p->fn_init);
+  }
   if (st == AN_OK)
-    {
-      uint32_t m = find_insn (&v, true, p->entry);
-      if (m == UINT32_MAX)
-        st = fail (&v, "main entry is not an instruction", p->entry);
-      else
-        st = add_fn (&v, m, AN_FN_MAIN, 0, 0, 0, &p->fn_main);
-    }
+  {
+    uint32_t m = find_insn (&v, true, p->entry);
+    if (m == UINT32_MAX)
+      st = fail (&v, "main entry is not an instruction", p->entry);
+    else
+      st = add_fn (&v, m, AN_FN_MAIN, 0, 0, 0, &p->fn_main);
+  }
   /*@ loop variant n - i; */
   for (i = 0; st == AN_OK && i < n; i++)
+  {
+    dins d;
+    if (!decode_at (&v, i, &d))
     {
-      dins d;
-      if (!decode_at (&v, i, &d))
-        {
-          st = fail (&v, "internal: decode", i);
-          break;
-        }
-      if (d.kind == K_OBJ && d.sub == AN_T_PROC)
-        {
-          uint32_t t = find_insn (&v, true, d.b);
-          if (t == UINT32_MAX)
-            st = fail (&v, "procedure entry is not an instruction", d.b);
-          else if (d.a < 1u || d.a > AN_MAX_ARGC || d.c > d.a)
-            st = fail (&v, "bad procedure arity", d.a);
-          else
-            st = add_fn (&v, t, AN_FN_PROC, (uint8_t)d.a, (uint8_t)d.c, 0,
-                         &idx);
-        }
-      else if (d.kind == K_CLOSURE)
-        {
-          uint32_t t = find_insn (&v, true, d.b);
-          if (t == UINT32_MAX || d.a < 1u)
-            st = fail (&v, "closure entry is not an instruction", d.b);
-          else
-            st = add_fn (&v, t, AN_FN_CLOSURE, (uint8_t)d.a, (uint8_t)d.a,
-                         (uint8_t)d.c, &idx);
-        }
+      st = fail (&v, "internal: decode", i);
+      break;
     }
+    if (d.kind == K_OBJ && d.sub == AN_T_PROC)
+    {
+      uint32_t t = find_insn (&v, true, d.b);
+      if (t == UINT32_MAX)
+        st = fail (&v, "procedure entry is not an instruction", d.b);
+      else if (d.a < 1u || d.a > AN_MAX_ARGC || d.c > d.a)
+        st = fail (&v, "bad procedure arity", d.a);
+      else
+        st = add_fn (&v, t, AN_FN_PROC, (uint8_t)d.a, (uint8_t)d.c, 0, &idx);
+    }
+    else if (d.kind == K_CLOSURE)
+    {
+      uint32_t t = find_insn (&v, true, d.b);
+      if (t == UINT32_MAX || d.a < 1u)
+        st = fail (&v, "closure entry is not an instruction", d.b);
+      else
+        st = add_fn (&v, t, AN_FN_CLOSURE, (uint8_t)d.a, (uint8_t)d.a,
+                     (uint8_t)d.c, &idx);
+    }
+  }
 
   /* 5. verify: global init first (defines nglobals), then the rest */
   if (st == AN_OK)
@@ -1344,9 +1316,9 @@ an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
 
   free_ctx (&v);
   if (st != AN_OK)
-    {
-      an_unload (p);
-      return st;
-    }
+  {
+    an_unload (p);
+    return st;
+  }
   return AN_OK;
 }
