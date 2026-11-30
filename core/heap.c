@@ -25,6 +25,11 @@
 void
 an_memcpy (void *dst, const void *src, size_t n)
 {
+#if defined(__CPROVER__)
+  /* CBMC models the builtin directly; the byte loop would need an unwind
+   * bound as large as the biggest struct and hide everything behind it. */
+  __builtin_memcpy (dst, src, n);
+#else
   uint8_t *d = (uint8_t *)dst;
   const uint8_t *s = (const uint8_t *)src;
   size_t i;
@@ -32,17 +37,22 @@ an_memcpy (void *dst, const void *src, size_t n)
       loop variant n - i; */
   for (i = 0; i < n; i++)
     d[i] = s[i];
+#endif
 }
 
 void
 an_memset (void *dst, uint8_t c, size_t n)
 {
+#if defined(__CPROVER__)
+  __builtin_memset (dst, c, n);
+#else
   uint8_t *d = (uint8_t *)dst;
   size_t i;
   /*@ loop assigns i, d[0 .. n-1];
       loop variant n - i; */
   for (i = 0; i < n; i++)
     d[i] = c;
+#endif
 }
 
 void
