@@ -24,5 +24,10 @@
 6. Kernel tier: laco should also reject primitives the kernel tier does not
    accept (use `core/prim_table.h`'s tier bits) instead of leaving it to the
    verifier.
-7. lef metadata trailer (function table, max stack) not emitted yet; the
-   verifier recomputes everything, so this is an optimisation only.
+7. lef metadata trailer: laco now writes `(learn-bytes N)`; the function
+   table and max stack are not emitted yet (the verifier recomputes them,
+   so that is an optimisation only).
+8. **Output layout depends on unrelated tables.**  Adding entries to the
+   primitive table reorders procedures in the global segment of unrelated
+   programs (same behaviour, different bytes).  Probably hash-table
+   iteration order; bad for reproducible builds and for signing.

@@ -400,6 +400,86 @@
   (prim 121 key-down?   (target x86-baremetal) (full reject) (kernel reject)))
 
  ;; ------------------------------------------------------------------
+ ;; Helper functions (VM primitives that wrap native libraries).
+ ;; Numbered from 128 in the primitive space; 122..127 are reserved.
+ ;; Called like primitives (PRIMITIVE_EXT); stack = (pop arity push 1).
+ ;; Types: int (32-bit exact), handle (opaque learning-state handle),
+ ;;        key (int, string, symbol, keyword or bytevector),
+ ;;        int-list (proper list of ints), i8-bytes (bytevector, each byte
+ ;;        read as int8), bytes32 (32-byte bytevector), unspec.
+ ;; phase load: only allowed while the program's load run is in progress
+ ;;        (global init + main); fails closed afterwards.
+ ;; budget: charged in addition to the 1 per instruction; `n' is the
+ ;;        array length named in the clause.
+ ;; ------------------------------------------------------------------
+ (helpers
+  (abi-version 1)
+  (base 128)
+  (learning-state
+   "A non-moving, pointer-free region declared by the lef ((learn-bytes N)
+    in the metadata trailer), allocated once at load, plus a reference
+    area of the same size for snapshots.  Objects inside it are created by
+    the *-make helpers (bump allocation, load phase only) and are reached
+    from Scheme only through opaque handles.  The sbl_* structures are
+    rebuilt on the C stack for each call, so the region holds data only
+    and its bytes depend on the updates alone, not on addresses.
+    State hash = BLAKE2s-256 over the whole live region.")
+  (helper 128 learn-ewma-make (arity 1) (args (int shift)) (ret handle)
+          (phase load) (budget (const 1)) (full allow) (kernel allow)
+          (wraps sbl_ewma_init))
+  (helper 129 learn-ewma-update! (arity 2) (args (handle h) (int x)) (ret unspec)
+          (budget (const 1)) (full allow) (kernel allow) (wraps sbl_ewma_update))
+  (helper 130 learn-ewma-zscore (arity 2) (args (handle h) (int x)) (ret int)
+          (note "Q8, saturated to int16 range")
+          (budget (const 1)) (full allow) (kernel allow) (wraps sbl_ewma_zscore_q8))
+  (helper 131 learn-ewma-mean (arity 1) (args (handle h)) (ret int)
+          (note "integer part of the Q16 mean")
+          (budget (const 1)) (full allow) (kernel allow))
+  (helper 132 learn-cms-make (arity 2) (args (int width-log2) (int depth)) (ret handle)
+          (phase load) (budget (per depth*2^width-log2 1)) (full allow) (kernel allow)
+          (wraps sbl_cms_init))
+  (helper 133 learn-cms-add! (arity 3) (args (handle h) (key k) (int n)) (ret unspec)
+          (budget (+ (per depth 1) (per key-bytes 1))) (full allow) (kernel allow)
+          (wraps sbl_cms_add))
+  (helper 134 learn-cms-query (arity 2) (args (handle h) (key k)) (ret int)
+          (budget (+ (per depth 1) (per key-bytes 1))) (full allow) (kernel allow)
+          (wraps sbl_cms_query))
+  (helper 135 learn-cms-freq (arity 2) (args (handle h) (key k)) (ret int)
+          (note "Q16 rarity, saturated to int32")
+          (budget (+ (per depth 1) (per key-bytes 1))) (full allow) (kernel allow)
+          (wraps sbl_cms_freq_q16))
+  (helper 136 learn-cms-decay! (arity 1) (args (handle h)) (ret unspec)
+          (budget (per depth*2^width-log2 1)) (full allow) (kernel allow)
+          (wraps sbl_cms_decay))
+  (helper 137 learn-hist-make (arity 1) (args (int-list edges)) (ret handle)
+          (phase load) (budget (per n-edges 1)) (full allow) (kernel allow)
+          (wraps sbl_hist_init) (note "edges strictly ascending, 1..4096"))
+  (helper 138 learn-hist-add! (arity 2) (args (handle h) (int x)) (ret unspec)
+          (budget (per log2-n-edges 1)) (full allow) (kernel allow) (wraps sbl_hist_add))
+  (helper 139 learn-hist-quantile (arity 2) (args (handle h) (int q-q16)) (ret int)
+          (budget (per n-edges 1)) (full allow) (kernel allow) (wraps sbl_hist_quantile))
+  (helper 140 learn-hist-decay! (arity 1) (args (handle h)) (ret unspec)
+          (budget (per n-edges 1)) (full allow) (kernel allow) (wraps sbl_hist_decay))
+  (helper 141 learn-lin-make (arity 5)
+          (args (int n) (int lr-q16) (int max-step) (int w-min) (int w-max)) (ret handle)
+          (phase load) (budget (per n 1)) (full allow) (kernel allow) (wraps sbl_lin_init))
+  (helper 142 learn-lin-score (arity 2) (args (handle h) (i8-bytes x)) (ret int)
+          (note "Q16, saturated to int32; x must have length n")
+          (budget (per n 1)) (full allow) (kernel allow) (wraps sbl_lin_score))
+  (helper 143 learn-lin-update! (arity 3) (args (handle h) (i8-bytes x) (int err)) (ret unspec)
+          (budget (per n 1)) (full allow) (kernel allow) (wraps sbl_lin_update))
+  (helper 144 learn-state-hash (arity 0) (args) (ret bytes32)
+          (budget (per region-bytes/64 1)) (full allow) (kernel allow) (wraps sbl_state_hash))
+  (helper 145 learn-snapshot! (arity 0) (args) (ret unspec)
+          (note "copy the live region to the reference area")
+          (budget (per region-bytes/64 1)) (full allow) (kernel allow))
+  (helper 146 learn-restore! (arity 0) (args) (ret unspec)
+          (note "copy the reference area back to the live region")
+          (budget (per region-bytes/64 1)) (full allow) (kernel allow))
+  (helper 147 learn-reference-hash (arity 0) (args) (ret bytes32)
+          (budget (per region-bytes/64 1)) (full allow) (kernel allow) (wraps sbl_state_hash)))
+
+ ;; ------------------------------------------------------------------
  ;; Verifier rules (summary; each instr's verify clause is authoritative)
  ;; ------------------------------------------------------------------
  (verifier
@@ -416,6 +496,7 @@
               literal entry and closure entry must be one of them")
   (whitelist "PRIMITIVE, PRIMITIVE_EXT and primitive literals checked against
               the tier's allowed primitives; helper functions (boom) likewise")
+  (learning-state "a lef that uses a *-make helper must declare learn-bytes > 0")
   (global-stack "if the call graph (CALL_PROC + proc literals + closures,
                  conservatively) is acyclic, compute max total stack and
                  preallocate; otherwise rely on the runtime call-depth limit,

@@ -1183,6 +1183,8 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
   for (i = 0; i < n; i++)
     vm->globals[i] = an_unspec ();
   st = an_heap_init (vm, cfg->heap_bytes);
+  if (st == AN_OK)
+    st = an_learn_init (vm);
   if (st != AN_OK)
   {
     an_vm_fini (vm);
@@ -1199,6 +1201,7 @@ void an_vm_fini (an_vm *vm)
     os_free (vm->globals);
   if (vm->heap)
     os_free (vm->heap);
+  an_learn_fini (vm);
   vm->stack = NULL;
   vm->globals = NULL;
   vm->heap = NULL;
@@ -1225,12 +1228,17 @@ an_status an_vm_run (an_vm *vm)
   vm->errmsg[0] = '\0';
   vm->unlimited = (vm->cfg.budget == 0u);
   vm->budget = vm->cfg.budget;
+  /* this is the load run: learning state may be created */
+  vm->learn_open = true;
 
   /* global init: the values left on the stack become the globals */
   reset_regs (vm, p->fns[p->fn_init].entry);
   st = run (vm);
   if (st != AN_HALT)
+  {
+    vm->learn_open = false;
     return st;
+  }
   if (vm->sp != p->nglobals)
     return vm_fail (vm, AN_E_INTERNAL, "global init left wrong depth", vm->sp);
   /*@ loop variant p->nglobals - i; */
@@ -1244,6 +1252,7 @@ an_status an_vm_run (an_vm *vm)
     st = AN_OK;
     vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
   }
+  vm->learn_open = false;
   vm->status = st;
   return st;
 }

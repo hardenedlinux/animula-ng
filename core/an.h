@@ -49,6 +49,7 @@
 #define AN_EQUAL_DEPTH 64u
 #define AN_MAX_STR 4096u /* max length of any string literal */
 #define AN_ERRMSG 96u
+#define AN_MAX_LEARN (16u << 20) /* learning-state region bytes */
 
 /* ------------------------------------------------------------------ */
 /* Status codes.  The core never aborts: every failure is a status.      */
@@ -109,6 +110,7 @@ enum
   AN_T_CHAR = 20,
   AN_T_BV = 21, /* immutable, lives in the lef body */
   AN_T_MBV = 22,
+  AN_T_HANDLE = 23, /* opaque learning-state handle */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
   AN_T_FRAME2 = 49,
@@ -236,6 +238,7 @@ typedef struct an_prog
   uint16_t fn_init;
   uint16_t nglobals;
   an_tier tier;
+  uint32_t learn_bytes; /* declared learning-state region, 0 = none */
 } an_prog;
 
 /* ------------------------------------------------------------------ */
@@ -294,6 +297,12 @@ typedef struct an_vm
   bool mark_overflow;
   an_obj roots[AN_TMP_ROOTS];
   uint32_t nroots;
+  /* learning-state region (helpers 128..): pointer-free, non-moving */
+  uint8_t *learn;     /* live region, learn_bytes */
+  uint8_t *learn_ref; /* reference snapshot, same size */
+  uint32_t learn_bytes;
+  bool learn_open; /* *-make helpers allowed (load run) */
+
   an_obj eq_a[AN_EQUAL_DEPTH]; /* equal? work stack */
   an_obj eq_b[AN_EQUAL_DEPTH];
   uint32_t gc_count;

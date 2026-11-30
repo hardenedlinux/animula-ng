@@ -28,7 +28,11 @@ WARN     := -Wall -Wextra -Werror -Wconversion -Wsign-conversion \
 CFLAGS   ?= -O2 -g
 CFLAGS   += -std=gnu11 $(SEMFLAGS) $(WARN) $(DISPATCH)
 
-CORE_SRC := core/heap.c core/verify.c core/interp.c core/prim.c core/print.c
+CORE_SRC := core/heap.c core/verify.c core/interp.c core/prim.c core/print.c \
+            core/learn.c core/csexp.c
+# sonicboom-lite (submodule): only what the VM calls
+SBL_SRC  := sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c
+SBL_INC  := -Isonicboom-lite/include
 
 ifeq ($(VOS),linux)
 VOS_SRC  := vos/linux/vos_linux.c
@@ -42,7 +46,7 @@ else
 $(error unknown VOS '$(VOS)' (linux, boom-um; the module is 'make kmod'))
 endif
 
-OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) tools/animula-vm.c)
+OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) $(SBL_SRC) tools/animula-vm.c)
 
 all: $(BUILD)/animula-vm
 
@@ -51,11 +55,26 @@ $(BUILD)/animula-vm: $(OBJS)
 
 $(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h vos/vos.h vos/vos_types.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(VOS_DEF) -c -o $@ $<
+	$(CC) $(CFLAGS) $(VOS_DEF) $(SBL_INC) -c -o $@ $<
+
+# sonicboom-lite keeps its own style: no -Wconversion/-Werror on it.
+# Its hashes rely on unsigned wrap-around (defined behaviour), so
+# -fsanitize=integer is applied to animula-ng's own code only.
+comma := ,
+$(BUILD)/sonicboom-lite/%.o: sonicboom-lite/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(subst -fsanitize=undefined$(comma)integer,-fsanitize=undefined,$(filter-out -Werror -Wconversion -Wsign-conversion -Wmissing-prototypes -Wstrict-prototypes -Wshadow -std=gnu11,$(CFLAGS))) -std=c11 $(SBL_INC) -c -o $@ $<
 
 prim-table:
-	guile --no-auto-compile tools/gen-prim-table.scm spec/isa-spec.scm \
+	guile --no-auto-compile tools/gen-prim-table.scm spec/isa-spec.scm c \
 	  > core/prim_table.h
+
+# laco's helper registrations, generated from the same spec
+laco-helpers:
+	@mkdir -p build
+	guile --no-auto-compile tools/gen-prim-table.scm spec/isa-spec.scm laco \
+	  > build/prim-helpers.scm
+	@echo "copy build/prim-helpers.scm to laco/prim-helpers.scm in laco"
 
 # ---------------------------------------------------------------- tests
 test: all
@@ -84,9 +103,9 @@ ubsan:
 # ---------------------------------------------------------------- fuzz
 FUZZ_FLAGS := -O1 -g -fsanitize=fuzzer,address,undefined -std=gnu11 $(SEMFLAGS)
 fuzz: build/fuzz/fuzz_lef
-build/fuzz/fuzz_lef: tests/fuzz/fuzz_lef.c $(CORE_SRC) tests/fuzz/vos_fuzz.c
+build/fuzz/fuzz_lef: tests/fuzz/fuzz_lef.c $(CORE_SRC) $(SBL_SRC) tests/fuzz/vos_fuzz.c
 	@mkdir -p $(dir $@)
-	clang $(FUZZ_FLAGS) -o $@ $^
+	clang $(FUZZ_FLAGS) $(SBL_INC) -o $@ $^
 
 fuzz-run: fuzz
 	@mkdir -p build/fuzz/corpus
@@ -120,4 +139,4 @@ clean:
 	rm -rf build
 
 .PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run eva cbmc \
-        kmod kmod-clean clean hooks format
+        kmod kmod-clean clean hooks format laco-helpers

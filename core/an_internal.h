@@ -22,6 +22,45 @@ an_obj an_real (double d);
 double an_real_val (an_obj o);
 #endif
 
+an_status an_charge (an_vm *vm, uint32_t n);
+an_status an_new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out);
+
+/* learn.c: helper functions (primitives >= AN_HELPER_BASE) */
+bool an_helper_implemented (uint16_t pn);
+an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
+                          an_obj *out);
+an_status an_learn_init (an_vm *vm);
+void an_learn_fini (an_vm *vm);
+
+/* csexp.c: canonical s-expressions */
+#define AN_CSEXP_NODES 64u
+#define AN_CSEXP_DEPTH 8u
+#define AN_CSEXP_MAX_ATOM 4096u
+#define AN_CSEXP_MAX_LEN 65536u
+#define AN_CSEXP_NONE 0xFFFFu
+
+typedef struct an_csnode
+{
+  bool atom;
+  uint32_t off;   /* atom: offset of its bytes in the input */
+  uint32_t len;   /* atom: length */
+  uint16_t first; /* list: first child */
+  uint16_t next;  /* next sibling */
+  uint16_t count; /* list: number of children */
+} an_csnode;
+
+typedef struct an_csexp
+{
+  an_csnode node[AN_CSEXP_NODES];
+  uint16_t n; /* node 0 is the root */
+} an_csexp;
+
+an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out);
+bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
+                       const char *lit);
+bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
+                        uint32_t max, uint32_t *out);
+
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);
 

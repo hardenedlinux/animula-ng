@@ -1,0 +1,18 @@
+(declare-learn-bytes 8192)
+(define rate (learn-ewma-make 4))
+(define seen (learn-cms-make 8 4))
+(define lat (learn-hist-make (list 10 20 50 100 200)))
+(define head (learn-lin-make 4 655 64 -1000 1000))
+(define (feed i)
+  (if (= i 200)
+      #t
+      (begin
+        (learn-ewma-update! rate (modulo i 7))
+        (learn-cms-add! seen (if (= 0 (modulo i 3)) "execve" "openat") 1)
+        (learn-hist-add! lat (* 3 (modulo i 50)))
+        (learn-lin-update! head #u8(1 2 3 4) 100)
+        (feed (+ i 1)))))
+(feed 0)
+(learn-snapshot!)
+(+ (+ (learn-cms-query seen "execve") (learn-hist-quantile lat 32768))
+   (learn-ewma-mean rate))

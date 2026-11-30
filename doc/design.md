@@ -80,6 +80,45 @@ and the higher-order primitives from the build; the verifier then accepts
 only kernel-tier programs.  A full build can still verify and run with
 `--tier=kernel`, and the kernel-tier number rules apply at run time.
 
+## Learning state and helper functions
+Helper functions are primitives numbered from 128 (122..127 reserved), so
+they use the normal PRIMITIVE_EXT encoding, verifier whitelist and budget.
+Their names, arity, argument types and kernel-tier budget come from the
+`(helpers ...)` section of `spec/isa-spec.scm`; `make prim-table` and
+`make laco-helpers` generate the VM's and laco's tables from it.
+
+The first helper family wraps sonicboom-lite's `sbl_learn.h` (EWMA,
+count-min sketch, histogram, bounded online linear head, state hash).
+Their state lives in a learning-state region, not in the GC heap:
+- size declared by the program (`(declare-learn-bytes N)` in laco, written
+  as `(learn-bytes N)` in the lef metadata trailer); allocated once at load
+  together with a reference area of the same size; never moved;
+- objects are bump-allocated by the `*-make` helpers, only during the load
+  run; afterwards creating state fails closed;
+- the region holds data only.  The `sbl_*` structs contain pointers, so
+  they are rebuilt on the C stack for every call and their scalar fields
+  written back.  The region's bytes therefore depend only on the updates:
+  the state hash (BLAKE2s-256 over the whole region) is the same on every
+  machine and every load (checked: linux and boom-um, different
+  allocators, identical hash), snapshots can be restored anywhere, and no
+  kernel address ends up in an audit record;
+- Scheme sees opaque handles (type tag 23, kind + offset); every use
+  re-validates the handle against the region;
+- `learn-snapshot!` / `learn-restore!` copy the whole region to / from the
+  reference area; `learn-state-hash` / `learn-reference-hash` hash them;
+- a lef that uses a `*-make` helper without declaring a region is rejected
+  by the verifier.
+
+Sketch keys: an int is used as is; a string, symbol, keyword or bytevector
+(up to 256 bytes) is reduced to the first 8 bytes of its BLAKE2s-256 hash.
+
+## Metadata trailer
+After the lef body: `"LEFM"`, a big-endian u32 length, then one canonical
+s-expression `(lef-meta (version 1) (learn-bytes N))`.  Parsed by
+`core/csexp.c` (bounded, non-recursive, read-only).  Unknown or repeated
+keys and any other trailing data are rejected.  The old VM reads exactly
+header + body and ignores the trailer.
+
 ## Not in 0.0.1
 Signatures (sonicboom-lite brings BLAKE2s + Ed25519; reusing them is the
 obvious choice), lef metadata trailer (verifier recomputes everything

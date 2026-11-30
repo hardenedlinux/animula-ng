@@ -4,9 +4,12 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 122u
+#define AN_PRIM_COUNT 148u
+#define AN_HELPER_BASE 128u
+#define AN_HELPER_ABI 1u
 
-/* bit 0: accepted in the full tier, bit 1: in the kernel tier */
+/* bit 0: accepted in the full tier, bit 1: in the kernel tier,
+ * bit 2: load phase only */
 static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   3, /* 0 return */
   3, /* 1 pop */
@@ -130,6 +133,32 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   0, /* 119 fill-rect! */
   0, /* 120 wait-frame */
   0, /* 121 key-down? */
+  0, /* 122 reserved */
+  0, /* 123 reserved */
+  0, /* 124 reserved */
+  0, /* 125 reserved */
+  0, /* 126 reserved */
+  0, /* 127 reserved */
+  7, /* 128 learn-ewma-make */
+  3, /* 129 learn-ewma-update! */
+  3, /* 130 learn-ewma-zscore */
+  3, /* 131 learn-ewma-mean */
+  7, /* 132 learn-cms-make */
+  3, /* 133 learn-cms-add! */
+  3, /* 134 learn-cms-query */
+  3, /* 135 learn-cms-freq */
+  3, /* 136 learn-cms-decay! */
+  7, /* 137 learn-hist-make */
+  3, /* 138 learn-hist-add! */
+  3, /* 139 learn-hist-quantile */
+  3, /* 140 learn-hist-decay! */
+  7, /* 141 learn-lin-make */
+  3, /* 142 learn-lin-score */
+  3, /* 143 learn-lin-update! */
+  3, /* 144 learn-state-hash */
+  3, /* 145 learn-snapshot! */
+  3, /* 146 learn-restore! */
+  3, /* 147 learn-reference-hash */
 };
 
 static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
@@ -137,7 +166,8 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   2, 1, 1, 2, 1, 0, 2, 1, 1, 0, 1, 0, 1, 3, 4, 1, 1, 4, 3, 3, 2, 1, 1, 1, 1,
   1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2, 1, 2,
   3, 3, 5, 2, 3, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 2, 1, 0, 2, 1, 1, 2, 3, 2, 3, 2, 3, 5, 4, 0, 0, 0,
+  1, 1, 1, 1, 1, 2, 1, 0, 2, 1, 1, 2, 3, 2, 3, 2, 3, 5, 4, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 1, 2, 2, 1, 2, 3, 2, 2, 1, 1, 2, 2, 1, 5, 2, 3, 0, 0, 0, 0,
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -263,6 +293,32 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "fill-rect!",
   "wait-frame",
   "key-down?",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "learn-ewma-make",
+  "learn-ewma-update!",
+  "learn-ewma-zscore",
+  "learn-ewma-mean",
+  "learn-cms-make",
+  "learn-cms-add!",
+  "learn-cms-query",
+  "learn-cms-freq",
+  "learn-cms-decay!",
+  "learn-hist-make",
+  "learn-hist-add!",
+  "learn-hist-quantile",
+  "learn-hist-decay!",
+  "learn-lin-make",
+  "learn-lin-score",
+  "learn-lin-update!",
+  "learn-state-hash",
+  "learn-snapshot!",
+  "learn-restore!",
+  "learn-reference-hash",
 };
 
 #endif

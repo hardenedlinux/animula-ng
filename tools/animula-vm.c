@@ -27,7 +27,7 @@ int boom_um_pool_check (void);
 size_t boom_um_pool_used (void);
 #endif
 
-static void print_result (an_obj o)
+static void print_result (const an_vm *vm, an_obj o)
 {
   switch (o.t)
   {
@@ -51,6 +51,19 @@ static void print_result (an_obj o)
   case AN_T_NONE:
     printf ("<unspecified>\n");
     break;
+  case AN_T_HANDLE:
+    printf ("<learn-state %u %u>\n", o.f, o.v);
+    break;
+  case AN_T_MBV:
+  {
+    /* hex, so state hashes can be compared in tests */
+    uint32_t i, n = an_heap_word (vm, o.v, 0);
+    printf ("#x");
+    for (i = 0; i < n; i++)
+      printf ("%02x", an_heap_byte (vm, o.v, i));
+    printf ("\n");
+    break;
+  }
   default:
     printf ("<object type %u>\n", o.t);
     break;
@@ -205,7 +218,7 @@ int main (int argc, char **argv)
   }
   st = an_vm_run (&vm);
   if (st == AN_OK && print_res)
-    print_result (vm.result);
+    print_result (&vm, vm.result);
   fflush (stdout);
   if (st != AN_OK)
     fprintf (stderr, "animula: %s: runtime error (%s): %s\n", path,

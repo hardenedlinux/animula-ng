@@ -15,8 +15,10 @@ make eva
 `eva_main.c` makes the input buffer unknown to Eva, chooses a length in
 `[0, EVA_LEN]`, and sends it through `an_load`. If the loader accepts it, the
 harness initializes a small kernel-tier VM and calls `an_vm_run`. The analyzed
-translation units are the heap, loader/verifier, interpreter, and primitive
-implementation.
+translation units are the heap, loader/verifier, interpreter, primitive
+implementation, the learning-state helpers with the parts of sonicboom-lite
+they call, and the canonical s-expression parser used for the lef metadata
+trailer.
 
 The script writes the full log and consolidated property report to
 `build/eva/`. It fails if Frama-C fails, if no report is produced, or if any

@@ -356,6 +356,13 @@ static void put_atom (const an_vm *vm, an_obj o)
     put_ch (')');
     break;
   }
+  case AN_T_HANDLE:
+    put ("<learn-state ");
+    put_u64 (o.f);
+    put_ch (' ');
+    put_u64 (o.v);
+    put_ch ('>');
+    break;
   case AN_T_NULL:
     put ("()");
     break;

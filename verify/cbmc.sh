@@ -4,12 +4,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/cbmc
-if ! cbmc -DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -DCBMC_LEN="${CBMC_LEN:-40}" \
+if ! cbmc -DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -DCBMC_LEN="${CBMC_LEN:-40}" \
   --bounds-check --pointer-check --signed-overflow-check \
   --unsigned-overflow-check --conversion-check --div-by-zero-check \
   --unwind "${CBMC_UNWIND:-48}" --unwinding-assertions \
   --object-bits 12 \
   verify/cbmc_lef.c core/verify.c core/heap.c core/prim.c core/interp.c \
+  core/learn.c core/csexp.c sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c \
   --function main > build/cbmc/cbmc.log 2>&1; then
   cat build/cbmc/cbmc.log
   echo "CBMC failed; see build/cbmc/cbmc.log" >&2

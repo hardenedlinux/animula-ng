@@ -25,7 +25,7 @@ userland, inside the Linux kernel (animula-boom) and, later, on MCUs.
 | `core/` | VM core: loader + verifier (`verify.c`), interpreter (`interp.c`), heap/GC (`heap.c`), primitives (`prim.c`), display (`print.c`, not in kernel builds) |
 | `spec/isa-spec.scm` | instruction/primitive spec, single source of truth; `core/prim_table.h` is generated from it |
 | `vos/` | VOS contract (`vos.h`) and OS layers: `linux`, `boom` (kernel module), `boom-um` |
-| `sonicboom-lite/` | model executor (git submodule); not linked into the module until the VM calls it |
+| `sonicboom-lite/` | model executor (git submodule); the VM links only what it calls (online learning + BLAKE2s today) |
 | `tools/` | `animula-vm` CLI, `gen-prim-table.scm` |
 | `tests/` | laco corpus (full tier), kernel-tier suite, fuzz target |
 | `verify/` | Frama-C Eva and CBMC harnesses |
@@ -47,8 +47,11 @@ build/linux/animula-vm prog.lef                 # run (full tier)
 build/linux/animula-vm --tier=kernel --verify prog.lef
 build/linux/animula-vm --dump prog.lef          # print the IR
 ```
-Kernel-tier programs are compiled with `laco --tier=kernel` (laco patch in
-`doc/laco-issues.md`).
+Kernel-tier programs are compiled with `laco --tier=kernel`.  Programs
+that keep learning state declare its size with `(declare-learn-bytes N)`;
+the helpers (`learn-ewma-*`, `learn-cms-*`, `learn-hist-*`, `learn-lin-*`,
+`learn-state-hash`, `learn-snapshot!`, ...) are listed in
+`spec/isa-spec.scm`.
 
 ## Kernel module (animula-boom)
 `/dev/animula-boom-ctl` loads a lef (CAP_SYS_ADMIN), `/dev/animula-boom`
@@ -62,7 +65,8 @@ point for VED/LSM hooks, helper functions, the audit log.
   (laco emits unbalanced `if` arms) and `raise-cont` by design (no
   `raise-continuable`).  Two expected outputs differ from the old VM on
   purpose: `tests/corpus/DIVERGENCES.md`.
-- Kernel-tier suite: 13/13 on linux and boom-um.
+- Kernel-tier suite: 18/18 on linux and boom-um, including the
+  learning-state helpers (state hash identical on both).
 - ASan, UBSan (incl. `-fsanitize=integer`): clean.  Fuzzing: 2.4M runs, no
   findings.  CBMC: parser and decoder, lef up to 40 bytes, 0 of 6162
   properties fail.  Eva: harness in place, alarms not yet at zero.

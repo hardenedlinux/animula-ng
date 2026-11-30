@@ -1,0 +1,5 @@
+(declare-learn-bytes 4096)
+(define seen (learn-cms-make 6 2))
+(learn-cms-add! seen "a" 3)
+(learn-cms-add! seen 42 5)
+(learn-state-hash)

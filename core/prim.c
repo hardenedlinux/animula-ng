@@ -16,7 +16,7 @@
 /* Budget                                                             */
 /* ---------------------------------------------------------------- */
 
-static an_status charge (an_vm *vm, uint32_t n)
+an_status an_charge (an_vm *vm, uint32_t n)
 {
   if (vm->unlimited)
     return AN_OK;
@@ -559,7 +559,7 @@ static bool is_str (an_obj o)
 }
 
 /* allocate a mutable bytes object of `len' bytes, type t */
-static an_status new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out)
+an_status an_new_bytes (an_vm *vm, uint8_t t, uint32_t len, an_obj *out)
 {
   uint32_t ref;
   if (len > 0xFFFFu)
@@ -589,7 +589,7 @@ static an_status seq_copy (an_vm *vm, an_obj dst, uint32_t at, an_obj src,
   an_status st;
   if (start > end || at > dlen || n > dlen - at)
     return AN_E_RANGE;
-  st = charge (vm, n);
+  st = an_charge (vm, n);
   if (st != AN_OK)
     return st;
   if (dst.v == src.v && at > start && dst.t == src.t)
@@ -620,7 +620,7 @@ static an_status seq_sub (an_vm *vm, uint8_t t, an_obj src, an_obj s, an_obj e,
     return st;
   if (start > end)
     return AN_E_RANGE;
-  st = new_bytes (vm, t, end - start, out);
+  st = an_new_bytes (vm, t, end - start, out);
   if (st != AN_OK)
     return st;
   return seq_copy (vm, *out, 0, src, start, end);
@@ -630,7 +630,7 @@ static an_status seq_append (an_vm *vm, uint8_t t, an_obj a, an_obj b,
                              an_obj *out)
 {
   uint32_t la = an_seq_len (vm, a), lb = an_seq_len (vm, b);
-  an_status st = new_bytes (vm, t, la + lb, out);
+  an_status st = an_new_bytes (vm, t, la + lb, out);
   if (st != AN_OK)
     return st;
   st = seq_copy (vm, *out, 0, a, 0, la);
@@ -680,7 +680,7 @@ static an_status list_tail (an_vm *vm, an_obj l, uint32_t k, an_obj *out)
   /*@ loop variant k - i; */
   for (i = 0; i < k; i++)
   {
-    an_status st = charge (vm, 1);
+    an_status st = an_charge (vm, 1);
     if (st != AN_OK)
       return st;
     if (l.t != AN_T_PAIR)
@@ -741,7 +741,7 @@ static an_status append2 (an_vm *vm, an_obj a, an_obj b, an_obj *out)
   {
     an_obj cell;
     guard--;
-    st = charge (vm, 1);
+    st = an_charge (vm, 1);
     if (st != AN_OK)
       break;
     st = an_cons (vm, an_car (vm, a), an_null (), &cell);
@@ -802,7 +802,7 @@ bool an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
   while (n > 0u)
   {
     an_obj x, y;
-    *st = charge (vm, 1);
+    *st = an_charge (vm, 1);
     if (*st != AN_OK)
       return false;
     n--;
@@ -869,6 +869,8 @@ bool an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
 
 bool an_prim_implemented (uint16_t pn)
 {
+  if (pn >= AN_HELPER_BASE)
+    return an_helper_implemented (pn);
   switch (pn)
   {
   case 0:
@@ -1108,9 +1110,9 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     }
     if (l.t != AN_T_NULL)
       return AN_E_TYPE;
-    st = charge (vm, len);
+    st = an_charge (vm, len);
     if (st == AN_OK)
-      st = new_bytes (vm, AN_T_MSTRING, len, out);
+      st = an_new_bytes (vm, AN_T_MSTRING, len, out);
     if (st != AN_OK)
       return st;
     l = a;
@@ -1211,9 +1213,9 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     else if (b.t != AN_T_CHAR)
       return AN_E_TYPE;
     fill = (uint8_t)b.v;
-    st = charge (vm, k);
+    st = an_charge (vm, k);
     if (st == AN_OK)
-      st = new_bytes (vm, pn == 72 ? AN_T_MBV : AN_T_MSTRING, k, out);
+      st = an_new_bytes (vm, pn == 72 ? AN_T_MBV : AN_T_MSTRING, k, out);
     if (st != AN_OK)
       return st;
     /*@ loop variant k - i; */
@@ -1312,7 +1314,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     if (st == AN_OK && s > e)
       st = AN_E_RANGE;
     if (st == AN_OK)
-      st = charge (vm, e - s);
+      st = an_charge (vm, e - s);
     if (st != AN_OK)
       return st;
     /*@ loop variant e - i; */
@@ -1334,7 +1336,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     *out = an_false ();
     if (l != an_seq_len (vm, b))
       return AN_OK;
-    st = charge (vm, l);
+    st = an_charge (vm, l);
     if (st != AN_OK)
       return st;
     /*@ loop variant l - i; */
@@ -1469,6 +1471,8 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   }
 #endif
   default:
+    if (pn >= AN_HELPER_BASE)
+      return an_helper_call (vm, pn, args, out);
     return AN_E_UNSUPPORTED;
   }
 }

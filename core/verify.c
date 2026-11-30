@@ -585,7 +585,111 @@ static bool prim_allowed (const an_prog *p, uint32_t pn)
     return false;
   if ((an_prim_tier[pn] & bit) == 0u)
     return false;
+  /* load-phase helpers create learning state: the lef must declare it */
+  if ((an_prim_tier[pn] & 4u) != 0u && p->learn_bytes == 0u)
+    return false;
   return an_prim_implemented ((uint16_t)pn);
+}
+
+static bool needs_region (const an_prog *p, uint32_t pn)
+{
+  return pn < AN_PRIM_COUNT && (an_prim_tier[pn] & 4u) != 0u
+         && p->learn_bytes == 0u;
+}
+
+/* ---------------------------------------------------------------- */
+/* Metadata trailer                                                   */
+/* ---------------------------------------------------------------- */
+
+/* After the body: optional "LEFM" u32-be-len <canonical s-expr>:
+ *   (lef-meta (version 1) [(learn-bytes N)])
+ * Unknown keys, repeated keys and trailing bytes are rejected. */
+static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
+                                char *err, uint32_t errlen, an_csexp *sp);
+
+static an_status parse_meta (an_prog *p, const uint8_t *t, uint32_t len,
+                             char *err, uint32_t errlen)
+{
+  /* the node array is too big for a kernel stack frame: allocate it */
+  an_csexp *sp = (an_csexp *)os_malloc (sizeof (an_csexp));
+  an_status st;
+  if (sp == NULL)
+    return AN_E_NOMEM;
+  st = parse_meta_in (p, t, len, err, errlen, sp);
+  os_free (sp);
+  return st;
+}
+
+static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
+                                char *err, uint32_t errlen, an_csexp *sp)
+{
+  uint32_t mlen, v;
+  uint16_t c;
+  bool have_version = false, have_learn = false;
+
+  if (len == 0u)
+    return AN_OK;
+  if (len < 8u || t[0] != 'L' || t[1] != 'E' || t[2] != 'F' || t[3] != 'M')
+  {
+    an_set_err (err, errlen, "unknown data after the lef body", len);
+    return AN_E_FORMAT;
+  }
+  mlen = an_be32 (&t[4]);
+  if (mlen != len - 8u)
+  {
+    an_set_err (err, errlen, "metadata length mismatch", mlen);
+    return AN_E_FORMAT;
+  }
+  if (an_csexp_parse (&t[8], mlen, sp) != AN_OK || sp->node[0].atom
+      || !an_csexp_atom_is (sp, &t[8], sp->node[0].first, "lef-meta"))
+  {
+    an_set_err (err, errlen, "malformed metadata", 0);
+    return AN_E_FORMAT;
+  }
+  c = sp->node[sp->node[0].first].next;
+  /*@ loop variant AN_CSEXP_NODES; */
+  while (c != AN_CSEXP_NONE && c < sp->n)
+  {
+    const an_csnode *e = &sp->node[c];
+    uint16_t key = e->first;
+    uint16_t val = (key < sp->n) ? sp->node[key].next : AN_CSEXP_NONE;
+    if (e->atom || e->count != 2u)
+    {
+      an_set_err (err, errlen, "metadata entry must be (key value)", c);
+      return AN_E_FORMAT;
+    }
+    if (an_csexp_atom_is (sp, &t[8], key, "version") && !have_version)
+    {
+      if (!an_csexp_atom_u32 (sp, &t[8], val, 1u, &v) || v != 1u)
+      {
+        an_set_err (err, errlen, "unsupported metadata version", 0);
+        return AN_E_FORMAT;
+      }
+      have_version = true;
+    }
+    else if (an_csexp_atom_is (sp, &t[8], key, "learn-bytes") && !have_learn)
+    {
+      if (!an_csexp_atom_u32 (sp, &t[8], val, AN_MAX_LEARN, &v))
+      {
+        an_set_err (err, errlen, "learn-bytes out of range", 0);
+        return AN_E_FORMAT;
+      }
+      p->learn_bytes = v;
+      have_learn = true;
+    }
+    else
+    {
+      an_set_err (err, errlen, "unknown or repeated metadata key", c);
+      return AN_E_FORMAT;
+    }
+    c = e->next;
+  }
+  if (!have_version)
+  {
+    an_set_err (err, errlen, "metadata without version", 0);
+    return AN_E_FORMAT;
+  }
+  return AN_OK;
 }
 
 /* ---------------------------------------------------------------- */
@@ -754,6 +858,9 @@ static an_status verify_fn (vctx *v, uint16_t fi)
       break;
     }
     case K_PRIM:
+      if (needs_region (p, di.b))
+        return fail (v, "learning-state helper without declare-learn-bytes",
+                     di.b);
       if (!prim_allowed (p, di.b))
         return fail (v, "primitive not allowed", di.b);
       if (di.b == 14u) /* restore: return */
@@ -797,6 +904,9 @@ static an_status verify_fn (vctx *v, uint16_t fi)
           return fail (v, "bad symbol offset", v->off[i]);
         break;
       case AN_T_PRIM:
+        if (needs_region (p, di.b))
+          return fail (v, "learning-state helper without declare-learn-bytes",
+                       di.b);
         if (!prim_allowed (p, di.b))
           return fail (v, "primitive object not allowed", di.b);
         break;
@@ -1170,6 +1280,14 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
   p->glob_len = gsize;
   p->prog_off = msize + gsize;
   p->prog_len = psize;
+
+  /* 1b. metadata trailer (the old VM ignores bytes after the body) */
+  st = parse_meta (p, &buf[LEF_HDR + body], len - LEF_HDR - body, err, errlen);
+  if (st != AN_OK)
+  {
+    an_unload (p);
+    return st;
+  }
 
   /* 2. symbol table: cnt u16, size u16, strings, entry u32 */
   if (msize < 8u)

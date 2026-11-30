@@ -11,3 +11,8 @@ err-overflow 1 overflow
 err-raise 1 raise
 rej-display 2 verify
 rej-real 2 verify
+learn 0 72
+learn-restore 0 5
+learn-hash 0 #x3bf86a79785a68e1f5eb55b8592c8d8f9e0ae6dc0b9f12defc6fff1d18c34fd6
+err-learn-full 1 heap
+rej-learn-noregion 2 verify

@@ -6,11 +6,12 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/eva
 
-if ! frama-c -cpp-extra-args="-DAN_KERNEL -DAN_DISPATCH_SWITCH -I." \
+if ! frama-c -cpp-extra-args="-DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include" \
   -machdep x86_64 \
   -eva -eva-precision "${EVA_PRECISION:-5}" \
   -eva-warn-undefined-pointer-comparison none -eva-no-show-progress \
   verify/eva_main.c core/heap.c core/verify.c core/interp.c core/prim.c \
+  core/learn.c core/csexp.c sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c \
   -then -report -report-untried -report-csv build/eva/alarms.csv \
   > build/eva/eva.log 2>&1; then
   cat build/eva/eva.log
