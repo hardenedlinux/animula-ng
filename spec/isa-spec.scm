@@ -1,0 +1,423 @@
+;;; animula-ng ISA spec -- single source of truth
+;;; Consumers: animula-ng verifier (C, generated tables), laco kernel-tier
+;;; backend checks, Lean model.  Version 0.0.1 (draft).
+;;;
+;;; Status of this draft: derived from reading animula vm.c / vm.h /
+;;; primitives.[ch] / lef.c and laco assembler/sasm.scm, lir.scm,
+;;; primitives.scm at their current HEAD.  Items marked (confirm) still
+;;; need checking against real laco output.
+
+(animula-isa-spec
+ (version "0.0.1")
+ (status "implemented by animula-ng 0.0.1; see doc/design.md")
+
+ ;; ------------------------------------------------------------------
+ ;; Vocabulary
+ ;; ------------------------------------------------------------------
+ (units
+  (slot   "one Object on the VM stack")
+  (fh     "frame header pushed by a normal PRELUDE: 2 slots
+           [FRAME kind, saved fp, return pc] [FRAME2 saved base, saved closure]"))
+
+ (treatments
+  (allow  "the verifier proves everything statically; no runtime check")
+  (check  "allowed; the VM performs the listed runtime check, the verifier
+           proves no path bypasses it")
+  (reject "the verifier rejects the lef"))
+
+ (tiers full kernel)
+
+ (budget-forms
+  ((const n)               "deduct n per execution")
+  ((per-elem arg k)        "deduct k per element of the list/vector in argument arg (0-based, TOS last)")
+  ((per-byte arg k)        "deduct k per byte/char of argument arg")
+  ((per-node arg k)        "deduct k per visited node of a structure (equal?)")
+  ((per-byte-count arg k)  "deduct k per byte requested by the integer size in argument arg")
+  ((log2-of arg k)         "deduct k per bit of the integer in argument arg")
+  ((alloc n)               "deduct n per object allocated, in addition to the rest"))
+
+ ;; ------------------------------------------------------------------
+ ;; Calling convention (ng semantics; replaces the old mode bits)
+ ;; ------------------------------------------------------------------
+ (calling-convention
+  (call-sequence
+   "PRELUDE(mode, argc)  arg_0 ... arg_{argc-1}  CALL-x
+    arg_0 is the continuation slot k.  Calls are well nested: the verifier
+    keeps a chain of pending preludes in its abstract state, and each CALL-x
+    consumes the innermost one.  The PRELUDE mode is a static annotation:
+    the verifier pairs it with its call and the IR encodes the result as
+    CALL-* or TCALL-*.  No VM state depends on it at run time.")
+  (modes
+   (2 normal "pushes the frame header; the call leaves exactly 1 slot")
+   (0 tail-call "no header; the call is a terminator")
+   (1 tail-rec "same as tail-call (self tail recursion is just a tail call)")
+   (3 reserved reject))
+  (call-effect
+   "Uniform for every callee type: procedure / closure: enter it;
+    primitive 0 or 14 (a continuation): deliver arg_0, argc must be 1;
+    other primitive: arg_0 is the continuation, args 1.. are its inputs.")
+  (arity-check
+   "argc comes from the PRELUDE operand (static), never from sp - fp.
+    Fixed arity => equal; rest args (opt < arity) => argc >= opt.
+    Mismatch => abort (fail closed).")
+  (rest-args "argc - opt trailing args are packed into a list; argc <= 63.")
+  (return "PRIMITIVE 14 (restore) pops the frame at fp and delivers TOS.")
+  (tail-call
+   "Reuses the current activation: args move down to the activation base.
+    Exception: a closure whose static link points into the current
+    activation keeps that region (laco lets non-escaping closures read
+    parent locals through the static link); it then runs on top of it and
+    returns straight to the caller.  At top level a header is inserted so
+    the callee has a frame; returning there halts.")
+  (free-variables
+   "FREE(up, off), up > 0: inside a closure follow the static link captured
+    at closure creation (definer base + definer closure); otherwise follow
+    the frame chain (the caller is the lexical parent of procedures laco
+    lifts).  Runtime-checked against the live stack.")
+  (call-depth
+   "Runtime limit; tail calls do not count.  Stack capacity is checked at
+    every function entry against the callee's verified max_stack."))
+
+ (numbers
+  (int "32-bit exact")
+  (rational "16-bit numerator and denominator, sign in the tag")
+  (rule "integral results stay exact while they fit 32 bits; non-integral
+         results stay exact while they fit 16/16; otherwise inexact (full
+         tier) or AN_E_OVERFLOW (kernel tier, and every no-float build).
+         No bignum yet."))
+
+ ;; ------------------------------------------------------------------
+ ;; Instructions
+ ;; stack = (pop n push m) in slots, unless stated otherwise
+ ;; ------------------------------------------------------------------
+ (instructions
+
+  ;; ---- single encoding ----
+  (instr LOCAL_REF (bits "0000 xxxx") (len 1) (operand (offset x))
+         (stack (pop 0 push 1)) (budget (const 1))
+         (verify "offset < env_size(fn) + depth_above_local_base")
+         (full allow) (kernel allow))
+  (instr LOCAL_REF_EXTEND (bits "0001 xxxx") (len 1) (operand (offset (+ x 16)))
+         (same-as LOCAL_REF))
+  (instr FREE_REF (bits "0010 xxxx  xxaaaaaa") (len 2)
+         (operand (offset "xxxx xx (6 bits)") (up "aaaaaa"))
+         (stack (pop 0 push 1)) (budget (const 1))
+         (verify "up <= nesting_depth(closure) from metadata")
+         (runtime "frame-chain length >= up, else abort (second line of defence)")
+         (full check) (kernel check))
+  (instr CALL_FREE (bits "0011 xxxx  xxaaaaaa") (len 2)
+         (operand (offset "6 bits") (up "6 bits"))
+         (stack call-x) (budget (const 1))
+         (verify "as FREE_REF; a pending prelude exists")
+         (runtime "callee is callable; arity check; call depth")
+         (full check) (kernel check))
+  (instr CALL_LOCAL (bits "0100 xxxx") (len 1) (operand (offset x))
+         (stack call-x) (budget (const 1))
+         (verify "as LOCAL_REF; a pending prelude exists")
+         (runtime "callee is callable; arity check; call depth")
+         (full check) (kernel check))
+  (instr CALL_LOCAL_EXTEND (bits "0101 xxxx") (len 1) (operand (offset (+ x 16)))
+         (same-as CALL_LOCAL))
+  (instr FREE_ASSIGN (bits "0110 xxxx  xxaaaaaa") (len 2)
+         (stack (pop 1 push 0)) (budget (const 1))
+         (verify "as FREE_REF") (runtime "as FREE_REF; region-pointer write barrier (boom)")
+         (full check) (kernel check))
+  (instr LOCAL_ASSIGN (bits "0111 xxxx  xxxxxxxx") (len 2) (operand (offset "12 bits"))
+         (stack (pop 1 push 0)) (budget (const 1))
+         (verify "as LOCAL_REF")
+         (full allow) (kernel allow))
+
+  ;; ---- double encoding (1010) ----
+  (instr PRELUDE (bits "1010 0000  aaaaaamm") (len 2)
+         (operand (argc "aaaaaa, 0..63") (mode "mm"))
+         (stack (push-fh 1)) (budget (const 1))
+         (verify "mode 3 reject; 1 <= argc <= 63; a tail prelude may not be
+                  nested inside a pending normal prelude; push a pending prelude")
+         (full allow) (kernel allow))
+  (instr LOCAL_REF_HIGH (bits "1010 0001  xxxxxxxx") (len 2) (operand (offset (+ x 32)))
+         (same-as LOCAL_REF))
+  (instr CALL_LOCAL_HIGH (bits "1010 0010  xxxxxxxx") (len 2) (operand (offset (+ x 32)))
+         (same-as CALL_LOCAL))
+  (instr GLOBAL_VAR_ASSIGN (bits "1010 0011  xxxxxxxx") (len 2) (operand (index x))
+         (stack (pop 1 push 1)) (note "pushes NONE; laco must POP it when unused")
+         (budget (const 1))
+         (verify "index < global_count")
+         (runtime "region-pointer write barrier (boom)")
+         (full check) (kernel check))
+  (instr GLOBAL_VAR_REF (bits "1010 0100  xxxxxxxx") (len 2) (operand (index x))
+         (stack (pop 0 push 1)) (budget (const 1))
+         (verify "index < global_count")
+         (full allow) (kernel allow))
+  (instr CALL_GLOBAL_VAR (bits "1010 0101  xxxxxxxx") (len 2) (operand (index x))
+         (stack call-x) (budget (const 1))
+         (verify "index < global_count; a pending prelude exists")
+         (runtime "callee is callable; arity check; call depth")
+         (full check) (kernel check))
+  (reserved (bits "1010 0110..1010 1111") (full reject) (kernel reject))
+
+  ;; ---- triple encoding (1011) ----
+  (instr CALL_PROC (bits "1011 0000  hhhhhhhh llllllll") (len 3) (operand (entry "u16"))
+         (stack call-x) (budget (const 1))
+         (verify "entry is a function start in the metadata function table; pending prelude; argc = arity(entry) or rest rule")
+         (runtime "call depth")
+         (full check) (kernel check))
+  (instr F_JMP (bits "1011 0001  hhhhhhhh llllllll") (len 3) (operand (target "u16"))
+         (stack (pop 1 push 0)) (budget (const 1))
+         (verify "target is an instruction boundary inside the same function;
+                  depth and pending-prelude stack equal at every join point")
+         (full allow) (kernel allow))
+  (instr JMP (bits "1011 0010  hhhhhhhh llllllll") (len 3) (operand (target "u16"))
+         (stack (pop 0 push 0)) (budget (const 1))
+         (verify "as F_JMP")
+         (full allow) (kernel allow))
+  (instr VEC_REF (bits "1011 0011 ...") (len 3)
+         (note "never implemented in VM or laco")
+         (full reject) (kernel reject))
+  (instr GLOBAL_VAR_ASSIGN_EXTEND (bits "1011 0100  hhhhhhhh llllllll") (len 3)
+         (operand (index "u16 + 256"))
+         (note "laco emits 3 bytes; old VM reads a 4th byte (old-VM bug). Spec follows laco.")
+         (same-as GLOBAL_VAR_ASSIGN))
+  (instr GLOBAL_VAR_REF_EXTEND (bits "1011 0101  hhhhhhhh llllllll") (len 3)
+         (operand (index "u16 + 256")) (same-as GLOBAL_VAR_REF))
+  (instr CALL_GLOBAL_VAR_EXTEND (bits "1011 0110  hhhhhhhh llllllll") (len 3)
+         (operand (index "u16 + 256")) (same-as CALL_GLOBAL_VAR))
+  (reserved (bits "1011 0111..1011 1111") (full reject) (kernel reject))
+
+  ;; ---- quadruple encoding (1000) ----
+  (instr VEC_SET (bits "1000 0000 ...") (len 4)
+         (note "never implemented") (full reject) (kernel reject))
+  (instr CLOSURE_ON_HEAP (bits "1000 0001  aaaaffff hhhhhhhh llllllll") (len 4)
+         (operand (arity "4 bits, 0..15") (frame-size "4 bits, 0..15") (entry "u16"))
+         (stack (pop frame-size push 1)) (budget (alloc 1))
+         (verify "entry is a function start; metadata env_size(entry) = frame-size")
+         (runtime "allocation may fail => abort (fail closed)")
+         (full check) (kernel check))
+  (instr CLOSURE_ON_STACK (bits "1000 0010 ...") (len 4)
+         (note "PANIC stub in old VM; laco never emits it") (full reject) (kernel reject))
+
+  (reserved (bits "1001 xxxx") (full reject) (kernel reject))
+
+  ;; ---- special ----
+  (instr PRIMITIVE (bits "1100 nnnn") (len 1) (operand (pn n))
+         (stack (primitive pn)) (budget (primitive pn))
+         (verify "pn in the tier whitelist; stack effect per primitive table")
+         (full (primitive pn)) (kernel (primitive pn)))
+  (instr PRIMITIVE_EXT (bits "1101 hhhh  llllllll") (len 2) (operand (pn "(h<<8 | l) + 16"))
+         (same-as PRIMITIVE))
+
+  (instr OBJ_FALSE  (bits "1110 0000") (len 1) (stack (pop 0 push 1)) (budget (const 1)) (full allow) (kernel allow))
+  (instr OBJ_TRUE   (bits "1110 0001") (len 1) (stack (pop 0 push 1)) (budget (const 1)) (full allow) (kernel allow))
+  (instr OBJ_CHAR   (bits "1110 0011  cccccccc") (len 2) (stack (pop 0 push 1)) (budget (const 1)) (full allow) (kernel allow))
+  (instr OBJ_NULL   (bits "1110 0100") (len 1) (stack (pop 0 push 1)) (budget (const 1))
+         (note "old VM: no-op (pushes nothing) -- old-VM bug; laco does not emit it")
+         (full allow) (kernel allow))
+  (instr OBJ_NONE   (bits "1110 0101") (len 1) (stack (pop 0 push 1)) (budget (const 1))
+         (note "same as OBJ_NULL") (full allow) (kernel allow))
+  (instr OBJ_SYMBOL (bits "1110 0110  hhhhhhhh llllllll") (len 3) (stack (pop 0 push 1)) (budget (const 1))
+         (verify "offset points at a symbol table entry")
+         (full allow) (kernel allow))
+  (instr OBJ_GENERAL (bits "1110 0010  tttttttt payload...") (len variable)
+         (stack (general-object t)) (budget (general-object t))
+         (full (general-object t)) (kernel (general-object t)))
+
+  (instr HALT (bits "1111 1111") (len 1) (stack (terminator)) (budget (const 1))
+         (full allow) (kernel allow))
+  (reserved (bits "1111 0000..1111 1110, 1111xxxx xxxxxxxx") (full reject) (kernel reject)))
+
+ ;; ------------------------------------------------------------------
+ ;; General object literals (OBJ_GENERAL type byte t)
+ ;; ------------------------------------------------------------------
+ (general-objects
+  (obj imm_int   (payload "4 bytes, big-endian") (stack (pop 0 push 1)) (full allow) (kernel allow))
+  (obj string    (payload "NUL-terminated") (stack (pop 0 push 1))
+       (verify "terminator inside the code segment, length <= MAX_STR_LEN") (full allow) (kernel allow))
+  (obj keyword   (payload "NUL-terminated") (same-as string))
+  (obj procedure (payload "u16 entry, u8 arity, u8 opt") (stack (pop 0 push 1))
+       (verify "entry is a function start; arity/opt match metadata") (full allow) (kernel allow))
+  (obj primitive (payload "4 bytes pn") (stack (pop 0 push 1))
+       (verify "pn < PRIM_MAX and pn in the tier whitelist -- a primitive
+                object is callable later, so it is checked like PRIMITIVE")
+       (full allow) (kernel allow))
+  (obj pair      (payload none) (stack (pop 2 push 1)) (budget (alloc 1)) (full check) (kernel check))
+  (obj list      (payload "u16 size") (stack (pop size push 1)) (budget (alloc size)) (full check) (kernel check))
+  (obj vector    (payload "u16 size") (stack (pop size push 1)) (budget (alloc size)) (full check) (kernel check))
+  (obj real      (payload "4 bytes IEEE float") (stack (pop 0 push 1))
+       (full allow) (kernel reject) (note "no FPU use inside the kernel VM"))
+  (obj rational_pos (payload "u16 num, u16 den") (stack (pop 0 push 1))
+       (verify "den != 0") (full allow) (kernel allow))
+  (obj rational_neg (same-as rational_pos))
+  (obj complex_exact (payload "u16 re, u16 im") (stack (pop 0 push 1)) (full allow) (kernel allow))
+  (obj complex_inexact (payload "8 bytes") (stack (pop 0 push 1)) (full allow) (kernel reject))
+  (obj mut_bytevector (payload "u16 size, size bytes") (stack (pop 0 push 1)) (budget (alloc 1))
+       (note "old VM allocates but never copies the bytes -- old-VM bug")
+       (verify "payload inside code segment") (full check) (kernel check))
+  (obj bytevector (payload "u16 size, size bytes") (stack (pop 0 push 1))
+       (verify "payload inside code segment") (full allow) (kernel allow))
+  (obj other (full reject) (kernel reject)))
+
+ ;; ------------------------------------------------------------------
+ ;; Primitives
+ ;; stack default: (pop arity push 1); budget default: (const 1)
+ ;; arity = what the VM actually pops (old call_prim), not old ptab field
+ ;; ------------------------------------------------------------------
+ (primitives
+  (prim 0   return      (arity 0) (stack (pop 0 push 0))
+        (note "no-op; laco uses it as a tail marker / k value") (full allow) (kernel allow))
+  (prim 1   pop         (arity 1) (stack (pop 1 push 0))
+        (note "old VM pops only if sp != 0; ng: verifier requires depth >= 1")
+        (full allow) (kernel allow))
+  (prim 2   +           (arity 2) (full check) (kernel check) (runtime "type check; overflow => promote or abort per numeric spec"))
+  (prim 3   -           (arity 2) (full check) (kernel check))
+  (prim 4   *           (arity 2) (full check) (kernel check))
+  (prim 5   /           (arity 2) (full check) (kernel check) (runtime "division by zero => abort"))
+  (prim 6   display     (arity 1) (full check) (kernel reject)
+        (note "ng must not free the argument (old VM frees mut_string: use-after-free)"))
+  (prim 7   apply       (arity 2) (budget (per-elem 1 1)) (full check) (kernel reject)
+        (runtime "list length <= 63; enters callee without C re-entry"))
+  (prim 8   not         (arity 1) (full allow) (kernel allow))
+  (prim 9   =           (arity 2) (full check) (kernel check))
+  (prim 10  <           (arity 2) (full check) (kernel check))
+  (prim 11  >           (arity 2) (full check) (kernel check))
+  (prim 12  <=          (arity 2) (full check) (kernel check))
+  (prim 13  >=          (arity 2) (full check) (kernel check))
+  (prim 14  restore     (arity 0) (stack (return)) (full allow) (kernel allow))
+  (prim 15  reserved-1  (full reject) (kernel reject))
+  (prim 16  modulo      (arity 2) (full check) (kernel check) (runtime "type; divisor != 0"))
+  (prim 17  remainder   (arity 2) (full check) (kernel check) (runtime "type; divisor != 0"))
+  (prim 18  for-each    (arity 2) (full check) (kernel reject)
+        (note "ng: bytecode library, not a C primitive (no C re-entry)"))
+  (prim 19  map         (arity 2) (full check) (kernel reject) (note "as for-each"))
+  (prim 20  list-ref    (arity 2) (budget (per-elem 0 1)) (full check) (kernel check) (runtime "index in range"))
+  (prim 21  list-set!   (arity 3) (budget (per-elem 0 1)) (full check) (kernel check)
+        (note "old VM: unhandled => panic") (runtime "index in range; write barrier"))
+  (prim 22  append      (arity 2) (budget (per-elem 0 1)) (budget-also (alloc per-elem 0)) (full check) (kernel check))
+  (prim 23  eqv?        (arity 2) (full allow) (kernel allow) (note "old VM: called through mismatched fn type"))
+  (prim 24  eq?         (arity 2) (full allow) (kernel allow))
+  (prim 25  equal?      (arity 2) (budget (per-node 0 1)) (full check) (kernel check)
+        (note "ng: iterative with an explicit bounded work stack, no C recursion"))
+  (prim 26  usleep      (arity 1) (full check) (kernel reject))
+  (prim 27  device-configure! (arity 1) (full check) (kernel reject)
+        (note "old ptab says 2, call_prim pops 1 -- spec follows laco's call sites (confirm)"))
+  (prim 28  gpio-set!   (arity 2) (full check) (kernel reject))
+  (prim 29  gpio-toggle! (arity 1) (full check) (kernel reject))
+  (prim 30  get-board-id (arity 0) (full allow) (kernel reject) (note "old ptab says 2"))
+  (prim 31  cons        (arity 2) (budget (alloc 1)) (full check) (kernel check))
+  (prim 32  car         (arity 1) (full check) (kernel check) (runtime "pair"))
+  (prim 33  cdr         (arity 1) (full check) (kernel check) (runtime "pair"))
+  (prim 34  read-char   (arity 0) (full check) (kernel reject))
+  (prim 35  read-string (arity 1) (full check) (kernel reject) (note "old VM: unhandled => panic"))
+  (prim 36  read-line   (arity 0) (full check) (kernel reject))
+  (prim 37  list->string (arity 1) (budget (per-elem 0 1)) (full check) (kernel check))
+  (prim 38  i2c-read-byte!  (arity 3) (full check) (kernel reject))
+  (prim 39  i2c-write-byte! (arity 4) (full check) (kernel reject))
+  (prim 40  null?       (arity 1) (full allow) (kernel allow))
+  (prim 41  pair?       (arity 1) (full allow) (kernel allow))
+  (prim 42  spi-transceive! (arity 4) (full check) (kernel reject))
+  (prim 43  i2c-read-list!  (arity 3) (full check) (kernel reject))
+  (prim 44  i2c-write-list! (arity 3) (full check) (kernel reject))
+  (prim 45  with-exception-handler (arity 2) (full check) (kernel reject)
+        (note "ng: handler marker frame on the VM stack; raise unwinds to it; no C re-entry"))
+  (prim 46  raise       (arity 1) (stack (pop 1 push 1)) (full check) (kernel check)
+        (note "kernel: aborts the invocation, verdict per fail-closed policy"))
+  (prim 47  raise-continuable (arity 1) (full reject) (kernel reject)
+        (note "decision: only escaping raise in ng"))
+  (prim 48  error       (arity 1) (full reject) (kernel reject) (note "unimplemented in old VM; revisit after 0.0.1"))
+  (prim 49  error-object? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 50  error-object-message (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 51  error-object-irritants (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 52  read-error? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 53  file-error? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 54  dynamic-wind (arity 3) (full reject) (kernel reject) (note "unimplemented; needs continuations"))
+  (prim 55  list?       (arity 1) (budget (per-elem 0 1)) (full allow) (kernel allow))
+  (prim 56  string?     (arity 1) (full allow) (kernel allow))
+  (prim 57  char?       (arity 1) (full allow) (kernel allow))
+  (prim 58  keyword?    (arity 1) (full allow) (kernel allow))
+  (prim 59  symbol?     (arity 1) (full allow) (kernel allow))
+  (prim 60  procedure?  (arity 1) (full allow) (kernel allow))
+  (prim 61  primitive?  (arity 1) (full allow) (kernel allow))
+  (prim 62  boolean?    (arity 1) (full allow) (kernel allow))
+  (prim 63  number?     (arity 1) (full allow) (kernel allow))
+  (prim 64  integer?    (arity 1) (full allow) (kernel allow))
+  (prim 65  real?       (arity 1) (full allow) (kernel allow))
+  (prim 66  rational?   (arity 1) (full allow) (kernel allow))
+  (prim 67  complex?    (arity 1) (full allow) (kernel allow))
+  (prim 68  exact?      (arity 1) (full allow) (kernel allow) (note "old VM: unhandled => panic"))
+  (prim 69  inexact?    (arity 1) (full allow) (kernel allow) (note "old VM: unhandled => panic"))
+  (prim 70  i2c-read-bytevector!  (arity 3) (full check) (kernel reject))
+  (prim 71  bytevector? (arity 1) (full allow) (kernel allow))
+  (prim 72  %make-bytevector (arity 2) (budget (per-byte-count 0 1)) (full check) (kernel check)
+        (runtime "size <= tier limit; allocation"))
+  (prim 73  bytevector-length (arity 1) (full check) (kernel check))
+  (prim 74  bytevector-u8-ref (arity 2) (full check) (kernel check) (runtime "index in range"))
+  (prim 75  bytevector-u8-set! (arity 3) (full check) (kernel check) (runtime "index in range; mutable; byte value"))
+  (prim 76  %bytevector-copy  (arity 3) (budget (per-byte 0 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 77  %bytevector-copy! (arity 5) (budget (per-byte 2 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 78  bytevector-append (arity 2) (budget (per-byte 0 1)) (full check) (kernel check))
+  (prim 79  i2c-write-bytevector! (arity 3) (full check) (kernel reject))
+  (prim 80  floor       (arity 1) (full check) (kernel check) (runtime "kernel: exact argument only"))
+  (prim 81  floor/      (arity 2) (full check) (kernel check) (note "returns 2 values in Scheme; old VM pushes 1 object (confirm representation)"))
+  (prim 82  ceiling     (arity 1) (full check) (kernel check) (runtime "kernel: exact only"))
+  (prim 83  truncate    (arity 1) (full check) (kernel check) (runtime "kernel: exact only"))
+  (prim 84  round       (arity 1) (full check) (kernel check) (runtime "kernel: exact only"))
+  (prim 85  rationalize (arity 1) (full check) (kernel reject) (note "R7RS takes 2 args; old VM pops 1 (confirm)"))
+  (prim 86  floor-quotient    (arity 2) (full check) (kernel check) (runtime "divisor != 0"))
+  (prim 87  floor-remainder   (arity 2) (full check) (kernel check) (runtime "divisor != 0"))
+  (prim 88  truncate/         (arity 2) (full check) (kernel check) (note "as floor/"))
+  (prim 89  truncate-quotient (arity 2) (full check) (kernel check) (runtime "divisor != 0"))
+  (prim 90  truncate-remainder (arity 2) (full check) (kernel check) (runtime "divisor != 0"))
+  (prim 91  numerator   (arity 1) (full check) (kernel check))
+  (prim 92  denominator (arity 1) (full check) (kernel check))
+  (prim 93  exact-integer? (arity 1) (full allow) (kernel allow))
+  (prim 94  finite?     (arity 1) (full allow) (kernel allow))
+  (prim 95  infinite?   (arity 1) (full allow) (kernel allow))
+  (prim 96  nan?        (arity 1) (full allow) (kernel allow))
+  (prim 97  zero?       (arity 1) (full check) (kernel check))
+  (prim 98  positive?   (arity 1) (full check) (kernel check))
+  (prim 99  negative?   (arity 1) (full check) (kernel check))
+  (prim 100 odd?        (arity 1) (full check) (kernel check))
+  (prim 101 even?       (arity 1) (full check) (kernel check))
+  (prim 102 square      (arity 1) (full check) (kernel check))
+  (prim 103 sqrt        (arity 1) (full check) (kernel reject) (note "may produce an inexact result"))
+  (prim 104 exact-integer-sqrt (arity 1) (full check) (kernel check))
+  (prim 105 expt        (arity 2) (budget (log2-of 1 1)) (full check) (kernel check)
+        (runtime "kernel: exact non-negative integer exponent only, result size bound"))
+  (prim 106 gpio-get    (arity 1) (full check) (kernel reject))
+  (prim 107 vm-reset!   (arity 0) (full check) (kernel reject))
+  (prim 108 %make-string (arity 2) (budget (per-byte-count 0 1)) (full check) (kernel check) (runtime "size <= tier limit"))
+  (prim 109 string      (arity 1) (full check) (kernel check) (note "old VM: unhandled => panic; arity (confirm)"))
+  (prim 110 string-length (arity 1) (full check) (kernel check))
+  (prim 111 string-ref  (arity 2) (full check) (kernel check) (runtime "index in range"))
+  (prim 112 string-set! (arity 3) (full check) (kernel check) (runtime "index; mutable"))
+  (prim 113 string=?    (arity 2) (budget (per-byte 0 1)) (full check) (kernel check))
+  (prim 114 substring   (arity 3) (budget (per-byte 0 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 115 %string-append (arity 2) (budget (per-byte 0 1)) (full check) (kernel check)
+        (note "old ptab names it \"substring\" (typo)"))
+  (prim 116 %string-copy  (arity 3) (budget (per-byte 0 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 117 %string-copy! (arity 5) (budget (per-byte 2 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 118 %string-fill! (arity 4) (budget (per-byte 0 1)) (full check) (kernel check) (runtime "ranges"))
+  (prim 119 fill-rect!  (target x86-baremetal) (full reject) (kernel reject) (note "laco-only, aniu target"))
+  (prim 120 wait-frame  (target x86-baremetal) (full reject) (kernel reject))
+  (prim 121 key-down?   (target x86-baremetal) (full reject) (kernel reject)))
+
+ ;; ------------------------------------------------------------------
+ ;; Verifier rules (summary; each instr's verify clause is authoritative)
+ ;; ------------------------------------------------------------------
+ (verifier
+  (decode "every byte of the code segment belongs to exactly one instruction
+           reachable from a function start; no instruction crosses the end")
+  (cfg "built per function from F_JMP/JMP targets and fall-through;
+        terminators: restore, tail calls, HALT")
+  (dataflow "abstract state = (depth, pending-prelude stack); must be equal
+             at every join; depth <= max_stack(fn) from metadata; depth never
+             negative relative to the local base")
+  (calls "every CALL-x consumes the innermost pending prelude of this function;
+          no prelude may be pending at a terminator")
+  (functions "function starts come from metadata; every CALL_PROC target, proc
+              literal entry and closure entry must be one of them")
+  (whitelist "PRIMITIVE, PRIMITIVE_EXT and primitive literals checked against
+              the tier's allowed primitives; helper functions (boom) likewise")
+  (global-stack "if the call graph (CALL_PROC + proc literals + closures,
+                 conservatively) is acyclic, compute max total stack and
+                 preallocate; otherwise rely on the runtime call-depth limit,
+                 stack bound = depth_limit * max frame"))
+ )

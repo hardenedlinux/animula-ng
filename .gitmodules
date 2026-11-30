@@ -1,0 +1,3 @@
+[submodule "sonicboom-lite"]
+	path = sonicboom-lite
+	url = https://github.com/hardenedlinux/sonicboom-lite.git

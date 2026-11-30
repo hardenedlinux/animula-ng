@@ -1,0 +1,271 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Generated from spec/isa-spec.scm by tools/gen-prim-table.scm.
+ * Do not edit by hand. */
+#ifndef ANIMULA_PRIM_TABLE_H
+#define ANIMULA_PRIM_TABLE_H
+
+#define AN_PRIM_COUNT 122u
+
+/* bit 0: accepted in the full tier, bit 1: in the kernel tier */
+static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
+  3, /* 0 return */
+  3, /* 1 pop */
+  3, /* 2 + */
+  3, /* 3 - */
+  3, /* 4 * */
+  3, /* 5 / */
+  1, /* 6 display */
+  1, /* 7 apply */
+  3, /* 8 not */
+  3, /* 9 = */
+  3, /* 10 < */
+  3, /* 11 > */
+  3, /* 12 <= */
+  3, /* 13 >= */
+  3, /* 14 restore */
+  0, /* 15 reserved-1 */
+  3, /* 16 modulo */
+  3, /* 17 remainder */
+  1, /* 18 for-each */
+  1, /* 19 map */
+  3, /* 20 list-ref */
+  3, /* 21 list-set! */
+  3, /* 22 append */
+  3, /* 23 eqv? */
+  3, /* 24 eq? */
+  3, /* 25 equal? */
+  1, /* 26 usleep */
+  1, /* 27 device-configure! */
+  1, /* 28 gpio-set! */
+  1, /* 29 gpio-toggle! */
+  1, /* 30 get-board-id */
+  3, /* 31 cons */
+  3, /* 32 car */
+  3, /* 33 cdr */
+  1, /* 34 read-char */
+  1, /* 35 read-string */
+  1, /* 36 read-line */
+  3, /* 37 list->string */
+  1, /* 38 i2c-read-byte! */
+  1, /* 39 i2c-write-byte! */
+  3, /* 40 null? */
+  3, /* 41 pair? */
+  1, /* 42 spi-transceive! */
+  1, /* 43 i2c-read-list! */
+  1, /* 44 i2c-write-list! */
+  1, /* 45 with-exception-handler */
+  3, /* 46 raise */
+  0, /* 47 raise-continuable */
+  0, /* 48 error */
+  0, /* 49 error-object? */
+  0, /* 50 error-object-message */
+  0, /* 51 error-object-irritants */
+  0, /* 52 read-error? */
+  0, /* 53 file-error? */
+  0, /* 54 dynamic-wind */
+  3, /* 55 list? */
+  3, /* 56 string? */
+  3, /* 57 char? */
+  3, /* 58 keyword? */
+  3, /* 59 symbol? */
+  3, /* 60 procedure? */
+  3, /* 61 primitive? */
+  3, /* 62 boolean? */
+  3, /* 63 number? */
+  3, /* 64 integer? */
+  3, /* 65 real? */
+  3, /* 66 rational? */
+  3, /* 67 complex? */
+  3, /* 68 exact? */
+  3, /* 69 inexact? */
+  1, /* 70 i2c-read-bytevector! */
+  3, /* 71 bytevector? */
+  3, /* 72 %make-bytevector */
+  3, /* 73 bytevector-length */
+  3, /* 74 bytevector-u8-ref */
+  3, /* 75 bytevector-u8-set! */
+  3, /* 76 %bytevector-copy */
+  3, /* 77 %bytevector-copy! */
+  3, /* 78 bytevector-append */
+  1, /* 79 i2c-write-bytevector! */
+  3, /* 80 floor */
+  3, /* 81 floor/ */
+  3, /* 82 ceiling */
+  3, /* 83 truncate */
+  3, /* 84 round */
+  1, /* 85 rationalize */
+  3, /* 86 floor-quotient */
+  3, /* 87 floor-remainder */
+  3, /* 88 truncate/ */
+  3, /* 89 truncate-quotient */
+  3, /* 90 truncate-remainder */
+  3, /* 91 numerator */
+  3, /* 92 denominator */
+  3, /* 93 exact-integer? */
+  3, /* 94 finite? */
+  3, /* 95 infinite? */
+  3, /* 96 nan? */
+  3, /* 97 zero? */
+  3, /* 98 positive? */
+  3, /* 99 negative? */
+  3, /* 100 odd? */
+  3, /* 101 even? */
+  3, /* 102 square */
+  1, /* 103 sqrt */
+  3, /* 104 exact-integer-sqrt */
+  3, /* 105 expt */
+  1, /* 106 gpio-get */
+  1, /* 107 vm-reset! */
+  3, /* 108 %make-string */
+  3, /* 109 string */
+  3, /* 110 string-length */
+  3, /* 111 string-ref */
+  3, /* 112 string-set! */
+  3, /* 113 string=? */
+  3, /* 114 substring */
+  3, /* 115 %string-append */
+  3, /* 116 %string-copy */
+  3, /* 117 %string-copy! */
+  3, /* 118 %string-fill! */
+  0, /* 119 fill-rect! */
+  0, /* 120 wait-frame */
+  0, /* 121 key-down? */
+};
+
+static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
+  0,  1,  2,  2,  2,  2,  1,  2,  1,  2,  2,  2,  2,  2,  0,  0,
+  2,  2,  2,  2,  2,  3,  2,  2,  2,  2,  1,  1,  2,  1,  0,  2,
+  1,  1,  0,  1,  0,  1,  3,  4,  1,  1,  4,  3,  3,  2,  1,  1,
+  1,  1,  1,  1,  1,  1,  3,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+  1,  1,  1,  1,  1,  1,  3,  1,  2,  1,  2,  3,  3,  5,  2,  3,
+  1,  2,  1,  1,  1,  1,  2,  2,  2,  2,  2,  1,  1,  1,  1,  1,
+  1,  1,  1,  1,  1,  1,  1,  1,  1,  2,  1,  0,  2,  1,  1,  2,
+  3,  2,  3,  2,  3,  5,  4,  0,  0,  0,
+};
+
+static const char *const an_prim_name[AN_PRIM_COUNT] = {
+  "return",
+  "pop",
+  "+",
+  "-",
+  "*",
+  "/",
+  "display",
+  "apply",
+  "not",
+  "=",
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "restore",
+  "reserved-1",
+  "modulo",
+  "remainder",
+  "for-each",
+  "map",
+  "list-ref",
+  "list-set!",
+  "append",
+  "eqv?",
+  "eq?",
+  "equal?",
+  "usleep",
+  "device-configure!",
+  "gpio-set!",
+  "gpio-toggle!",
+  "get-board-id",
+  "cons",
+  "car",
+  "cdr",
+  "read-char",
+  "read-string",
+  "read-line",
+  "list->string",
+  "i2c-read-byte!",
+  "i2c-write-byte!",
+  "null?",
+  "pair?",
+  "spi-transceive!",
+  "i2c-read-list!",
+  "i2c-write-list!",
+  "with-exception-handler",
+  "raise",
+  "raise-continuable",
+  "error",
+  "error-object?",
+  "error-object-message",
+  "error-object-irritants",
+  "read-error?",
+  "file-error?",
+  "dynamic-wind",
+  "list?",
+  "string?",
+  "char?",
+  "keyword?",
+  "symbol?",
+  "procedure?",
+  "primitive?",
+  "boolean?",
+  "number?",
+  "integer?",
+  "real?",
+  "rational?",
+  "complex?",
+  "exact?",
+  "inexact?",
+  "i2c-read-bytevector!",
+  "bytevector?",
+  "%make-bytevector",
+  "bytevector-length",
+  "bytevector-u8-ref",
+  "bytevector-u8-set!",
+  "%bytevector-copy",
+  "%bytevector-copy!",
+  "bytevector-append",
+  "i2c-write-bytevector!",
+  "floor",
+  "floor/",
+  "ceiling",
+  "truncate",
+  "round",
+  "rationalize",
+  "floor-quotient",
+  "floor-remainder",
+  "truncate/",
+  "truncate-quotient",
+  "truncate-remainder",
+  "numerator",
+  "denominator",
+  "exact-integer?",
+  "finite?",
+  "infinite?",
+  "nan?",
+  "zero?",
+  "positive?",
+  "negative?",
+  "odd?",
+  "even?",
+  "square",
+  "sqrt",
+  "exact-integer-sqrt",
+  "expt",
+  "gpio-get",
+  "vm-reset!",
+  "%make-string",
+  "string",
+  "string-length",
+  "string-ref",
+  "string-set!",
+  "string=?",
+  "substring",
+  "%string-append",
+  "%string-copy",
+  "%string-copy!",
+  "%string-fill!",
+  "fill-rect!",
+  "wait-frame",
+  "key-down?",
+};
+
+#endif

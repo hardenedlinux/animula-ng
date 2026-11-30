@@ -1,0 +1,71 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+# animula-ng 0.0.1
+
+A rewrite of the [Animula](https://github.com/hardenedlinux/animula) Scheme VM.
+It runs the existing Animula bytecode (`.lef`, compiled by
+[laco](https://github.com/hardenedlinux/laco)) from one code base on Linux
+userland, inside the Linux kernel (animula-boom) and, later, on MCUs.
+
+- **Verified before it runs.** Every lef goes through a verifier that does
+  abstract interpretation over the control-flow graph: jump targets, stack
+  depth at every join, prelude/call pairing, local and constant indices, the
+  primitive whitelist of the target tier.  Accepted bytecode is translated to
+  an internal representation; tail calls are explicit there, not hidden VM
+  state.
+- **No JIT, no eval, no source in the kernel.**  Bytecode only.
+- **Bounded.**  Instruction budget, call-depth limit, fixed heap and stack;
+  every failure is a status code (fail closed), nothing aborts.
+- **One core, many OS layers (VOS).**  `vos/linux` for development and CI,
+  `vos/boom` for the kernel module, `vos/boom-um` to test the boom layer in
+  userland with the module's own allocator.
+
+## Layout
+| path | content |
+|---|---|
+| `core/` | VM core: loader + verifier (`verify.c`), interpreter (`interp.c`), heap/GC (`heap.c`), primitives (`prim.c`), display (`print.c`, not in kernel builds) |
+| `spec/isa-spec.scm` | instruction/primitive spec, single source of truth; `core/prim_table.h` is generated from it |
+| `vos/` | VOS contract (`vos.h`) and OS layers: `linux`, `boom` (kernel module), `boom-um` |
+| `sonicboom-lite/` | model executor (git submodule); linked into the module, not yet exposed to programs |
+| `tools/` | `animula-vm` CLI, `gen-prim-table.scm` |
+| `tests/` | laco corpus (full tier), kernel-tier suite, fuzz target |
+| `verify/` | Frama-C Eva and CBMC harnesses |
+| `doc/` | design notes, coding rules, laco issues found |
+
+## Build
+```
+git submodule update --init
+make                         # build/linux/animula-vm
+make test                    # corpus on linux; kernel-tier suite on linux and boom-um
+make asan ubsan test-switch  # sanitizer builds; switch dispatch instead of jump table
+make fuzz fuzz-run SECONDS=60
+make eva cbmc                # formal analysis (Frama-C, CBMC)
+make kmod KDIR=/lib/modules/$(uname -r)/build
+```
+
+```
+build/linux/animula-vm prog.lef                 # run (full tier)
+build/linux/animula-vm --tier=kernel --verify prog.lef
+build/linux/animula-vm --dump prog.lef          # print the IR
+```
+Kernel-tier programs are compiled with `laco --tier=kernel` (laco patch in
+`doc/laco-issues.md`).
+
+## Kernel module (animula-boom)
+`/dev/animula-boom-ctl` loads a lef (CAP_SYS_ADMIN), `/dev/animula-boom`
+answers `(status)` and `(version)`, `/sys/kernel/animula-boom/` shows status.
+Memory is reserved once at module init (`pool_kb`); the interpreter never
+allocates.  0.0.1 does not yet have: signatures, RCU hot swap, the event entry
+point for VED/LSM hooks, helper functions, the audit log.
+
+## Status
+- laco corpus (70 programs): 68 pass; `raise` is rejected by the verifier
+  (laco emits unbalanced `if` arms) and `raise-cont` by design (no
+  `raise-continuable`).  Two expected outputs differ from the old VM on
+  purpose: `tests/corpus/DIVERGENCES.md`.
+- Kernel-tier suite: 13/13 on linux and boom-um.
+- ASan, UBSan (incl. `-fsanitize=integer`): clean.  Fuzzing: 2.4M runs, no
+  findings.  CBMC: parser and decoder, lef up to 40 bytes, 0 of 6162
+  properties fail.  Eva: harness in place, alarms not yet at zero.
+
+## Licence
+GPL-2.0-or-later.

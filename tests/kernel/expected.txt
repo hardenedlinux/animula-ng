@@ -1,0 +1,13 @@
+bytes 0 13
+closure 0 7
+fact 0 3628800
+gc 0 20000
+list 0 106
+loop 0 49995000
+rat 0 1/2
+err-budget 1 budget
+err-depth 1 depth
+err-overflow 1 overflow
+err-raise 1 raise
+rej-display 2 verify
+rej-real 2 verify

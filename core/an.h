@@ -1,0 +1,403 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * animula-ng core: shared definitions.
+ *
+ * Coding rules for everything under core/ (see doc/coding-rules.md):
+ *   no function pointers, no recursion, every loop bounded, no unions for
+ *   type punning, no VLAs, fixed-width integers only, no mutable globals,
+ *   pointer arithmetic only on bounds-checked indices.
+ *
+ * Build switches:
+ *   AN_KERNEL         kernel tier: no floating point, no display/IO
+ *                     primitives, no higher-order primitives.  Set by the
+ *                     boom layer.
+ *   AN_DISPATCH_SWITCH  force switch dispatch (default when not GCC/Clang,
+ *                     under Frama-C, or for wasm).  Otherwise the
+ *                     interpreter uses a computed-goto jump table.
+ */
+#ifndef ANIMULA_AN_H
+#define ANIMULA_AN_H
+
+#include "../vos/vos.h"
+
+#define AN_VERSION "0.0.1"
+
+#if defined(AN_KERNEL)
+#  define AN_NO_FLOAT 1
+#endif
+
+#if defined(__FRAMAC__) || defined(__CPROVER__) || !defined(__GNUC__)
+#  ifndef AN_DISPATCH_SWITCH
+#    define AN_DISPATCH_SWITCH 1
+#  endif
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Limits                                                               */
+/* ------------------------------------------------------------------ */
+
+#define AN_MAX_ARGC       63u    /* 6-bit PRELUDE field */
+#define AN_MAX_PENDING    32u    /* nested preludes inside one function */
+#define AN_MAX_CODE       65535u /* bytes per segment (u16 jump targets) */
+#define AN_MAX_INSNS      65000u /* IR instructions, all segments */
+#define AN_MAX_FUNCS      4096u
+#define AN_MAX_STACK      65000u /* slots (u16 frame fields) */
+#define AN_FH             2u     /* frame header size in slots */
+#define AN_MARK_STACK     128u
+#define AN_TMP_ROOTS      8u
+#define AN_PRINT_DEPTH    32u
+#define AN_EQUAL_DEPTH    64u
+#define AN_MAX_STR        4096u  /* max length of any string literal */
+#define AN_ERRMSG         96u
+
+/* ------------------------------------------------------------------ */
+/* Status codes.  The core never aborts: every failure is a status.      */
+/* ------------------------------------------------------------------ */
+
+typedef enum an_status
+{
+  AN_OK = 0,
+  AN_HALT,            /* normal end of program */
+  AN_E_FORMAT,        /* malformed lef */
+  AN_E_VERIFY,        /* bytecode rejected by the verifier */
+  AN_E_NOMEM,         /* load-time allocation failed */
+  AN_E_HEAP,          /* heap exhausted after GC */
+  AN_E_STACK,         /* stack capacity exceeded */
+  AN_E_DEPTH,         /* call depth limit */
+  AN_E_BUDGET,        /* instruction budget exhausted */
+  AN_E_TYPE,          /* wrong argument type */
+  AN_E_RANGE,         /* index / value out of range */
+  AN_E_ARITY,         /* argument count mismatch */
+  AN_E_DIVZERO,
+  AN_E_OVERFLOW,      /* integer overflow (no bignum yet) */
+  AN_E_RAISE,         /* uncaught or non-continuable raise */
+  AN_E_UNSUPPORTED,   /* primitive not available in this build */
+  AN_E_INTERNAL       /* invariant broken: a core bug */
+} an_status;
+
+typedef enum an_tier
+{
+  AN_TIER_FULL = 0,
+  AN_TIER_KERNEL = 1
+} an_tier;
+
+/* ------------------------------------------------------------------ */
+/* Objects                                                              */
+/* ------------------------------------------------------------------ */
+
+/* Type tags.  Values are the Animula object encoding (object.h); bytecode
+ * general-object literals carry these numbers. */
+enum
+{
+  AN_T_INT = 0,
+  AN_T_KEYWORD = 2,
+  AN_T_PAIR = 3,
+  AN_T_SYMBOL = 4,
+  AN_T_VECTOR = 5,
+  AN_T_LIST = 7,           /* literal encoding only; built as pairs */
+  AN_T_STRING = 8,         /* immutable, lives in the lef body */
+  AN_T_PROC = 9,
+  AN_T_PRIM = 10,
+  AN_T_CLOSURE = 11,
+  AN_T_CLOSURE_STACK = 12, /* literal encoding only; rejected */
+  AN_T_REAL = 13,
+  AN_T_RAT_POS = 14,
+  AN_T_RAT_NEG = 15,
+  AN_T_CPX = 16,
+  AN_T_CPX_INEXACT = 17,
+  AN_T_MSTRING = 18,
+  AN_T_CHAR = 20,
+  AN_T_BV = 21,            /* immutable, lives in the lef body */
+  AN_T_MBV = 22,
+  /* internal, never visible to programs */
+  AN_T_FRAME = 48,
+  AN_T_FRAME2 = 49,
+  AN_T_BOOL = 61,
+  AN_T_NULL = 62,
+  AN_T_NONE = 63
+};
+
+/*
+ * One stack slot / one value.  8 bytes on every target.
+ *   t: type tag
+ *   f: per-type flag (frame kind for AN_T_FRAME)
+ *   x: per-type 16-bit field (procedure arity|opt<<8, literal length, ...)
+ *   v: 32-bit payload (immediate value, heap reference, body offset, ...)
+ * Heap references are word indices into the VM heap, never pointers.
+ */
+typedef struct an_obj
+{
+  uint8_t t;
+  uint8_t f;
+  uint16_t x;
+  uint32_t v;
+} an_obj;
+
+/* ------------------------------------------------------------------ */
+/* Internal representation (IR), produced by the verifier               */
+/* ------------------------------------------------------------------ */
+
+/* One IR instruction = op:8 | a:8 | b:16.  IR index i corresponds to the
+ * i-th decoded bytecode instruction, so jump targets map 1:1. */
+#define AN_IR(op, a, b) \
+  ((uint32_t)(op) | ((uint32_t)(a) << 8) | ((uint32_t)(b) << 16))
+#define AN_IR_OP(w) ((uint8_t)((w)&0xFFu))
+#define AN_IR_A(w)  ((uint8_t)(((w) >> 8) & 0xFFu))
+#define AN_IR_B(w)  ((uint16_t)(((w) >> 16) & 0xFFFFu))
+
+enum an_op
+{
+  OP_NOP = 0,      /* PRELUDE in tail mode, primitive `return' */
+  OP_LOCAL,        /* b = offset */
+  OP_LOCAL_SET,    /* b = offset */
+  OP_FREE,         /* a = up, b = offset */
+  OP_FREE_SET,     /* a = up, b = offset */
+  OP_GLOBAL,       /* b = index */
+  OP_GLOBAL_SET,   /* b = index; pushes NONE */
+  OP_FRAME,        /* normal PRELUDE: push frame header; a = argc */
+  OP_CALL_LOCAL,   /* a = argc, b = offset */
+  OP_CALL_FREE,    /* a = argc, b = offset | up << 8 */
+  OP_CALL_GLOBAL,  /* a = argc, b = index */
+  OP_CALL_FN,      /* a = argc, b = function index */
+  OP_TCALL_LOCAL,  /* tail variants: same operands */
+  OP_TCALL_FREE,
+  OP_TCALL_GLOBAL,
+  OP_TCALL_FN,
+  OP_JMP,          /* b = IR target */
+  OP_FJMP,         /* b = IR target */
+  OP_PRIM,         /* b = primitive number */
+  OP_RET,          /* primitive `restore' */
+  OP_POP,          /* primitive `pop' */
+  OP_CLOSURE,      /* a = arity << 4 | env size, b = function index */
+  OP_FALSE,
+  OP_TRUE,
+  OP_NULL,
+  OP_UNSPEC,
+  OP_CHAR,         /* b = char */
+  OP_SYMBOL,       /* pool[b] = body offset */
+  OP_INT,          /* pool[b] = value */
+  OP_STRING,       /* pool[b] = body offset */
+  OP_KEYWORD,      /* pool[b] = body offset */
+  OP_PROC,         /* b = function index */
+  OP_PRIMOBJ,      /* b = primitive number */
+  OP_PAIR,         /* pops 2 */
+  OP_LIST,         /* b = n, pops n */
+  OP_VECTOR,       /* b = n, pops n */
+  OP_REAL,         /* pool[b] = IEEE bits */
+  OP_RAT,          /* a = 1 if negative, pool[b] = num << 16 | den */
+  OP_CPX,          /* pool[b] = re << 16 | im */
+  OP_CPXI,         /* pool[b], pool[b+1] = IEEE bits */
+  OP_BV,           /* pool[b] = body offset, pool[b+1] = length */
+  OP_MBV,          /* pool[b] = body offset, pool[b+1] = length */
+  OP_HALT,
+  OP__COUNT
+};
+
+/* Function table entry. */
+enum
+{
+  AN_FN_PROC = 0,
+  AN_FN_CLOSURE = 1,
+  AN_FN_MAIN = 2,
+  AN_FN_GLOBAL_INIT = 3
+};
+
+typedef struct an_fn
+{
+  uint32_t entry;     /* IR index */
+  uint16_t max_stack; /* slots above base, frame headers included */
+  uint8_t arity;      /* fixed parameters incl. continuation */
+  uint8_t opt;        /* == arity: fixed; < arity: rest list after opt */
+  uint8_t env;        /* closure environment size */
+  uint8_t kind;
+} an_fn;
+
+/* ------------------------------------------------------------------ */
+/* Loaded program                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct an_prog
+{
+  uint8_t *body;        /* copy of the lef body (owned) */
+  uint32_t body_len;
+  uint32_t mem_off, mem_len;     /* memory segment (symbol table) */
+  uint32_t glob_off, glob_len;   /* global init code */
+  uint32_t prog_off, prog_len;   /* program code */
+  uint32_t entry;                /* main entry, program offset */
+  uint32_t sym_off, sym_len;     /* symbol strings, body offsets */
+
+  uint32_t *ir;
+  uint32_t ir_len;
+  uint32_t *pool;
+  uint32_t pool_len;
+  an_fn *fns;
+  uint16_t nfns;
+  uint16_t fn_main;
+  uint16_t fn_init;
+  uint16_t nglobals;
+  an_tier tier;
+} an_prog;
+
+/* ------------------------------------------------------------------ */
+/* VM                                                                    */
+/* ------------------------------------------------------------------ */
+
+typedef struct an_config
+{
+  uint32_t stack_slots;   /* VM stack size in slots */
+  uint32_t heap_bytes;    /* GC heap size */
+  uint32_t depth_limit;   /* call depth */
+  uint64_t budget;        /* instruction budget per run; 0 = unlimited */
+  an_tier tier;
+} an_config;
+
+/* Frame kinds (AN_T_FRAME.f). */
+enum
+{
+  AN_FK_NORMAL = 0,
+  AN_FK_TOP,      /* frame inserted for a tail call at top level */
+  AN_FK_MAP,
+  AN_FK_FOREACH,
+  AN_FK_HANDLER,
+  AN_FK_RAISED
+};
+
+#define AN_NOFP     0xFFFFu
+#define AN_PC_RESUME 0xFFFFFFF0u
+#define AN_PC_HALT   0xFFFFFFF1u
+
+typedef struct an_vm
+{
+  an_prog *prog;
+  an_config cfg;
+
+  an_obj *stack;
+  uint32_t stack_cap;
+  an_obj *globals;
+
+  /* registers */
+  uint32_t pc;
+  uint32_t sp;
+  uint32_t fp;    /* index of the current frame header, AN_NOFP at top */
+  uint32_t base;  /* index of argument 0 of the current activation */
+  uint32_t clo;   /* heap ref of the current closure, 0 if none */
+  uint32_t depth;
+  uint64_t budget;
+  bool unlimited;
+
+  /* heap */
+  uint32_t *heap;
+  uint32_t heap_words;
+  uint32_t free_head;
+  uint32_t mark_stack[AN_MARK_STACK];
+  uint32_t mark_sp;
+  bool mark_overflow;
+  an_obj roots[AN_TMP_ROOTS];
+  uint32_t nroots;
+  an_obj eq_a[AN_EQUAL_DEPTH];   /* equal? work stack */
+  an_obj eq_b[AN_EQUAL_DEPTH];
+  uint32_t gc_count;
+
+  an_status status;
+  an_obj result;  /* top of stack when main halts */
+  char errmsg[AN_ERRMSG];
+} an_vm;
+
+/* ------------------------------------------------------------------ */
+/* API                                                                   */
+/* ------------------------------------------------------------------ */
+
+/* lef.c + verify.c */
+an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier,
+                   an_prog *out, char *err, uint32_t errlen);
+void an_unload (an_prog *p);
+
+/* vm */
+an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg);
+void an_vm_fini (an_vm *vm);
+an_status an_vm_run (an_vm *vm);   /* global init, then main */
+
+/* disassembly / IR dump for tools (no allocation) */
+const char *an_op_name (uint8_t op);
+const char *an_status_name (an_status s);
+
+/* ------------------------------------------------------------------ */
+/* Internal helpers shared between core files                            */
+/* ------------------------------------------------------------------ */
+
+static inline an_obj
+an_mk (uint8_t t, uint16_t x, uint32_t v)
+{
+  an_obj o;
+  o.t = t;
+  o.f = 0;
+  o.x = x;
+  o.v = v;
+  return o;
+}
+
+static inline an_obj an_false (void) { return an_mk (AN_T_BOOL, 0, 0); }
+static inline an_obj an_true (void) { return an_mk (AN_T_BOOL, 0, 1); }
+static inline an_obj an_bool (bool b) { return an_mk (AN_T_BOOL, 0, b ? 1u : 0u); }
+static inline an_obj an_null (void) { return an_mk (AN_T_NULL, 0, 0); }
+static inline an_obj an_unspec (void) { return an_mk (AN_T_NONE, 0, 0); }
+static inline an_obj an_int (int32_t i) { return an_mk (AN_T_INT, 0, (uint32_t)i); }
+static inline int32_t an_int_val (an_obj o) { return (int32_t)o.v; }
+
+static inline bool
+an_is_false (an_obj o)
+{
+  return o.t == AN_T_BOOL && o.v == 0u;
+}
+
+/* Byte helpers (big-endian, as written by laco). */
+static inline uint16_t
+an_be16 (const uint8_t *p)
+{
+  return (uint16_t)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
+}
+
+static inline uint32_t
+an_be32 (const uint8_t *p)
+{
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
+         | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+void an_memcpy (void *dst, const void *src, size_t n);
+void an_memset (void *dst, uint8_t c, size_t n);
+void an_strlcpy (char *dst, const char *src, uint32_t cap);
+void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num);
+
+/* heap.c */
+#define AN_HK_FREE    0u
+#define AN_HK_PAIR    1u
+#define AN_HK_VECTOR  2u
+#define AN_HK_CLOSURE 3u
+#define AN_HK_BYTES   4u   /* mut string, mut bytevector */
+#define AN_HK_FLOAT2  5u   /* inexact complex */
+
+an_status an_heap_init (an_vm *vm, uint32_t bytes);
+uint32_t an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words);
+void an_gc (an_vm *vm);
+uint32_t an_heap_size (const an_vm *vm, uint32_t ref);
+an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t slot);
+void an_heap_set (an_vm *vm, uint32_t ref, uint32_t slot, an_obj o);
+uint32_t an_heap_word (const an_vm *vm, uint32_t ref, uint32_t w);
+void an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val);
+uint8_t an_heap_byte (const an_vm *vm, uint32_t ref, uint32_t byte_index);
+void an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t byte_index, uint8_t b);
+bool an_push_root (an_vm *vm, an_obj o);
+void an_pop_roots (an_vm *vm, uint32_t n);
+bool an_is_heap_type (uint8_t t);
+
+/* closure layout in the heap (payload words) */
+#define AN_CLO_W_INFO 0u   /* fn index (16) | arity (8) | env (8) */
+#define AN_CLO_W_SBASE 1u  /* static link: definer's base, or AN_NOFP */
+#define AN_CLO_W_SCLO 2u   /* static link: definer's closure ref */
+#define AN_CLO_W_ENV 3u    /* env objects start here, 2 words each */
+
+/* bytes objects: word 0 = length, bytes from word 1 */
+#define AN_BYTES_W_LEN 0u
+
+#endif /* ANIMULA_AN_H */

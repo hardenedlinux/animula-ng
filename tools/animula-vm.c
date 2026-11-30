@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * animula-vm: run or verify a lef on a userland VOS (linux or boom-um).
+ *
+ *   animula-vm [options] file.lef
+ *     --tier=full|kernel   verification tier (default: full; boom-um: kernel)
+ *     --verify             verify only, do not run
+ *     --dump               print the IR after verification
+ *     --budget=N           instruction budget (0 = unlimited, default)
+ *     --heap=BYTES         GC heap size (default 1 MiB)
+ *     --stack=SLOTS        VM stack slots (default 8192)
+ *     --depth=N            call depth limit (default 1024)
+ *     --print-result       print the value left by the program (int, bool,
+ *                          rational, char, null, unspecified)
+ *
+ * Exit status: 0 ok, 1 runtime error, 2 rejected or malformed lef,
+ * 3 usage / IO error.
+ */
+#include "../core/an.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(AN_VOS_BOOM_UM)
+int boom_um_pool_check (void);
+size_t boom_um_pool_used (void);
+#endif
+
+static void
+print_result (an_obj o)
+{
+  switch (o.t)
+    {
+    case AN_T_INT:
+      printf ("%d\n", an_int_val (o));
+      break;
+    case AN_T_BOOL:
+      printf ("%s\n", o.v ? "#true" : "#false");
+      break;
+    case AN_T_RAT_POS:
+    case AN_T_RAT_NEG:
+      printf ("%s%u/%u\n", o.t == AN_T_RAT_NEG ? "-" : "", o.v >> 16,
+              o.v & 0xFFFFu);
+      break;
+    case AN_T_CHAR:
+      printf ("#\\%c\n", (char)o.v);
+      break;
+    case AN_T_NULL:
+      printf ("()\n");
+      break;
+    case AN_T_NONE:
+      printf ("<unspecified>\n");
+      break;
+    default:
+      printf ("<object type %u>\n", o.t);
+      break;
+    }
+}
+
+static unsigned long
+num_opt (const char *arg, const char *name, int *matched)
+{
+  size_t n = strlen (name);
+  if (strncmp (arg, name, n) == 0 && arg[n] == '=')
+    {
+      *matched = 1;
+      return strtoul (arg + n + 1, NULL, 0);
+    }
+  return 0;
+}
+
+static int
+read_file (const char *path, uint8_t **buf, uint32_t *len)
+{
+  FILE *f = fopen (path, "rb");
+  long sz;
+  if (!f)
+    return -1;
+  if (fseek (f, 0, SEEK_END) != 0 || (sz = ftell (f)) < 0 || sz > 0x1000000L
+      || fseek (f, 0, SEEK_SET) != 0)
+    {
+      fclose (f);
+      return -1;
+    }
+  *buf = malloc ((size_t)sz + 1u);
+  if (!*buf || fread (*buf, 1, (size_t)sz, f) != (size_t)sz)
+    {
+      fclose (f);
+      return -1;
+    }
+  fclose (f);
+  *len = (uint32_t)sz;
+  return 0;
+}
+
+static void
+dump (const an_prog *p)
+{
+  uint32_t i;
+  uint16_t k;
+  printf ("; %u instructions, %u functions, %u globals, pool %u\n", p->ir_len,
+          p->nfns, p->nglobals, p->pool_len);
+  for (k = 0; k < p->nfns; k++)
+    printf ("; fn %u: entry %u kind %u arity %u opt %u env %u max_stack %u\n",
+            k, p->fns[k].entry, p->fns[k].kind, p->fns[k].arity,
+            p->fns[k].opt, p->fns[k].env, p->fns[k].max_stack);
+  for (i = 0; i < p->ir_len; i++)
+    {
+      uint32_t w = p->ir[i];
+      printf ("%5u  %-12s a=%-3u b=%u\n", i, an_op_name (AN_IR_OP (w)),
+              AN_IR_A (w), AN_IR_B (w));
+    }
+}
+
+int
+main (int argc, char **argv)
+{
+  an_config cfg;
+  an_prog prog;
+  an_vm vm;
+  const char *path = NULL;
+  int verify_only = 0, do_dump = 0, print_res = 0, i;
+  uint8_t *buf = NULL;
+  uint32_t len = 0;
+  char err[128];
+  an_status st;
+
+  cfg.stack_slots = 8192;
+  cfg.heap_bytes = 1u << 20;
+  cfg.depth_limit = 1024;
+  cfg.budget = 0;
+#if defined(AN_KERNEL)
+  cfg.tier = AN_TIER_KERNEL;
+#else
+  cfg.tier = AN_TIER_FULL;
+#endif
+
+  for (i = 1; i < argc; i++)
+    {
+      const char *a = argv[i];
+      int m = 0;
+      unsigned long v;
+      if (strcmp (a, "--verify") == 0)
+        verify_only = 1;
+      else if (strcmp (a, "--dump") == 0)
+        do_dump = 1;
+      else if (strcmp (a, "--print-result") == 0)
+        print_res = 1;
+      else if (strcmp (a, "--tier=kernel") == 0)
+        cfg.tier = AN_TIER_KERNEL;
+      else if (strcmp (a, "--tier=full") == 0)
+        cfg.tier = AN_TIER_FULL;
+      else if (strcmp (a, "--version") == 0)
+        {
+          printf ("animula-ng %s (%s)\n", AN_VERSION, os_platform ());
+          return 0;
+        }
+      else if (v = num_opt (a, "--budget", &m), m)
+        cfg.budget = v;
+      else if (v = num_opt (a, "--heap", &m), m)
+        cfg.heap_bytes = (uint32_t)v;
+      else if (v = num_opt (a, "--stack", &m), m)
+        cfg.stack_slots = (uint32_t)v;
+      else if (v = num_opt (a, "--depth", &m), m)
+        cfg.depth_limit = (uint32_t)v;
+      else if (a[0] == '-')
+        {
+          fprintf (stderr, "unknown option %s\n", a);
+          return 3;
+        }
+      else
+        path = a;
+    }
+  if (!path)
+    {
+      fprintf (stderr, "usage: animula-vm [options] file.lef\n");
+      return 3;
+    }
+  if (read_file (path, &buf, &len) != 0)
+    {
+      fprintf (stderr, "cannot read %s\n", path);
+      return 3;
+    }
+
+  err[0] = '\0';
+  st = an_load (buf, len, cfg.tier, &prog, err, sizeof (err));
+  free (buf);
+  if (st != AN_OK)
+    {
+      fprintf (stderr, "animula: %s: rejected (%s): %s\n", path,
+               an_status_name (st), err);
+      return 2;
+    }
+  if (do_dump)
+    dump (&prog);
+  if (verify_only)
+    {
+      an_unload (&prog);
+      return 0;
+    }
+
+  st = an_vm_init (&vm, &prog, &cfg);
+  if (st != AN_OK)
+    {
+      fprintf (stderr, "animula: cannot initialise VM (%s)\n",
+               an_status_name (st));
+      an_unload (&prog);
+      return 3;
+    }
+  st = an_vm_run (&vm);
+  if (st == AN_OK && print_res)
+    print_result (vm.result);
+  fflush (stdout);
+  if (st != AN_OK)
+    fprintf (stderr, "animula: %s: runtime error (%s): %s\n", path,
+             an_status_name (st), vm.errmsg);
+  an_vm_fini (&vm);
+  an_unload (&prog);
+#if defined(AN_VOS_BOOM_UM)
+  if (boom_um_pool_check () != 0 || boom_um_pool_used () != 0u)
+    {
+      fprintf (stderr, "boom-um: pool inconsistent or leaking (check %d, used %zu)\n",
+               boom_um_pool_check (), boom_um_pool_used ());
+      return 4;
+    }
+#endif
+  return st == AN_OK ? 0 : 1;
+}

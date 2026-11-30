@@ -1,0 +1,86 @@
+diff --git a/laco/compile.scm b/laco/compile.scm
+index 83b0710..9ef2993 100644
+--- a/laco/compile.scm
++++ b/laco/compile.scm
+@@ -41,6 +41,7 @@
+     (output (single-char #\o) (value #t))
+     (output-type (single-char #\t) (value #t))
+     (version (single-char #\v) (value #f))
++    (tier (value #t))
+     (verbose (value #f))))
+ 
+ (define hidden-option-spec
+@@ -100,6 +101,9 @@ Options:
+                                    Default: <input-filename>.lef
+   -t, [--output-type=type]       # Output specified stage result
+                                    Values: ast, cps, lir, opt, sasm
++  --tier=kernel                  # Compile for the kernel tier: leave out
++                                   default definitions that use display or
++                                   device I/O
+   -v, [--version]                # Show current version
+ 
+   --help                         # Show this screen
+@@ -271,6 +275,9 @@ Options:
+      (else
+       (parameterize ((output-file (->opt 'output))
+                      (output-type (->opt 'output-type))
+-                     (need-verbose? (->opt 'verbose)))
++                     (need-verbose? (->opt 'verbose))
++                     (target-tier (if (equal? (->opt 'tier) "kernel")
++                                      'kernel
++                                      'full)))
+         (let ((filename (get-intput-name args)))
+           (when filename (do-compile filename))))))))
+diff --git a/laco/module.scm b/laco/module.scm
+index a7bdc29..09dd9a0 100644
+--- a/laco/module.scm
++++ b/laco/module.scm
+@@ -18,6 +18,7 @@
+   #:use-module (laco utils)
+   #:use-module (laco env)
+   #:use-module (laco records)
++  #:use-module (ice-9 match)
+   #:export (mod
+             mod?
+             mod-filename
+@@ -26,7 +27,12 @@
+             mod-env
+ 
+             mod-is-empty?
+-            read-as-mod))
++            read-as-mod
++            target-tier))
++
++;; Target tier: 'full (default) or 'kernel.  The kernel tier has no display or
++;; device I/O, so the default definitions that use them are left out.
++(define target-tier (make-parameter 'full))
+ 
+ ;; NOTE: We call the compilation-unit a `module'.
+ 
+@@ -96,6 +102,18 @@
+       obj)
+     ))
+ 
++;; Default definitions that need display or device I/O.
++(define *io-defaults* '(ble-reset! ble-enable! newline pk))
++
++(define (defaults-for-tier)
++  (if (eq? (target-tier) 'kernel)
++      (filter (lambda (d)
++                (match d
++                  (('define (name . _) . _) (not (memq name *io-defaults*)))
++                  (else #t)))
++              defaults)
++      defaults))
++
+ ;; If mod-path is #f, then it's the main script
+ (define* (read-as-mod filename #:optional (mod-path '()))
+   (define (read-all-exprs)
+@@ -107,6 +125,6 @@
+           (close port)
+           ;; TOD: Change `begin' to `module'
+           ;; skip <eof>
+-          `(begin ,@defaults ,@(reverse! ret)))
++          `(begin ,@(defaults-for-tier) ,@(reverse! ret)))
+          (else (lp (cons e ret)))))))
+   (make-mod filename mod-path (read-all-exprs) (new-env (string->symbol filename))))
