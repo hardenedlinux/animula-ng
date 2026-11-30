@@ -25,7 +25,7 @@ userland, inside the Linux kernel (animula-boom) and, later, on MCUs.
 | `core/` | VM core: loader + verifier (`verify.c`), interpreter (`interp.c`), heap/GC (`heap.c`), primitives (`prim.c`), display (`print.c`, not in kernel builds) |
 | `spec/isa-spec.scm` | instruction/primitive spec, single source of truth; `core/prim_table.h` is generated from it |
 | `vos/` | VOS contract (`vos.h`) and OS layers: `linux`, `boom` (kernel module), `boom-um` |
-| `sonicboom-lite/` | model executor (git submodule); linked into the module, not yet exposed to programs |
+| `sonicboom-lite/` | model executor (git submodule); not linked into the module until the VM calls it |
 | `tools/` | `animula-vm` CLI, `gen-prim-table.scm` |
 | `tests/` | laco corpus (full tier), kernel-tier suite, fuzz target |
 | `verify/` | Frama-C Eva and CBMC harnesses |
