@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Format staged C sources with clang-format (.clang-format at the repo root)
+# before each commit.  Install with:  make hooks
+#
+# Only what is staged is formatted: the staged blob is run through
+# clang-format and written back to the index, so unstaged hunks of a
+# partially staged file are never pulled into the commit.  The working-tree
+# copy is reformatted too when it has no unstaged changes.
+# Submodules (sonicboom-lite) are not touched.  Skip once with
+# `git commit --no-verify`.
+
+set -o pipefail
+CF=${CLANG_FORMAT:-clang-format}
+if ! command -v "$CF" >/dev/null 2>&1; then
+  echo "pre-commit: $CF not found; install clang-format or set CLANG_FORMAT" >&2
+  exit 1
+fi
+
+git diff --cached --name-only --diff-filter=ACMR -z -- '*.c' '*.h' |
+while IFS= read -r -d "" f; do
+  case "$f" in
+    sonicboom-lite/*) continue ;;
+  esac
+  mode=$(git ls-files --stage -- "$f" | cut -d' ' -f1)
+  new=$(git show ":$f" | "$CF" --style=file --assume-filename="$f" |
+        git hash-object -w --stdin) || exit 1
+  old=$(git rev-parse ":$f")
+  [ "$new" = "$old" ] && continue
+  # decide before touching the index: does the working tree match it?
+  clean=0
+  git diff --quiet -- "$f" && clean=1
+  git update-index --cacheinfo "$mode,$new,$f" || exit 1
+  if [ $clean = 1 ]; then
+    # no unstaged changes: bring the working tree in line with the index
+    git show ":$f" > "$f"
+  else
+    echo "pre-commit: formatted the staged version of $f; your unstaged" \
+         "changes in it are left as they are" >&2
+  fi
+  echo "pre-commit: formatted $f" >&2
+done

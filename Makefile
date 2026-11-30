@@ -12,6 +12,8 @@
 #   make cbmc               CBMC bounded checks on the lef decoder
 #   make kmod KDIR=...      Linux kernel module (vos/boom)
 #   make prim-table         regenerate core/prim_table.h from the spec
+#   make hooks              use tools/git-hooks (pre-commit clang-format)
+#   make format             clang-format every C source (not the submodule)
 #   make clean
 
 VOS      ?= linux
@@ -106,8 +108,16 @@ kmod:
 kmod-clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom clean
 
+# ---------------------------------------------------------------- style
+hooks:
+	git config core.hooksPath tools/git-hooks
+
+format:
+	git ls-files -z -- '*.c' '*.h' ':!:sonicboom-lite' \
+	  | xargs -0 clang-format --style=file -i
+
 clean:
 	rm -rf build
 
 .PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run eva cbmc \
-        kmod kmod-clean clean
+        kmod kmod-clean clean hooks format
