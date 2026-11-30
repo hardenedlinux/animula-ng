@@ -1,14 +1,26 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # CBMC bounded model checking of the lef parser and bytecode decoder.
-set -e
+set -eu
 cd "$(dirname "$0")/.."
 mkdir -p build/cbmc
-cbmc -DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -DCBMC_LEN=${CBMC_LEN:-40} \
+if ! cbmc -DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -DCBMC_LEN="${CBMC_LEN:-40}" \
   --bounds-check --pointer-check --signed-overflow-check \
   --unsigned-overflow-check --conversion-check --div-by-zero-check \
-  --unwind ${CBMC_UNWIND:-48} --no-unwinding-assertions \
+  --unwind "${CBMC_UNWIND:-48}" --unwinding-assertions \
   --object-bits 12 \
   verify/cbmc_lef.c core/verify.c core/heap.c core/prim.c core/interp.c \
-  --function main > build/cbmc/cbmc.log 2>&1 || true
-grep -E "VERIFICATION|FAILURE" build/cbmc/cbmc.log | head -40
+  --function main > build/cbmc/cbmc.log 2>&1; then
+  cat build/cbmc/cbmc.log
+  echo "CBMC failed; see build/cbmc/cbmc.log" >&2
+  exit 1
+fi
+
+if ! grep -q '^VERIFICATION SUCCESSFUL$' build/cbmc/cbmc.log; then
+  cat build/cbmc/cbmc.log
+  echo "CBMC did not report complete verification success" >&2
+  exit 1
+fi
+
+grep -E 'VERIFICATION|FAILURE' build/cbmc/cbmc.log | head -40
+echo "CBMC: all configured checks passed."
