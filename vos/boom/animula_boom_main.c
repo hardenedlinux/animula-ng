@@ -4,16 +4,18 @@
  *
  *   /dev/animula-boom-ctl   write a lef (one write() = one program).
  *                           CAP_SYS_ADMIN.  The program is verified for the
- *                           kernel tier, then its global init and main run
- *                           once in process context.
+ *                           kernel tier in fresh pool memory, initialized and
+ *                           run once in process context, then published via
+ *                           RCU hot swap; a rejected lef leaves the active
+ *                           program untouched.
  *   /dev/animula-boom       query session: write one s-expression command,
  *                           read the answer.  Parsed by an_sexp_parse:
  *                           (status), (version), (params), (helpers),
  *                           (learn-info), (ping [atom|string]).
  *   /sys/kernel/animula-boom/  status attributes.
  *
- * Not yet: signatures (hash algorithm undecided), RCU hot swap, the event
- * entry point for VED/LSM, audit log.
+ * Not yet: signatures (scheme undecided), the event entry point for VED/LSM,
+ * audit log, and cross-swap migration of learning/cross-event state.
  */
 #include <linux/capability.h>
 #include <linux/fs.h>
@@ -66,32 +68,58 @@ MODULE_PARM_DESC (helpers,
 
 struct boom_state boom_state;
 
-/* ------------------------------------------------------------ load */
+/* ------------------------------------------------------------ load / swap */
+
+static void boom_slot_free_locked (struct boom_slot *slot)
+{
+  if (!slot)
+    return;
+  an_vm_fini (&slot->vm);
+  an_unload (&slot->prog);
+  kfree (slot);
+}
 
 static void boom_unload_locked (void)
 {
-  if (!boom_state.loaded)
+  struct boom_slot *old = rcu_dereference_protected (
+    boom_state.active, lockdep_is_held (&boom_state.lock));
+
+  if (!old)
     return;
-  an_vm_fini (&boom_state.vm);
-  an_unload (&boom_state.prog);
-  boom_state.loaded = false;
+  RCU_INIT_POINTER (boom_state.active, NULL);
+  synchronize_rcu ();
+  boom_slot_free_locked (old);
 }
 
+/* RCU hot-swap prototype: load, verify, and initialize the replacement lef
+ * into a fresh boom_slot while the current slot stays live.  If loading fails,
+ * the active slot is untouched.  On success, publish atomically, wait for one
+ * RCU grace period, and reclaim the old slot in process context under
+ * boom_state.lock (so boom_pool_free never runs in atomic context).
+ *
+ * Open design question: the replacement starts with freshly initialized
+ * learning state and the old slot's learning/cross-event state is discarded.
+ */
 static int boom_load_locked (const u8 *buf, u32 len)
 {
+  struct boom_slot *slot, *old;
   an_load_opts opts;
   an_config cfg;
   an_status st;
   char err[96];
 
-  boom_unload_locked ();
+  slot = kzalloc (sizeof (*slot), GFP_KERNEL);
+  if (!slot)
+    return -ENOMEM;
+
   err[0] = '\0';
   opts.tier = AN_TIER_KERNEL;
   opts.learn_max = READ_ONCE (learn_max);
   opts.helpers = boom_state.helpers_mask;
-  st = an_load_with (buf, len, &opts, &boom_state.prog, err, sizeof (err));
+  st = an_load_with (buf, len, &opts, &slot->prog, err, sizeof (err));
   if (st != AN_OK)
   {
+    kfree (slot);
     boom_state.rejects++;
     boom_state.last_status = st;
     snprintf (boom_state.last_error, sizeof (boom_state.last_error),
@@ -104,25 +132,42 @@ static int boom_load_locked (const u8 *buf, u32 len)
   cfg.depth_limit = depth_limit;
   cfg.budget = budget ? budget : 1; /* never unlimited in the kernel */
   cfg.tier = AN_TIER_KERNEL;
-  st = an_vm_init (&boom_state.vm, &boom_state.prog, &cfg);
+  st = an_vm_init (&slot->vm, &slot->prog, &cfg);
   if (st != AN_OK)
   {
-    an_unload (&boom_state.prog);
+    an_unload (&slot->prog);
+    kfree (slot);
     boom_state.last_status = st;
     snprintf (boom_state.last_error, sizeof (boom_state.last_error),
               "vm init: %s", an_status_name (st));
     return -ENOMEM;
   }
-  boom_state.loaded = true;
-  boom_state.loads++;
-  st = an_vm_run (&boom_state.vm);
-  boom_state.last_status = st;
-  boom_state.last_result = boom_state.vm.result;
+  st = an_vm_run (&slot->vm);
+  slot->init_status = st;
+  slot->init_result = slot->vm.result;
   if (st == AN_OK)
-    boom_state.last_error[0] = '\0';
+    slot->init_error[0] = '\0';
   else
-    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
-              "run (%s): %s", an_status_name (st), boom_state.vm.errmsg);
+    snprintf (slot->init_error, sizeof (slot->init_error), "run (%s): %s",
+              an_status_name (st), slot->vm.errmsg);
+
+  slot->generation = ++boom_state.generation;
+  old = rcu_dereference_protected (boom_state.active,
+                                   lockdep_is_held (&boom_state.lock));
+  rcu_assign_pointer (boom_state.active, slot);
+  boom_state.loads++;
+  if (old)
+    boom_state.swaps++;
+  boom_state.last_status = slot->init_status;
+  boom_state.last_result = slot->init_result;
+  strscpy (boom_state.last_error, slot->init_error,
+           sizeof (boom_state.last_error));
+
+  if (old)
+  {
+    synchronize_rcu ();
+    boom_slot_free_locked (old);
+  }
   return 0;
 }
 
@@ -196,19 +241,33 @@ static size_t answer_status (char *buf, size_t cap)
 {
   size_t n;
   char res[32];
+  const struct boom_slot *slot;
+  bool loaded;
+  u64 gen;
+  an_status st;
+  an_obj result;
+  u32 gc;
 
-  mutex_lock (&boom_state.lock);
-  format_result (res, sizeof (res), boom_state.last_result);
+  rcu_read_lock ();
+  slot = rcu_dereference (boom_state.active);
+  loaded = slot != NULL;
+  gen = slot ? slot->generation : 0;
+  st = slot ? slot->init_status : READ_ONCE (boom_state.last_status);
+  result = slot ? slot->init_result : boom_state.last_result;
+  gc = slot ? slot->vm.gc_count : 0;
+  rcu_read_unlock ();
+
+  format_result (res, sizeof (res), result);
   n = scnprintf (
     buf, cap,
-    "(status (loaded %s) (loads %llu) (rejects %llu) (queries %llu)"
-    " (last %s) (result %s) (pool-used %zu) (pool-peak %zu)"
+    "(status (loaded %s) (gen %llu) (loads %llu) (swaps %llu) (rejects %llu)"
+    " (queries %lld) (last %s) (result %s) (pool-used %zu) (pool-peak %zu)"
     " (pool-size %zu) (gc %u))\n",
-    boom_state.loaded ? "#t" : "#f", boom_state.loads, boom_state.rejects,
-    boom_state.queries, an_status_name (boom_state.last_status), res,
-    boom_state.pool.used, boom_state.pool.peak, boom_state.pool.size,
-    boom_state.loaded ? boom_state.vm.gc_count : 0);
-  mutex_unlock (&boom_state.lock);
+    loaded ? "#t" : "#f", gen, READ_ONCE (boom_state.loads),
+    READ_ONCE (boom_state.swaps), READ_ONCE (boom_state.rejects),
+    (long long)atomic64_read (&boom_state.queries), an_status_name (st), res,
+    READ_ONCE (boom_state.pool.used), READ_ONCE (boom_state.pool.peak),
+    READ_ONCE (boom_state.pool.size), gc);
   return n;
 }
 
@@ -260,26 +319,28 @@ static const char *learn_kind_name (u8 kind)
 
 static size_t answer_learn_info (char *buf, size_t cap)
 {
+  const struct boom_slot *slot;
   size_t pos = 0;
   u16 i;
 
-  mutex_lock (&boom_state.lock);
-  if (!boom_state.loaded)
+  rcu_read_lock ();
+  slot = rcu_dereference (boom_state.active);
+  if (!slot)
   {
-    mutex_unlock (&boom_state.lock);
+    rcu_read_unlock ();
     return scnprintf (buf, cap, "(learn-info (loaded #f))\n");
   }
   pos += scnprintf (buf + pos, cap - pos,
-                    "(learn-info (loaded #t) (bytes %u) (objects (",
-                    boom_state.prog.learn_bytes);
-  for (i = 0; i < boom_state.prog.nlearn && pos < cap; i++)
+                    "(learn-info (loaded #t) (gen %llu) (bytes %u) (objects (",
+                    slot->generation, slot->prog.learn_bytes);
+  for (i = 0; i < slot->prog.nlearn && pos < cap; i++)
   {
-    const an_learn_desc *d = &boom_state.prog.learn_objs[i];
+    const an_learn_desc *d = &slot->prog.learn_objs[i];
     pos += scnprintf (buf + pos, cap - pos, "%s(%u %s %u)", i ? " " : "", i,
                       learn_kind_name (d->kind), d->size);
   }
   pos += scnprintf (buf + pos, cap - pos, ")))\n");
-  mutex_unlock (&boom_state.lock);
+  rcu_read_unlock ();
   return pos;
 }
 
@@ -331,7 +392,7 @@ static ssize_t q_write (struct file *f, const char __user *ubuf, size_t len,
     return -EINVAL;
   if (copy_from_user (s->req, ubuf, len))
     return -EFAULT;
-  boom_state.queries++;
+  atomic64_inc (&boom_state.queries);
   if (an_sexp_parse (s->req, (u32)len, &s->sexp) != AN_OK || s->sexp.n == 0u
       || s->sexp.node[0].atom != AN_CS_LIST || s->sexp.node[0].count == 0u)
   {
@@ -457,6 +518,8 @@ static int __init animula_boom_init (void)
   size_t size = (size_t)pool_kb * 1024u;
 
   mutex_init (&boom_state.lock);
+  RCU_INIT_POINTER (boom_state.active, NULL);
+  atomic64_set (&boom_state.queries, 0);
   if (!an_parse_helpers (helpers, &boom_state.helpers_mask))
   {
     pr_err ("animula-boom: unknown helper category in helpers='%s'\n",

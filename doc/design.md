@@ -183,9 +183,29 @@ In the full tier run-time errors of primitives (type, range, arity, divide
 by zero, overflow) are raised as error objects too, e.g. `car: wrong type`,
 so `guard` catches them; in the kernel tier they abort the invocation.
 
+## Query device and RCU hot swap (`vos/boom`)
+`/dev/animula-boom` parses requests with `an_sexp_parse` in `core/csexp.c`
+(a bounded, read-only, non-recursive readable s-expression reader sharing the
+`an_csexp` node array with canonical metadata parsing).  Supported commands
+in 0.0.1: `(status)`, `(version)`, `(params)`, `(helpers)`, `(learn-info)`,
+and `(ping [atom|string])`.
+
+`/dev/animula-boom-ctl` swaps programs using an RCU-protected `boom_slot`
+pointer (`boom_state.active`).  The replacement lef is verified and
+initialized in fresh `boom_pool` memory while the previous slot remains live;
+a rejected lef or pool exhaustion leaves the active slot untouched.  After
+`rcu_assign_pointer`, the writer waits for one `synchronize_rcu()` grace
+period and frees the old slot in process context under `boom_state.lock` so
+`boom_pool_free` never runs in atomic context.
+
+Open design question (hot swap): the prototype initializes fresh learning
+state for the new lef and discards the old lef's learning and cross-event
+state after the grace period.  Whether and how compatible learning state
+should migrate across hot swaps is not yet decided.
+
 ## Not in 0.0.1
-Signatures (sonicboom-lite brings BLAKE2s + Ed25519; reusing them is the
-obvious choice), lef metadata trailer (verifier recomputes everything
-today), RCU hot swap, VED/LSM event entry, helper ABI, `choose`, audit log,
-s-expr reader, device/IO primitives (VOS contract to be grown from real
-use), Zephyr layer.
+Signatures (sonicboom-lite brings BLAKE2s + Ed25519; signature scheme to be
+decided), lef metadata function-table/max-stack optimization (verifier
+recomputes them today), VED/LSM event entry, `choose`, audit log, cross-swap
+learning-state migration, device/IO primitives (VOS contract to be grown from
+real use), Zephyr layer.

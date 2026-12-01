@@ -61,8 +61,11 @@ Memory is reserved once at module init (`pool_kb`); the interpreter never
 allocates.  Module parameters `learn_max` (bytes, mode 0644) and `helpers`
 (comma-separated category list, default `learn`) govern learning-state size
 and enabled helper categories.  The VM is single-threaded and boom serializes
-entry.  0.0.1 does not yet have: signatures, RCU hot swap, the event entry
-point for VED/LSM hooks, the audit log.
+entry; `/dev/animula-boom` parses readable s-expression queries via
+`an_sexp_parse`, and `/dev/animula-boom-ctl` hot-swaps programs via RCU
+(keeping the active program live if a replacement fails verification).
+0.0.1 does not yet have: signatures, the event entry point for VED/LSM hooks,
+the audit log, or cross-swap learning-state migration.
 
 ## Status
 - laco corpus (71 programs): 70 pass; `raise-cont` is expected to fail by

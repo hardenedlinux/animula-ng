@@ -135,10 +135,143 @@ static void test_sexp_reject (void)
   }
 }
 
+static uint8_t *read_file_all (const char *path, uint32_t *out_len)
+{
+  FILE *f = fopen (path, "rb");
+  long sz;
+  uint8_t *buf;
+  if (!f)
+    return NULL;
+  if (fseek (f, 0, SEEK_END) != 0 || (sz = ftell (f)) <= 0
+      || fseek (f, 0, SEEK_SET) != 0)
+  {
+    fclose (f);
+    return NULL;
+  }
+  buf = (uint8_t *)malloc ((size_t)sz);
+  if (!buf)
+  {
+    fclose (f);
+    return NULL;
+  }
+  if (fread (buf, 1, (size_t)sz, f) != (size_t)sz)
+  {
+    free (buf);
+    fclose (f);
+    return NULL;
+  }
+  fclose (f);
+  *out_len = (uint32_t)sz;
+  return buf;
+}
+
+typedef struct um_slot
+{
+  an_prog prog;
+  an_vm vm;
+  uint64_t generation;
+} um_slot;
+
+static an_status load_slot (um_slot *slot, const char *path, uint64_t gen)
+{
+  uint32_t len = 0;
+  uint8_t *buf = read_file_all (path, &len);
+  an_load_opts opts;
+  an_config cfg;
+  an_status st;
+  char err[96];
+
+  if (!buf)
+    return AN_E_FORMAT;
+  opts.tier = AN_TIER_KERNEL;
+  opts.learn_max = AN_MAX_LEARN;
+  opts.helpers = 0xFFFFFFFFu;
+  st = an_load_with (buf, len, &opts, &slot->prog, err, sizeof (err));
+  free (buf);
+  if (st != AN_OK)
+    return st;
+  cfg.stack_slots = 512;
+  cfg.heap_bytes = 64u * 1024u;
+  cfg.depth_limit = 64;
+  cfg.budget = 1000000;
+  cfg.tier = AN_TIER_KERNEL;
+  st = an_vm_init (&slot->vm, &slot->prog, &cfg);
+  if (st != AN_OK)
+  {
+    an_unload (&slot->prog);
+    return st;
+  }
+  st = an_vm_run (&slot->vm);
+  slot->generation = gen;
+  return st;
+}
+
+static void free_slot (um_slot *slot)
+{
+  an_vm_fini (&slot->vm);
+  an_unload (&slot->prog);
+}
+
+/* Exercise boom's two-slot hot-swap lifecycle over the real boom_pool:
+ * load slot A, reject a bad replacement without disturbing A, coexist A+B
+ * during swap, reclaim A, then unload B back to 0 pool bytes. */
+static void test_hot_swap (void)
+{
+  um_slot a, b, bad;
+  um_slot *active = NULL;
+  size_t used_a, used_ab, used_b;
+
+  memset (&a, 0, sizeof (a));
+  memset (&b, 0, sizeof (b));
+  memset (&bad, 0, sizeof (bad));
+
+  check (load_slot (&a, "tests/kernel/learn.lef", 1) == AN_OK,
+         "swap: load slot A (learn.lef)");
+  active = &a;
+  check (active->prog.nlearn > 0u && active->vm.result.t == AN_T_INT
+           && (int32_t)active->vm.result.v == 72,
+         "swap: slot A ran with learning state");
+  used_a = boom_um_pool_used ();
+  check (used_a > 0u && boom_um_pool_check () == 0,
+         "swap: pool valid after slot A");
+
+  /* Rejected replacement must fail cleanly and leave slot A untouched. */
+  check (load_slot (&bad, "tests/kernel/rej-learn-malformed.lef", 2)
+           == AN_E_FORMAT,
+         "swap: reject malformed replacement");
+  check (active == &a && active->generation == 1u
+           && boom_um_pool_used () == used_a && boom_um_pool_check () == 0,
+         "swap: slot A and pool untouched on reject");
+
+  /* Load valid replacement while slot A is still active (two-slot peak). */
+  check (load_slot (&b, "tests/kernel/fact.lef", 2) == AN_OK,
+         "swap: load slot B (fact.lef) while A active");
+  used_ab = boom_um_pool_used ();
+  check (used_ab > used_a && boom_um_pool_check () == 0,
+         "swap: two slots coexist in boom_pool");
+
+  /* Atomic pointer swap, then reclaim old slot A. */
+  active = &b;
+  free_slot (&a);
+  used_b = boom_um_pool_used ();
+  check (used_b > 0u && used_b < used_ab && boom_um_pool_check () == 0,
+         "swap: old slot reclaimed cleanly");
+  check (active->generation == 2u && active->vm.result.t == AN_T_INT
+           && (int32_t)active->vm.result.v == 3628800,
+         "swap: active slot B result intact");
+
+  /* Final unload returns every byte to boom_pool. */
+  active = NULL;
+  free_slot (&b);
+  check (boom_um_pool_used () == 0u && boom_um_pool_check () == 0,
+         "swap: zero pool bytes after final unload");
+}
+
 int main (void)
 {
   test_sexp_valid ();
   test_sexp_reject ();
+  test_hot_swap ();
   check (boom_um_pool_check () == 0, "boom-um pool check");
   check (boom_um_pool_used () == 0u, "boom-um pool zero used");
   printf ("[boom-um-unit] checks=%d fail=%d\n", checks, fails);
