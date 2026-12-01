@@ -15,7 +15,9 @@ and 64-bit hosts and can always be bounds-checked.  (object.h specifies a
 packed 5-byte layout; 8 bytes keeps every access aligned, which Cortex-M0
 requires.  Open question for the MCU tier.)
 
-Lists are pair chains; the bytecode `list` literal builds pairs.  Strings,
+Lists are pair chains; the bytecode `list` literal builds pairs.  The
+`vector` literal takes its elements from the stack with element 0 at TOS, as
+the old VM did (laco pushes the elements last to first).  Strings,
 keywords, symbols and immutable bytevectors from the lef point into the lef
 body; mutable ones live in the heap.
 

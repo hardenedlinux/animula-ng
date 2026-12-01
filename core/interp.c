@@ -826,9 +826,11 @@ static an_status build_vector (an_vm *vm, uint32_t n)
   ref = an_alloc (vm, AN_HK_VECTOR, 2u * n);
   if (ref == 0u)
     return vm_fail (vm, AN_E_HEAP, "heap exhausted", n);
+  /* Element 0 is TOS, as in the original Animula VM (laco pushes the
+     elements last to first). */
   /*@ loop variant n - i; */
   for (i = 0; i < n; i++)
-    an_heap_set (vm, ref, 2u * i, vm->stack[start + i]);
+    an_heap_set (vm, ref, 2u * i, vm->stack[start + n - 1u - i]);
   vm->sp = start;
   return push (vm, an_mk (AN_T_VECTOR, (uint16_t)n, ref));
 }
@@ -1402,9 +1404,9 @@ static an_status run_catching (an_vm *vm)
       an_obj msg, args[3], err;
       char text[AN_ERRMSG + 32];
       uint32_t len = 0, i, k;
-      const char *what = st == AN_E_TYPE    ? "wrong type"
-                         : st == AN_E_RANGE ? "out of range"
-                         : st == AN_E_ARITY ? "wrong number of arguments"
+      const char *what = st == AN_E_TYPE      ? "wrong type"
+                         : st == AN_E_RANGE   ? "out of range"
+                         : st == AN_E_ARITY   ? "wrong number of arguments"
                          : st == AN_E_DIVZERO ? "division by zero"
                                               : "integer overflow";
       guard--;

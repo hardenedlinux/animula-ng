@@ -240,6 +240,7 @@
        (full allow) (kernel allow))
   (obj pair      (payload none) (stack (pop 2 push 1)) (budget (alloc 1)) (full check) (kernel check))
   (obj list      (payload "u16 size") (stack (pop size push 1)) (budget (alloc size)) (full check) (kernel check))
+  ;; element 0 is TOS (the elements are pushed last to first)
   (obj vector    (payload "u16 size") (stack (pop size push 1)) (budget (alloc size)) (full check) (kernel check))
   (obj real      (payload "4 bytes IEEE float") (stack (pop 0 push 1))
        (full allow) (kernel reject) (note "no FPU use inside the kernel VM"))
