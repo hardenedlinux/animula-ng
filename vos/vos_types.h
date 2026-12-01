@@ -19,6 +19,9 @@
 #ifndef UINT32_MAX
 #define UINT32_MAX U32_MAX
 #endif
+#ifndef UINT64_MAX
+#define UINT64_MAX U64_MAX
+#endif
 #else
 #include <stdbool.h>
 #include <stddef.h>

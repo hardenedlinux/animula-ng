@@ -99,7 +99,8 @@ job_cmd () {
       CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DEVA_LEN=40
            verify/eva/load.c "${CORE_ALL[@]}" verify/vos_stub.c) ;;
     eva:learn)
-      CMD=("${eva[@]}" "${cpp[@]}"
+      CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:65
+           -eva-domains-function equality:sbl_div_round
            verify/eva/learn.c core/learn.c core/heap.c core/prim.c "${SBL[@]}"
            verify/vos_stub.c) ;;
     eva:heap)

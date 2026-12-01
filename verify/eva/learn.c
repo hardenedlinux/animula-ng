@@ -71,8 +71,9 @@ int main (void)
     args[0] = an_int ((int32_t)i);
     (void)an_helper_call (&vm, 128, args, &h[i]);
   }
-  /* a forged handle: right tag, arbitrary offset and kind */
-  h[4] = an_mk (AN_T_HANDLE, 0, Frama_C_unsigned_int_interval (0, 4096));
+  /* a forged handle: right tag, arbitrary index, offset and kind */
+  h[4] = an_mk (AN_T_HANDLE, (uint16_t)Frama_C_unsigned_int_interval (0, 10),
+                Frama_C_unsigned_int_interval (0, 4096));
   h[4].f = (uint8_t)Frama_C_unsigned_int_interval (0, 255);
 
   /*@ loop unroll 8; */

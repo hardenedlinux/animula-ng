@@ -231,28 +231,37 @@ void an_learn_fini (an_vm *vm)
   vm->learn_bytes = 0;
 }
 
-/* Validate a handle: returns the object's data offset. */
+/* Validate a handle against the program's statically declared object table. */
 static an_status obj_get (const an_vm *vm, an_obj h, uint32_t kind,
-                          uint32_t *data, uint32_t *size)
+                          const an_learn_desc **desc, uint32_t *data,
+                          uint32_t *size)
 {
-  uint32_t used, off = h.v, sz;
-  if (h.t != AN_T_HANDLE || h.f != kind || vm->learn == NULL)
+  const an_prog *p = vm->prog;
+  const an_learn_desc *d;
+  uint32_t off, sz;
+
+  if (h.t != AN_T_HANDLE || h.f != kind || vm->learn == NULL || p == NULL
+      || p->learn_objs == NULL)
     return AN_E_TYPE;
-  used = rd32 (vm, 0);
-  if (used > vm->learn_bytes || off < LR_HDR || off > used
-      || used - off < OBJ_HDR || (off & 7u) != 0u)
+  if (h.x >= p->nlearn)
     return AN_E_RANGE;
-  sz = rd32 (vm, off + 4u);
-  if (rd32 (vm, off) != kind || sz < OBJ_HDR || sz > used - off)
+  d = &p->learn_objs[h.x];
+  off = d->off;
+  sz = d->size;
+  if (d->kind != kind || off != h.v || off < LR_HDR || (off & 7u) != 0u
+      || sz < OBJ_HDR || off > vm->learn_bytes || vm->learn_bytes - off < sz)
     return AN_E_RANGE;
+  if (rd32 (vm, off) != kind || rd32 (vm, off + 4u) != sz)
+    return AN_E_RANGE;
+  *desc = d;
   *data = off + OBJ_HDR;
   *size = sz - OBJ_HDR;
   return AN_OK;
 }
 
-static an_obj mk_handle (uint32_t kind, uint32_t off)
+static an_obj mk_handle (uint32_t kind, uint16_t idx, uint32_t off)
 {
-  an_obj o = an_mk (AN_T_HANDLE, 0, off);
+  an_obj o = an_mk (AN_T_HANDLE, idx, off);
   o.f = (uint8_t)kind;
   return o;
 }
@@ -334,17 +343,20 @@ static an_status key_of (an_vm *vm, an_obj k, uint64_t *key)
 
 static an_status cms_view (an_vm *vm, an_obj h, sbl_cms *c, uint32_t *data)
 {
+  const an_learn_desc *desc = NULL;
   uint32_t size, w, d;
-  uint64_t words;
-  an_status st = obj_get (vm, h, AN_LK_CMS, data, &size);
+  uint64_t words, bytes;
+  an_status st = obj_get (vm, h, AN_LK_CMS, &desc, data, &size);
   if (st != AN_OK)
     return st;
-  w = rd32 (vm, *data);
-  d = rd32 (vm, *data + 4u);
+  w = desc->p0;
+  d = desc->p1;
   if (w < 1u || w > 24u || d < 1u || d > 4u)
     return AN_E_RANGE;
   words = (uint64_t)d << w;
-  if (size < 16u || (uint64_t)(size - 16u) < words * 4u)
+  bytes = words * 4u;
+  if (size < 16u || (uint64_t)(size - 16u) < bytes || *data > vm->learn_bytes
+      || (uint64_t)(vm->learn_bytes - *data) < 16u + bytes)
     return AN_E_RANGE;
   c->cnt = (uint32_t *)(void *)&vm->learn[*data + 16u];
   c->width_log2 = w;
@@ -355,13 +367,16 @@ static an_status cms_view (an_vm *vm, an_obj h, sbl_cms *c, uint32_t *data)
 
 static an_status hist_view (an_vm *vm, an_obj h, sbl_hist *s, uint32_t *data)
 {
+  const an_learn_desc *desc = NULL;
   uint32_t size, n;
-  an_status st = obj_get (vm, h, AN_LK_HIST, data, &size);
+  uint64_t need;
+  an_status st = obj_get (vm, h, AN_LK_HIST, &desc, data, &size);
   if (st != AN_OK)
     return st;
-  n = rd32 (vm, *data);
-  if (n < 1u || n > 4096u
-      || (uint64_t)size < 16u + 4u * (uint64_t)n + 4u * ((uint64_t)n + 1u))
+  n = desc->p0;
+  need = 16u + 4u * (uint64_t)n + 4u * ((uint64_t)n + 1u);
+  if (n < 1u || n > 4096u || (uint64_t)size < need || *data > vm->learn_bytes
+      || (uint64_t)(vm->learn_bytes - *data) < need)
     return AN_E_RANGE;
   s->edges = (const int32_t *)(const void *)&vm->learn[*data + 16u];
   s->cnt = (uint32_t *)(void *)&vm->learn[*data + 16u + 4u * n];
@@ -372,19 +387,23 @@ static an_status hist_view (an_vm *vm, an_obj h, sbl_hist *s, uint32_t *data)
 
 static an_status lin_view (an_vm *vm, an_obj h, sbl_lin *l, uint32_t *data)
 {
+  const an_learn_desc *desc = NULL;
   uint32_t size, n;
-  an_status st = obj_get (vm, h, AN_LK_LIN, data, &size);
+  uint64_t need;
+  an_status st = obj_get (vm, h, AN_LK_LIN, &desc, data, &size);
   if (st != AN_OK)
     return st;
-  n = rd32 (vm, *data);
-  if (n < 1u || n > 65536u || (uint64_t)size < 24u + 4u * (uint64_t)n)
+  n = desc->p0;
+  need = 24u + 4u * (uint64_t)n;
+  if (n < 1u || n > 65536u || (uint64_t)size < need || *data > vm->learn_bytes
+      || (uint64_t)(vm->learn_bytes - *data) < need)
     return AN_E_RANGE;
   l->n = n;
   l->bias = (int32_t)rd32 (vm, *data + 4u);
-  l->lr_q16 = (int32_t)rd32 (vm, *data + 8u);
-  l->max_step = (int32_t)rd32 (vm, *data + 12u);
-  l->w_min = (int32_t)rd32 (vm, *data + 16u);
-  l->w_max = (int32_t)rd32 (vm, *data + 20u);
+  l->lr_q16 = desc->lr_q16;
+  l->max_step = desc->max_step;
+  l->w_min = desc->w_min;
+  l->w_max = desc->w_max;
   l->w = (int32_t *)(void *)&vm->learn[*data + 24u];
   return AN_OK;
 }
@@ -451,13 +470,17 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
   case H_LEARN_REF:
   {
     const an_prog *p = vm->prog;
+    int32_t idx;
+    uint32_t u;
     if (a.t != AN_T_INT)
       return AN_E_TYPE;
-    if (p->learn_objs == NULL || p->nlearn == 0u
-        || !int_in (a, 0, (int64_t)p->nlearn - 1, &i1))
+    idx = an_int_val (a);
+    if (p->learn_objs == NULL || idx < 0)
       return AN_E_RANGE;
-    *out = mk_handle (p->learn_objs[(uint32_t)i1].kind,
-                      p->learn_objs[(uint32_t)i1].off);
+    u = (uint32_t)idx;
+    if (u >= p->nlearn)
+      return AN_E_RANGE;
+    *out = mk_handle (p->learn_objs[u].kind, (uint16_t)u, p->learn_objs[u].off);
     return AN_OK;
   }
 
@@ -465,14 +488,17 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
   case H_EWMA_ZSCORE:
   case H_EWMA_MEAN:
   {
+    const an_learn_desc *desc = NULL;
     sbl_ewma e;
-    st = obj_get (vm, a, AN_LK_EWMA, &data, &size);
+    st = obj_get (vm, a, AN_LK_EWMA, &desc, &data, &size);
     if (st != AN_OK)
       return st;
-    if (size < 24u)
+    if (size < 24u || data > vm->learn_bytes || vm->learn_bytes - data < 24u)
       return AN_E_RANGE;
     an_memcpy (&e, &vm->learn[data], 24);
-    if (e.shift < 1u || e.shift > 16u)
+    if (e.shift < 1u || e.shift > 16u || e.mean_q16 < -((int64_t)1 << 38)
+        || e.mean_q16 > ((int64_t)1 << 38) || e.var_q16 < 0
+        || e.var_q16 > ((int64_t)1 << 46))
       return AN_E_RANGE;
     if (pn == H_EWMA_MEAN)
     {
@@ -491,7 +517,12 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
       *out = an_int (sbl_ewma_zscore_q8 (&e, an_int_val (b)));
       return AN_OK;
     }
-    sbl_ewma_update (&e, an_int_val (b));
+    {
+      int32_t x = an_int_val (b);
+      if (x < -(1 << 22) || x > (1 << 22))
+        return AN_E_OVERFLOW;
+      sbl_ewma_update (&e, x);
+    }
     an_memcpy (&vm->learn[data], &e, 24);
     return AN_OK;
   }
@@ -520,7 +551,11 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
     if (pn == H_CMS_QUERY)
       *out = an_int (sat32 ((int64_t)sbl_cms_query (&cm, key)));
     else
+    {
+      if (cm.total == UINT64_MAX)
+        return AN_E_OVERFLOW;
       *out = an_int (sat32 ((int64_t)sbl_cms_freq_q16 (&cm, key)));
+    }
     return AN_OK;
   }
   case H_CMS_DECAY:
