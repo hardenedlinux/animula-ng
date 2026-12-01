@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Run the verification harnesses with live progress.
+#
+#   verify/run.sh               all jobs
+#   verify/run.sh cbmc          CBMC jobs only
+#   verify/run.sh eva           Eva jobs only
+#   verify/run.sh slow          slow jobs (not in "all"), e.g. eva:interp
+#   verify/run.sh cbmc:meta eva:learn     selected jobs
+#   verify/run.sh --list        list jobs
+#
+# Environment:
+#   TIMEOUT=900          seconds per job
+#   EVA_PRECISION=1      Eva precision (higher is slower, fewer alarms)
+#   EVA_PROGRAMS="tests/kernel/fact.lef"   programs run by eva:interp
+#   EVA_BUDGET=400       instruction budget per program in eva:interp
+#   EVA_STRICT=1         an Eva job fails on any Unknown/Invalid property in
+#                        animula-ng's own code; 0 = report only
+#
+# Logs and reports go to build/verify/<job>.*; alarms in our own code are
+# listed in build/verify/<job>.alarms.
+set -u
+cd "$(dirname "$0")/.."
+
+TIMEOUT=${TIMEOUT:-900}
+EVA_PRECISION=${EVA_PRECISION:-1}
+EVA_STRICT=${EVA_STRICT:-1}
+OUT=build/verify
+mkdir -p "$OUT"
+
+DEFS=(-DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -I"$OUT")
+SBL=(sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c)
+CORE_ALL=(core/verify.c core/heap.c core/prim.c core/interp.c core/csexp.c
+          core/learn.c "${SBL[@]}")
+CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
+             --unsigned-overflow-check --conversion-check --div-by-zero-check
+             --unwinding-assertions --object-bits 12)
+SMALL_CSEXP=(-DAN_CSEXP_NODES=8u -DAN_CSEXP_DEPTH=4u)
+
+ALL_JOBS=(cbmc:decode cbmc:header cbmc:csexp cbmc:meta cbmc:pool
+          eva:csexp eva:load eva:learn eva:heap)
+# not part of "all": the interpreter does not finish in reasonable time at
+# EVA_PRECISION=1; run it by name with a large TIMEOUT
+SLOW_JOBS=(eva:interp)
+
+describe () {
+  case "$1" in
+    cbmc:decode) echo "one instruction from arbitrary bytes stays inside its segment" ;;
+    cbmc:header) echo "lef header and symbol table on arbitrary bytes" ;;
+    cbmc:csexp)  echo "canonical s-expression parser: atoms and links in bounds" ;;
+    cbmc:meta)   echo "lef metadata trailer parser" ;;
+    cbmc:pool)   echo "boom pool allocator under any alloc/free sequence" ;;
+    eva:csexp)   echo "s-expression parser on unknown input" ;;
+    eva:load)    echo "loader + verifier + IR translation on an unknown lef" ;;
+    eva:learn)   echo "learning-state helpers, unknown arguments, forged handles" ;;
+    eva:heap)    echo "GC heap: unknown allocations, roots and collections" ;;
+    eva:interp)  echo "interpreter running the kernel-tier test programs" ;;
+  esac
+}
+
+# command line for a job, in the global array CMD
+job_cmd () {
+  local eva=(frama-c -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"
+             -eva-warn-undefined-pointer-comparison none -eva-show-progress)
+  local cpp=()
+  local d
+  for d in "${DEFS[@]}"; do cpp+=(-cpp-extra-args="$d"); done
+  case "$1" in
+    cbmc:decode)
+      CMD=(cbmc "${DEFS[@]}" "${CBMC_CHECKS[@]}" --unwind 16
+           verify/cbmc/decode.c core/heap.c verify/vos_stub.c) ;;
+    cbmc:header)
+      CMD=(cbmc "${DEFS[@]}" "${CBMC_CHECKS[@]}" --unwind 24
+           verify/cbmc/header.c core/heap.c verify/vos_stub.c) ;;
+    cbmc:csexp)
+      CMD=(cbmc "${DEFS[@]}" "${SMALL_CSEXP[@]}" -DCSEXP_LEN=10
+           "${CBMC_CHECKS[@]}" --unwind 14
+           verify/cbmc/csexp.c core/heap.c core/csexp.c verify/vos_stub.c) ;;
+    cbmc:meta)
+      CMD=(cbmc "${DEFS[@]}" "${SMALL_CSEXP[@]}" -DMETA_LEN=10
+           "${CBMC_CHECKS[@]}" --unwind 18
+           verify/cbmc/meta.c core/heap.c core/csexp.c verify/vos_stub.c) ;;
+    cbmc:pool)
+      CMD=(cbmc "${DEFS[@]}" "${CBMC_CHECKS[@]}" --unwind 10
+           verify/cbmc/pool.c vos/boom/boom_pool.c) ;;
+    eva:csexp)
+      CMD=("${eva[@]}" "${cpp[@]}"
+           verify/eva/csexp.c core/csexp.c core/heap.c verify/vos_stub.c) ;;
+    eva:load)
+      CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DEVA_LEN=40
+           verify/eva/load.c "${CORE_ALL[@]}" verify/vos_stub.c) ;;
+    eva:learn)
+      CMD=("${eva[@]}" "${cpp[@]}"
+           verify/eva/learn.c core/learn.c core/heap.c core/prim.c "${SBL[@]}"
+           verify/vos_stub.c) ;;
+    eva:heap)
+      CMD=("${eva[@]}" "${cpp[@]}"
+           verify/eva/heap.c core/heap.c verify/vos_stub.c) ;;
+    eva:interp)
+      # shellcheck disable=SC2086
+      verify/embed-programs.sh "$OUT/programs.h" \
+        ${EVA_PROGRAMS:-tests/kernel/fact.lef}
+      CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DEVA_BUDGET="${EVA_BUDGET:-400}u"
+           verify/eva/interp.c "${CORE_ALL[@]}" verify/vos_stub.c) ;;
+    *) return 1 ;;
+  esac
+  if [[ $1 == eva:* ]]; then
+    CMD+=(-then -report-csv "$OUT/${1/:/-}.csv")
+  fi
+}
+
+# ------------------------------------------------------------ results
+
+# sets RESULT (ok|fail|alarms|timeout) and DETAIL
+judge () {
+  local job=$1 code=$2 log=$3
+  local base="$OUT/${job/:/-}"
+  if [ "$code" = 124 ] || [ "$code" = 137 ]; then
+    RESULT=timeout
+    DETAIL="no result after ${TIMEOUT}s"
+    [ "$code" = 137 ] && DETAIL="killed (out of memory?)"
+    return
+  fi
+  if [[ $job == cbmc:* ]]; then
+    local summary
+    summary=$(grep -E '^\*\* [0-9]+ of [0-9]+ failed' "$log" | tail -1)
+    if grep -q '^VERIFICATION SUCCESSFUL$' "$log"; then
+      RESULT=ok
+      DETAIL=$(echo "$summary" | sed -E 's/\*\* 0 of ([0-9]+) failed.*/all \1 properties hold/')
+    else
+      RESULT=fail
+      grep -E 'FAILURE$' "$log" | sed 's/^ *//' > "$base.alarms"
+      DETAIL="${summary#\*\* }; see $base.alarms"
+    fi
+    return
+  fi
+  # Eva
+  local csv="$base.csv"
+  if [ "$code" != 0 ] || [ ! -s "$csv" ]; then
+    RESULT=fail
+    DETAIL="frama-c failed (exit $code); see $log"
+    return
+  fi
+  # report columns: directory file line function kind status property
+  if [ "$(head -1 "$csv" | cut -f6)" != status ]; then
+    RESULT=fail
+    DETAIL="unexpected Frama-C report format in $csv"
+    return
+  fi
+  # Count only animula-ng's own code, not Frama-C's libc model.
+  awk -F '\t' 'NR > 1 && $1 !~ /FRAMAC_SHARE/ &&
+      ($6 == "Unknown" || $6 == "Invalid" || $6 == "Partially proven") {
+        printf "%s:%s %s [%s] %s\n", $2, $3, $4, $6, $7 }' "$csv" > "$base.alarms"
+  local valid open
+  valid=$(awk -F '\t' 'NR > 1 && $1 !~ /FRAMAC_SHARE/ && $6 == "Valid"' "$csv" | wc -l)
+  open=$(wc -l < "$base.alarms")
+  if [ "$open" -eq 0 ]; then
+    RESULT=ok
+    DETAIL="$valid valid, no alarms"
+  else
+    RESULT=alarms
+    DETAIL="$valid valid, $open open; see $base.alarms"
+  fi
+}
+
+# ------------------------------------------------------------ progress
+
+TTY=0
+[ -t 1 ] && TTY=1
+COLS=$( (tput cols 2>/dev/null || echo 100) | head -1)
+
+phase_of () {
+  # last informative line of the log, shortened
+  local job=$1 log=$2 line src
+  # ignore a last line that is still being written
+  src=$(cat "$log" 2>/dev/null)
+  [ -n "$(tail -c1 "$log" 2>/dev/null)" ] && src=$(printf '%s\n' "$src" | sed '$d')
+  if [[ $job == eva:* ]]; then
+    line=$(printf '%s\n' "$src" | grep -E '^\[eva\] (computing for function|Analyzing|done for function|.*merge loop)' \
+             | tail -1 | sed -E 's/^\[eva\] //; s/computing for function /in /; s/ <-.*//')
+  else
+    line=$(printf '%s\n' "$src" | grep -vE '^\s*$' | tail -1)
+  fi
+  echo "${line:0:$((COLS - 40))}"
+}
+
+fmt_time () { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+run_job () {
+  local idx=$1 total=$2 job=$3
+  local log="$OUT/${job/:/-}.log"
+  local start=$SECONDS spin='|/-\' i=0 pid code
+  job_cmd "$job" || { echo "unknown job $job" >&2; return 2; }
+  printf '[%d/%d] %-12s %s\n' "$idx" "$total" "$job" "$(describe "$job")"
+  timeout --kill-after=10 "$TIMEOUT" "${CMD[@]}" > "$log" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $TTY = 1 ]; then
+      printf '\r\033[K       %s %s  %s' "${spin:i++%4:1}" \
+        "$(fmt_time $((SECONDS - start)))" "$(phase_of "$job" "$log")"
+    fi
+    sleep 1
+  done
+  wait "$pid"
+  code=$?
+  judge "$job" "$code" "$log"
+  local mark
+  case $RESULT in
+    ok) mark='ok     ' ;;
+    alarms) mark='ALARMS ' ;;
+    timeout) mark='TIMEOUT' ;;
+    *) mark='FAIL   ' ;;
+  esac
+  [ $TTY = 1 ] && printf '\r\033[K'
+  printf '       %s %s  %s\n' "$mark" "$(fmt_time $((SECONDS - start)))" "$DETAIL"
+  SUMMARY+=("$(printf '%-12s %-7s %6s  %s' "$job" "$RESULT" "$(fmt_time $((SECONDS - start)))" "$DETAIL")")
+  case $RESULT in
+    ok) return 0 ;;
+    alarms) [ "$EVA_STRICT" = 1 ] && return 1 || return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# ------------------------------------------------------------ main
+
+if [ "${1:-}" = "--list" ]; then
+  for j in "${ALL_JOBS[@]}"; do printf '%-12s %s\n' "$j" "$(describe "$j")"; done
+  for j in "${SLOW_JOBS[@]}"; do printf '%-12s %s (slow)\n' "$j" "$(describe "$j")"; done
+  exit 0
+fi
+
+JOBS=()
+if [ $# -eq 0 ] || [ "$1" = all ]; then
+  JOBS=("${ALL_JOBS[@]}")
+else
+  for a in "$@"; do
+    case $a in
+      slow) JOBS+=("${SLOW_JOBS[@]}") ;;
+      cbmc|eva) for j in "${ALL_JOBS[@]}"; do [[ $j == $a:* ]] && JOBS+=("$j"); done ;;
+      *) JOBS+=("$a") ;;
+    esac
+  done
+fi
+
+SUMMARY=()
+failed=0
+n=0
+for job in "${JOBS[@]}"; do
+  n=$((n + 1))
+  run_job "$n" "${#JOBS[@]}" "$job" || failed=$((failed + 1))
+done
+
+echo
+echo "summary (TIMEOUT=${TIMEOUT}s, EVA_PRECISION=$EVA_PRECISION, EVA_STRICT=$EVA_STRICT)"
+for s in "${SUMMARY[@]}"; do echo "  $s"; done
+[ $failed -eq 0 ]

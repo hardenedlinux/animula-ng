@@ -113,11 +113,18 @@ fuzz-run: fuzz
 	build/fuzz/fuzz_lef -max_total_time=$(or $(SECONDS),60) build/fuzz/corpus
 
 # ---------------------------------------------------------------- formal
+# formal verification; progress is shown on a terminal, see verify/README.md
+verify:
+	verify/run.sh all
+
+verify-slow:
+	verify/run.sh slow
+
 eva:
-	verify/eva.sh
+	verify/run.sh eva
 
 cbmc:
-	verify/cbmc.sh
+	verify/run.sh cbmc
 
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build
@@ -138,5 +145,5 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run eva cbmc \
+.PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva cbmc \
         kmod kmod-clean clean hooks format laco-helpers

@@ -1222,11 +1222,75 @@ static an_status count_and_record (vctx *v, uint32_t seg, uint32_t len,
   return AN_OK;
 }
 
+/* Header: "LEF" ver[3] msize gsize psize csize (u32 big-endian).
+ * On success seg[] holds the four sizes and the body fits in buf. */
+static an_status lef_header (const uint8_t *buf, uint32_t len, uint32_t seg[4],
+                             char *err, uint32_t errlen)
+{
+  uint32_t body;
+  if (buf == NULL || len < LEF_HDR || buf[0] != 'L' || buf[1] != 'E'
+      || buf[2] != 'F')
+  {
+    an_set_err (err, errlen, "not a lef file", 0);
+    return AN_E_FORMAT;
+  }
+  seg[0] = an_be32 (&buf[6]);
+  seg[1] = an_be32 (&buf[10]);
+  seg[2] = an_be32 (&buf[14]);
+  seg[3] = an_be32 (&buf[18]);
+  if (seg[0] > AN_MAX_CODE || seg[1] > AN_MAX_CODE || seg[2] > AN_MAX_CODE
+      || seg[3] > AN_MAX_CODE)
+  {
+    an_set_err (err, errlen, "segment too large", 0);
+    return AN_E_FORMAT;
+  }
+  body = seg[0] + seg[1] + seg[2] + seg[3];
+  if (body > len - LEF_HDR)
+  {
+    an_set_err (err, errlen, "truncated lef body", body);
+    return AN_E_FORMAT;
+  }
+  return AN_OK;
+}
+
+/* Symbol table in the memory segment: cnt u16, size u16, strings, entry u32.
+ * Sets sym_off, sym_len and entry. */
+static an_status lef_symtab (an_prog *p, char *err, uint32_t errlen)
+{
+  uint32_t cnt, ssize, seen = 0, i;
+  if (p->mem_len < 8u || p->mem_len > p->body_len)
+  {
+    an_set_err (err, errlen, "memory segment too small", p->mem_len);
+    return AN_E_FORMAT;
+  }
+  cnt = an_be16 (&p->body[0]);
+  ssize = an_be16 (&p->body[2]);
+  if (4u + ssize + 4u > p->mem_len)
+  {
+    an_set_err (err, errlen, "symbol table overruns segment", ssize);
+    return AN_E_FORMAT;
+  }
+  p->sym_off = 4;
+  p->sym_len = ssize;
+  /*@ loop variant ssize - i; */
+  for (i = 0; i < ssize; i++)
+    if (p->body[4u + i] == 0u)
+      seen++;
+  if (seen != cnt || (ssize > 0u && p->body[4u + ssize - 1u] != 0u))
+  {
+    an_set_err (err, errlen, "symbol table count mismatch", cnt);
+    return AN_E_FORMAT;
+  }
+  p->entry = an_be32 (&p->body[4u + ssize]);
+  return AN_OK;
+}
+
 an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
                    char *err, uint32_t errlen)
 {
   vctx v;
   uint32_t msize, gsize, psize, csize, body;
+  uint32_t seg[4];
   an_status st;
   uint32_t n = 0, i;
   uint16_t idx;
@@ -1247,28 +1311,14 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
 #endif
 
   /* 1. header */
-  if (buf == NULL || len < LEF_HDR || buf[0] != 'L' || buf[1] != 'E'
-      || buf[2] != 'F')
-  {
-    an_set_err (err, errlen, "not a lef file", 0);
-    return AN_E_FORMAT;
-  }
-  msize = an_be32 (&buf[6]);
-  gsize = an_be32 (&buf[10]);
-  psize = an_be32 (&buf[14]);
-  csize = an_be32 (&buf[18]);
-  if (msize > AN_MAX_CODE || gsize > AN_MAX_CODE || psize > AN_MAX_CODE
-      || csize > AN_MAX_CODE)
-  {
-    an_set_err (err, errlen, "segment too large", 0);
-    return AN_E_FORMAT;
-  }
+  st = lef_header (buf, len, seg, err, errlen);
+  if (st != AN_OK)
+    return st;
+  msize = seg[0];
+  gsize = seg[1];
+  psize = seg[2];
+  csize = seg[3];
   body = msize + gsize + psize + csize;
-  if (body > len - LEF_HDR)
-  {
-    an_set_err (err, errlen, "truncated lef body", body);
-    return AN_E_FORMAT;
-  }
   p->body = (uint8_t *)os_malloc (body == 0u ? 1u : body);
   if (p->body == NULL)
     return AN_E_NOMEM;
@@ -1289,36 +1339,12 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
     return st;
   }
 
-  /* 2. symbol table: cnt u16, size u16, strings, entry u32 */
-  if (msize < 8u)
+  /* 2. symbol table */
+  st = lef_symtab (p, err, errlen);
+  if (st != AN_OK)
   {
-    an_set_err (err, errlen, "memory segment too small", msize);
     an_unload (p);
-    return AN_E_FORMAT;
-  }
-  {
-    uint32_t cnt = an_be16 (&p->body[0]);
-    uint32_t ssize = an_be16 (&p->body[2]);
-    uint32_t seen = 0;
-    if (4u + ssize + 4u > msize)
-    {
-      an_set_err (err, errlen, "symbol table overruns segment", ssize);
-      an_unload (p);
-      return AN_E_FORMAT;
-    }
-    p->sym_off = 4;
-    p->sym_len = ssize;
-    /*@ loop variant ssize - i; */
-    for (i = 0; i < ssize; i++)
-      if (p->body[4u + i] == 0u)
-        seen++;
-    if (seen != cnt || (ssize > 0u && p->body[4u + ssize - 1u] != 0u))
-    {
-      an_set_err (err, errlen, "symbol table count mismatch", cnt);
-      an_unload (p);
-      return AN_E_FORMAT;
-    }
-    p->entry = an_be32 (&p->body[4u + ssize]);
+    return st;
   }
 
   /* 3. decode */

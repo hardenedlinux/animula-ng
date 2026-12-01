@@ -4,50 +4,69 @@
 These harnesses check selected safety properties of the kernel-tier C core.
 They are complementary analyses, not a proof of the complete VM semantics.
 
-## Frama-C Eva
-
-Run:
+## Running
 
 ```sh
-make eva
+make verify          # every job except the slow ones
+make cbmc            # CBMC jobs only
+make eva             # Eva jobs only
+make verify-slow     # eva:interp
+verify/run.sh --list
+verify/run.sh cbmc:meta eva:learn     # selected jobs
 ```
 
-`eva_main.c` makes the input buffer unknown to Eva, chooses a length in
-`[0, EVA_LEN]`, and sends it through `an_load`. If the loader accepts it, the
-harness initializes a small kernel-tier VM and calls `an_vm_run`. The analyzed
-translation units are the heap, loader/verifier, interpreter, primitive
-implementation, the learning-state helpers with the parts of sonicboom-lite
-they call, and the canonical s-expression parser used for the lef metadata
-trailer.
+The work is split into small jobs, one property area each, so that a
+failure points at one component, a single job can be rerun, and each
+model stays small enough for the tool. `verify/run.sh` runs them one at a
+time. On a terminal it shows the job, the elapsed time and the tool's
+current phase (the function Eva is analyzing, or CBMC's last step), then a
+result line per job and a summary. Without a terminal it prints only the
+start and result lines. Logs and reports are in `build/verify/<job>.*`.
 
-The script writes the full log and consolidated property report to
-`build/eva/`. It fails if Frama-C fails, if no report is produced, or if any
-reported property is not `Valid`. `EVA_PRECISION` controls Eva's precision
-(default: 5); increasing it can improve precision at additional analysis cost.
+Environment: `TIMEOUT` (seconds per job, default 900), `EVA_PRECISION`
+(default 1), `EVA_STRICT` (default 1: an Eva alarm fails the run; 0
+reports only), `EVA_PROGRAMS` and `EVA_BUDGET` for `eva:interp`.
 
-Eva uses abstract interpretation. A `Valid` alarm property means the
-corresponding run-time error is absent in the analyzed abstract states. An
-`Unknown` or `Invalid` status is not a pass. The harness's bounded input size
-and resource configuration are part of the analyzed scenario; they do not
-establish safety for every possible LEF file or every possible VM
-configuration.
+| job | harness | checks | time* |
+|---|---|---|---|
+| cbmc:decode | `cbmc/decode.c` | one instruction decoded from arbitrary bytes, with its inline payload, lies inside its segment | 1 s |
+| cbmc:header | `cbmc/header.c` | lef header and symbol table on arbitrary 40-byte input: body fits the buffer, symbols and entry inside the memory segment | 1 s |
+| cbmc:csexp | `cbmc/csexp.c` | canonical s-expression parser, 10-byte input: atoms inside the input, links to existing nodes | 27 s |
+| cbmc:meta | `cbmc/meta.c` | lef metadata trailer parser, 10-byte input | 67 s |
+| cbmc:pool | `cbmc/pool.c` | boom pool allocator, any 4 alloc/free operations: alignment, inside region, disjoint, `boom_pool_check` | 41 s |
+| eva:csexp | `eva/csexp.c` | s-expression parser on unknown input | 1 s |
+| eva:load | `eva/load.c` | loader, verifier and IR translation on an unknown 40-byte lef | 25 s |
+| eva:learn | `eva/learn.c` | learning-state helpers with unknown arguments and a forged handle | 14 s |
+| eva:heap | `eva/heap.c` | GC heap: unknown allocation kinds and sizes, collections | 55 s |
+| eva:interp (slow) | `eva/interp.c` | interpreter running kernel-tier test lefs embedded by `embed-programs.sh` | > 7 min |
 
-## CBMC
+\* two-core machine, `EVA_PRECISION=1`; all of `make verify` takes about
+four minutes.
 
-Run:
+The CBMC harnesses include the C file they test, so that static functions
+(`lef_header`, `lef_symtab`, the decoder, `parse_meta`) can be called
+directly. The s-expression jobs build with `AN_CSEXP_NODES=8` and
+`AN_CSEXP_DEPTH=4` so that the model stays small. `vos_stub.c` stands in
+for the OS layer.
 
-```sh
-make cbmc
-```
+## CBMC results
 
-`cbmc_lef.c` creates a symbolic input of at most `CBMC_LEN` bytes and invokes
-the loader. CBMC checks the configured bounds, pointer, overflow, conversion,
-and division-by-zero properties. `CBMC_UNWIND` controls the loop-unwinding
-bound. Unwinding assertions are enabled: if the selected bound is insufficient
-to cover a loop, the run must not be reported as a successful complete check.
+CBMC is bounded model checking. Unwinding assertions are on, so a bound
+that is too small fails the job instead of hiding paths. A pass means the
+bounds, pointer, overflow, conversion and division checks hold for every
+input within the stated size. All five jobs currently pass.
 
-CBMC is bounded model checking, not an unbounded proof. Passing means the
-configured properties hold within the modeled input and unwinding bounds.
+## Eva results
+
+A job's result counts the properties in animula-ng's own files (Frama-C's
+libc model is ignored). `Unknown`, `Invalid` and `Partially proven` are
+open alarms and are listed in `build/verify/<job>.alarms`. Eva runs to
+completion on the four default jobs, but every job still has open alarms
+at precision 1 (csexp 7, load 338, learn 90, heap 32); most are
+`\initialized` and `\valid_read` on parser and decoder state, which look
+like loss of precision rather than errors (CBMC proves the same bounds for
+the parsers). Triage these, by raising precision locally or with ACSL
+annotations, before treating `make eva` as a gate.
 
 ## What these checks do not prove
 
