@@ -1,8 +1,8 @@
-(declare-learn-bytes 8192)
-(define rate (learn-ewma-make 4))
-(define seen (learn-cms-make 8 4))
-(define lat (learn-hist-make (list 10 20 50 100 200)))
-(define head (learn-lin-make 4 655 64 -1000 1000))
+(import (laco core) (boom learn))
+(define-learn rate (ewma 4))
+(define-learn seen (cms 8 4))
+(define-learn lat  (hist (10 20 50 100 200)))
+(define-learn head (lin 4 655 64 -1000 1000))
 (define (feed i)
   (if (= i 200)
       #t

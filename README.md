@@ -48,17 +48,21 @@ build/linux/animula-vm --tier=kernel --verify prog.lef
 build/linux/animula-vm --dump prog.lef          # print the IR
 ```
 Kernel-tier programs are compiled with `laco --tier=kernel`.  Programs
-that keep learning state declare its size with `(declare-learn-bytes N)`;
-the helpers (`learn-ewma-*`, `learn-cms-*`, `learn-hist-*`, `learn-lin-*`,
-`learn-state-hash`, `learn-snapshot!`, ...) are listed in
-`spec/isa-spec.scm`.
+that keep learning state import `(boom learn)` and declare each object
+statically with `(define-learn name (ewma 4))` / `(cms ...)` / `(hist ...)` /
+`(lin ...)`; the verifier validates every object and checks total size
+against `learn_max` and enabled `helpers=` categories at load time.  The
+helpers are listed in `spec/isa-spec.scm`.
 
 ## Kernel module (animula-boom)
 `/dev/animula-boom-ctl` loads a lef (CAP_SYS_ADMIN), `/dev/animula-boom`
 answers `(status)` and `(version)`, `/sys/kernel/animula-boom/` shows status.
 Memory is reserved once at module init (`pool_kb`); the interpreter never
-allocates.  0.0.1 does not yet have: signatures, RCU hot swap, the event entry
-point for VED/LSM hooks, helper functions, the audit log.
+allocates.  Module parameters `learn_max` (bytes, mode 0644) and `helpers`
+(comma-separated category list, default `learn`) govern learning-state size
+and enabled helper categories.  The VM is single-threaded and boom serializes
+entry.  0.0.1 does not yet have: signatures, RCU hot swap, the event entry
+point for VED/LSM hooks, the audit log.
 
 ## Status
 - laco corpus (70 programs): 68 pass; `raise` is rejected by the verifier

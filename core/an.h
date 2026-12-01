@@ -50,6 +50,7 @@
 #define AN_MAX_STR 4096u /* max length of any string literal */
 #define AN_ERRMSG 96u
 #define AN_MAX_LEARN (16u << 20) /* learning-state region bytes */
+#define AN_MAX_LEARN_OBJS 256u   /* max declared learning objects per lef */
 
 /* ------------------------------------------------------------------ */
 /* Status codes.  The core never aborts: every failure is a status.      */
@@ -110,9 +111,9 @@ enum
   AN_T_CHAR = 20,
   AN_T_BV = 21, /* immutable, lives in the lef body */
   AN_T_MBV = 22,
-  AN_T_HANDLE = 23, /* opaque learning-state handle */
-  AN_T_ERROR = 24,  /* error object: heap vector (message irritants) */
-  AN_T_VALUES = 25, /* two or more values: v = their list (a pair) */
+  AN_T_HANDLE = 23,  /* opaque learning-state handle */
+  AN_T_ERROR = 24,   /* error object: heap vector (message irritants) */
+  AN_T_VALUES = 25,  /* two or more values: v = their list (a pair) */
   AN_T_VALUES0 = 26, /* zero values */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
@@ -221,6 +222,28 @@ typedef struct an_fn
 /* Loaded program                                                       */
 /* ------------------------------------------------------------------ */
 
+/* Declared learning-state object kinds (from lef metadata `(learn ...)'). */
+enum
+{
+  AN_LK_EWMA = 1,
+  AN_LK_CMS = 2,
+  AN_LK_HIST = 3,
+  AN_LK_LIN = 4
+};
+
+typedef struct an_learn_desc
+{
+  uint8_t kind;     /* AN_LK_EWMA .. AN_LK_LIN */
+  uint32_t off;     /* byte offset in the learning region (8-byte aligned) */
+  uint32_t size;    /* total bytes incl. 8-byte object header */
+  uint32_t p0;      /* ewma: shift; cms: width_log2; hist: n_edges; lin: n */
+  uint32_t p1;      /* cms: depth; hist: start index in learn_edges[] */
+  int32_t lr_q16;   /* lin: learning rate (Q16) */
+  int32_t max_step; /* lin: per-update weight step bound */
+  int32_t w_min;    /* lin: minimum weight */
+  int32_t w_max;    /* lin: maximum weight */
+} an_learn_desc;
+
 typedef struct an_prog
 {
   uint8_t *body; /* copy of the lef body (owned) */
@@ -241,12 +264,24 @@ typedef struct an_prog
   uint16_t fn_init;
   uint16_t nglobals;
   an_tier tier;
-  uint32_t learn_bytes; /* declared learning-state region, 0 = none */
+  uint32_t helpers;          /* enabled helper category bitmask at load */
+  uint32_t learn_bytes;      /* exact region size from declarations, 0 = none */
+  an_learn_desc *learn_objs; /* statically declared learning objects */
+  uint16_t nlearn;
+  int32_t *learn_edges; /* concatenated histogram edges */
+  uint32_t nlearn_edges;
   /* closures with a rest parameter, from the metadata: program offset of
    * the entry << 8 | index of the rest argument */
   uint32_t *rest;
   uint16_t nrest;
 } an_prog;
+
+typedef struct an_load_opts
+{
+  an_tier tier;
+  uint32_t learn_max; /* max learning region bytes (capped at AN_MAX_LEARN) */
+  uint32_t helpers;   /* bitmask of enabled helper categories (AN_HCAT_*) */
+} an_load_opts;
 
 /* ------------------------------------------------------------------ */
 /* VM                                                                    */
@@ -311,7 +346,6 @@ typedef struct an_vm
   uint8_t *learn;     /* live region, learn_bytes */
   uint8_t *learn_ref; /* reference snapshot, same size */
   uint32_t learn_bytes;
-  bool learn_open; /* *-make helpers allowed (load run) */
 
   an_obj eq_a[AN_EQUAL_DEPTH]; /* equal? work stack */
   an_obj eq_b[AN_EQUAL_DEPTH];
@@ -327,6 +361,10 @@ typedef struct an_vm
 /* ------------------------------------------------------------------ */
 
 /* lef.c + verify.c */
+bool an_parse_helpers (const char *spec, uint32_t *out);
+an_status an_load_with (const uint8_t *buf, uint32_t len,
+                        const an_load_opts *opts, an_prog *out, char *err,
+                        uint32_t errlen);
 an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *out,
                    char *err, uint32_t errlen);
 void an_unload (an_prog *p);

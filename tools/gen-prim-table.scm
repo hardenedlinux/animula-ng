@@ -7,7 +7,9 @@
 ;;; The spec is the single source of truth: the VM's verifier tables and
 ;;; laco's helper registrations both come from here.
 
-(use-modules (ice-9 match))
+(use-modules (ice-9 format)
+             (ice-9 match)
+             (srfi srfi-1))
 
 (define (field key clauses default)
   (let ((c (assq key clauses)))
@@ -32,19 +34,35 @@
    (map (lambda (r) (match r (('helper pn nm cl ...) (list pn nm cl))))
         (rows spec 'helpers 'helper))))
 
+(define (helper-categories spec)
+  ;; ((name bit desc) ...) from (helpers (categories ...))
+  (let ((c (assq 'categories (section spec 'helpers))))
+    (if c (cdr c) '())))
+
+(define (c-ident-upper sym)
+  (string-map (lambda (ch) (if (char=? ch #\-) #\_ (char-upcase ch)))
+              (symbol->string sym)))
+
 (define (gen-c spec)
   (let* ((entries (all-entries spec))
+         (cats (helper-categories spec))
+         (cat-id (lambda (sym)
+                   (let ((c (assq sym cats)))
+                     (unless c (error "unknown helper category" sym))
+                     (+ 1 (cadr c)))))
          (n (+ 1 (apply max (map car entries))))
          (arity (make-vector n 0))
          (tier (make-vector n 0))
-         (load (make-vector n 0))
+         (hcat (make-vector n 0))
          (name (make-vector n "reserved")))
     (for-each
      (match-lambda
        ((pn nm cl)
         (vector-set! arity pn (field 'arity cl 0))
         (vector-set! name pn (symbol->string nm))
-        (vector-set! load pn (if (eq? (field 'phase cl #f) 'load) 1 0))
+        (let ((cat (field 'category cl #f)))
+          (when cat
+            (vector-set! hcat pn (cat-id cat))))
         (vector-set! tier pn
                      (logior (if (allowed? (field 'full cl 'reject)) 1 0)
                              (if (allowed? (field 'kernel cl 'reject)) 2 0)))))
@@ -55,17 +73,41 @@
     (display "#ifndef ANIMULA_PRIM_TABLE_H\n#define ANIMULA_PRIM_TABLE_H\n\n")
     (format #t "#define AN_PRIM_COUNT ~au\n" n)
     (format #t "#define AN_HELPER_BASE ~au\n" (field 'base (section spec 'helpers) n))
-    (format #t "#define AN_HELPER_ABI ~au\n\n"
+    (format #t "#define AN_HELPER_ABI ~au\n"
             (field 'abi-version (section spec 'helpers) 0))
-    (display "/* bit 0: accepted in the full tier, bit 1: in the kernel tier,\n")
-    (display " * bit 2: load phase only */\n")
+    (format #t "#define AN_HCAT_COUNT ~au\n" (length cats))
+    (for-each
+     (match-lambda
+       ((sym bit _desc)
+        (let ((u (c-ident-upper sym)))
+          (format #t "#define AN_HCAT_ID_~a ~au\n" u (+ 1 bit))
+          (format #t "#define AN_HCAT_~a (1u << ~au)\n" u bit))))
+     cats)
+    (format #t "#define AN_HCAT_ALL 0x~xu\n\n"
+            (let loop ((cs cats) (m 0))
+              (if (null? cs) m (loop (cdr cs) (logior m (ash 1 (cadar cs)))))))
+    (display "/* bit 0: accepted in the full tier, bit 1: in the kernel tier */\n")
     (display "static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {\n")
     (let loop ((i 0))
       (when (< i n)
         (format #t "  ~a, /* ~a ~a */\n"
-                (logior (vector-ref tier i) (* 4 (vector-ref load i)))
-                i (vector-ref name i))
+                (vector-ref tier i) i (vector-ref name i))
         (loop (+ i 1))))
+    (display "};\n\n")
+    (display "/* 0: not a categorized helper; otherwise 1 + category bit index */\n")
+    (display "static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {\n")
+    (let loop ((i 0))
+      (when (< i n)
+        (format #t "  ~a,~a" (vector-ref hcat i)
+                (if (= 0 (modulo (+ i 1) 16)) "\n" ""))
+        (loop (+ i 1))))
+    (display "\n};\n\n")
+    (display "static const char *const an_hcat_name[AN_HCAT_COUNT] = {\n")
+    (for-each
+     (match-lambda
+       ((sym _bit _desc)
+        (format #t "  ~s,\n" (symbol->string sym))))
+     (sort cats (lambda (a b) (< (cadr a) (cadr b)))))
     (display "};\n\n")
     (display "static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {\n")
     (let loop ((i 0))
@@ -85,18 +127,32 @@
 
 (define (gen-laco spec)
   (let ((helpers (rows spec 'helpers 'helper))
+        (cats (helper-categories spec))
         (core (filter (lambda (r) (>= (cadr r) *laco-core-base*))
                       (rows spec 'primitives 'prim))))
     (display ";;; SPDX-License-Identifier: GPL-3.0-or-later\n")
     (display ";;; Generated from animula-ng spec/isa-spec.scm by\n")
     (display ";;; tools/gen-prim-table.scm.  Do not edit by hand.\n\n")
     (display "(define-module (laco prim-helpers)\n")
-    (display "  #:export (*helper-abi* *helper-base* *helper-primitives*\n")
-    (display "            *core-primitives*))\n\n")
+    (display "  #:export (*helper-abi* *helper-base* *helper-categories*\n")
+    (display "            *helper-primitives* *core-primitives*))\n\n")
     (format #t "(define *helper-abi* ~a)\n"
             (field 'abi-version (section spec 'helpers) 0))
     (format #t "(define *helper-base* ~a)\n\n"
             (field 'base (section spec 'helpers) 0))
+    (display ";; ((category-name helper-name ...) ...)\n")
+    (display "(define *helper-categories*\n  '(")
+    (for-each
+     (match-lambda
+       ((sym _bit _desc)
+        (let ((names (filter-map
+                      (match-lambda
+                        (('helper _pn nm cl ...)
+                         (and (eq? (field 'category cl #f) sym) nm)))
+                      helpers)))
+          (format #t "~%    (~a~{ ~a~})" sym names))))
+     (sort cats (lambda (a b) (< (cadr a) (cadr b)))))
+    (display "))\n\n")
     (display ";; (number name arity (arg-type ...) return-type)\n")
     (display "(define *helper-primitives*\n  '(")
     (for-each

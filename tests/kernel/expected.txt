@@ -13,6 +13,9 @@ rej-display 2 verify
 rej-real 2 verify
 learn 0 72
 learn-restore 0 5
-learn-hash 0 #x3bf86a79785a68e1f5eb55b8592c8d8f9e0ae6dc0b9f12defc6fff1d18c34fd6
-err-learn-full 1 heap
+learn-hash 0 #x868f484bc8d02fd6ed29b3ac88b0dbc49ca8d19ca75e5fa36884d18f857d9bc7
 rej-learn-noregion 2 verify
+rej-learn-malformed 2 format
+learn 2 verify --learn-max=1024
+learn 2 verify --helpers=none
+rej-learn-noregion 2 verify --helpers=none

@@ -20,6 +20,7 @@ struct boom_state
   u64 loads;
   u64 rejects;
   u64 queries;
+  u32 helpers_mask; /* enabled helper categories (parsed from helpers=) */
 };
 
 extern struct boom_state boom_state;

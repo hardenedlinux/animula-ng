@@ -50,6 +50,18 @@ static unsigned long budget = 1000000;
 module_param (budget, ulong, 0444);
 MODULE_PARM_DESC (budget, "instruction budget per run (must be > 0)");
 
+static unsigned int learn_max = 1024u * 1024u;
+module_param (learn_max, uint, 0644);
+MODULE_PARM_DESC (learn_max,
+                  "max learning-state region per lef in bytes (writable at "
+                  "run time; applies to subsequent loads)");
+
+static char *helpers = "learn";
+module_param (helpers, charp, 0444);
+MODULE_PARM_DESC (helpers,
+                  "comma-separated helper categories enabled in kernel tier "
+                  "(e.g. learn, all, none)");
+
 #define MAX_LEF (256u * 1024u)
 
 struct boom_state boom_state;
@@ -67,13 +79,17 @@ static void boom_unload_locked (void)
 
 static int boom_load_locked (const u8 *buf, u32 len)
 {
+  an_load_opts opts;
   an_config cfg;
   an_status st;
   char err[96];
 
   boom_unload_locked ();
   err[0] = '\0';
-  st = an_load (buf, len, AN_TIER_KERNEL, &boom_state.prog, err, sizeof (err));
+  opts.tier = AN_TIER_KERNEL;
+  opts.learn_max = READ_ONCE (learn_max);
+  opts.helpers = boom_state.helpers_mask;
+  st = an_load_with (buf, len, &opts, &boom_state.prog, err, sizeof (err));
   if (st != AN_OK)
   {
     boom_state.rejects++;
@@ -315,6 +331,12 @@ static int __init animula_boom_init (void)
   size_t size = (size_t)pool_kb * 1024u;
 
   mutex_init (&boom_state.lock);
+  if (!an_parse_helpers (helpers, &boom_state.helpers_mask))
+  {
+    pr_err ("animula-boom: unknown helper category in helpers='%s'\n",
+            helpers ? helpers : "");
+    return -EINVAL;
+  }
   boom_state.region = vzalloc (size);
   if (!boom_state.region)
     return -ENOMEM;

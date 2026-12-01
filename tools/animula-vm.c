@@ -10,6 +10,9 @@
  *     --heap=BYTES         GC heap size (default 1 MiB)
  *     --stack=SLOTS        VM stack slots (default 8192)
  *     --depth=N            call depth limit (default 1024)
+ *     --learn-max=BYTES    max learning-state region bytes (default 16 MiB)
+ *     --helpers=LIST       enabled helper categories (learn, all, none; default
+ * all)
  *     --print-result       print the value left by the program (int, bool,
  *                          rational, char, null, unspecified)
  *
@@ -110,6 +113,8 @@ static void dump (const an_prog *p)
   uint16_t k;
   printf ("; %u instructions, %u functions, %u globals, pool %u\n", p->ir_len,
           p->nfns, p->nglobals, p->pool_len);
+  if (p->nlearn > 0u)
+    printf ("; learn: %u objects, %u bytes\n", p->nlearn, p->learn_bytes);
   for (k = 0; k < p->nfns; k++)
     printf ("; fn %u: entry %u kind %u arity %u opt %u env %u max_stack %u\n",
             k, p->fns[k].entry, p->fns[k].kind, p->fns[k].arity, p->fns[k].opt,
@@ -125,6 +130,7 @@ static void dump (const an_prog *p)
 int main (int argc, char **argv)
 {
   an_config cfg;
+  an_load_opts lopts;
   an_prog prog;
   an_vm vm;
   const char *path = NULL;
@@ -143,6 +149,9 @@ int main (int argc, char **argv)
 #else
   cfg.tier = AN_TIER_FULL;
 #endif
+  lopts.tier = cfg.tier;
+  lopts.learn_max = AN_MAX_LEARN;
+  (void)an_parse_helpers ("all", &lopts.helpers);
 
   for (i = 1; i < argc; i++)
   {
@@ -172,6 +181,16 @@ int main (int argc, char **argv)
       cfg.stack_slots = (uint32_t)v;
     else if (v = num_opt (a, "--depth", &m), m)
       cfg.depth_limit = (uint32_t)v;
+    else if (v = num_opt (a, "--learn-max", &m), m)
+      lopts.learn_max = (uint32_t)v;
+    else if (strncmp (a, "--helpers=", 10) == 0)
+    {
+      if (!an_parse_helpers (a + 10, &lopts.helpers))
+      {
+        fprintf (stderr, "unknown helper category in %s\n", a);
+        return 3;
+      }
+    }
     else if (a[0] == '-')
     {
       fprintf (stderr, "unknown option %s\n", a);
@@ -180,6 +199,7 @@ int main (int argc, char **argv)
     else
       path = a;
   }
+  lopts.tier = cfg.tier;
   if (!path)
   {
     fprintf (stderr, "usage: animula-vm [options] file.lef\n");
@@ -192,7 +212,7 @@ int main (int argc, char **argv)
   }
 
   err[0] = '\0';
-  st = an_load (buf, len, cfg.tier, &prog, err, sizeof (err));
+  st = an_load_with (buf, len, &lopts, &prog, err, sizeof (err));
   free (buf);
   if (st != AN_OK)
   {

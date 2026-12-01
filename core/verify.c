@@ -578,6 +578,93 @@ static an_status set_state (vctx *v, uint32_t i, uint32_t d, uint16_t pid,
   return AN_OK;
 }
 
+static bool str_eq_slice (const char *s, uint32_t len, const char *lit)
+{
+  uint32_t i;
+  /*@ loop variant len - i; */
+  for (i = 0; i < len; i++)
+    if (lit[i] == '\0' || s[i] != lit[i])
+      return false;
+  return lit[i] == '\0';
+}
+
+/* Parse a comma-separated list of helper category names ("learn", "all",
+ * "none", or "") into a bitmask. */
+bool an_parse_helpers (const char *spec, uint32_t *out)
+{
+  uint32_t mask = 0, pos = 0, guard = 256u;
+  if (out == NULL)
+    return false;
+  if (spec == NULL || spec[0] == '\0')
+  {
+    *out = 0u;
+    return true;
+  }
+  /*@ loop variant guard; */
+  while (guard > 0u)
+  {
+    uint32_t start = pos, len = 0, ci;
+    bool matched = false;
+    guard--;
+    /*@ loop variant 65 - len; */
+    while (spec[pos] != '\0' && spec[pos] != ',' && len < 64u)
+    {
+      pos++;
+      len++;
+    }
+    if (len == 0u || (spec[pos] != '\0' && spec[pos] != ','))
+      return false;
+    if (str_eq_slice (&spec[start], len, "none"))
+    {
+      if (start != 0u || spec[pos] != '\0')
+        return false;
+      *out = 0u;
+      return true;
+    }
+    if (str_eq_slice (&spec[start], len, "all"))
+    {
+      if (start != 0u || spec[pos] != '\0')
+        return false;
+      *out = AN_HCAT_ALL;
+      return true;
+    }
+    /*@ loop variant AN_HCAT_COUNT - ci; */
+    for (ci = 0; ci < AN_HCAT_COUNT; ci++)
+      if (str_eq_slice (&spec[start], len, an_hcat_name[ci]))
+      {
+        mask |= (1u << ci);
+        matched = true;
+        break;
+      }
+    if (!matched)
+      return false;
+    if (spec[pos] == '\0')
+    {
+      *out = mask;
+      return true;
+    }
+    pos++; /* skip ',' */
+  }
+  return false;
+}
+
+static bool helper_disabled (const an_prog *p, uint32_t pn)
+{
+  uint8_t cat;
+  if (pn >= AN_PRIM_COUNT)
+    return false;
+  cat = an_prim_hcat[pn];
+  if (cat == 0u)
+    return false;
+  return (p->helpers & (1u << (cat - 1u))) == 0u;
+}
+
+static bool needs_learn_decl (const an_prog *p, uint32_t pn)
+{
+  return pn < AN_PRIM_COUNT && an_prim_hcat[pn] == AN_HCAT_ID_LEARN
+         && p->nlearn == 0u;
+}
+
 static bool prim_allowed (const an_prog *p, uint32_t pn)
 {
   uint8_t bit = (p->tier == AN_TIER_KERNEL) ? 2u : 1u;
@@ -585,16 +672,9 @@ static bool prim_allowed (const an_prog *p, uint32_t pn)
     return false;
   if ((an_prim_tier[pn] & bit) == 0u)
     return false;
-  /* load-phase helpers create learning state: the lef must declare it */
-  if ((an_prim_tier[pn] & 4u) != 0u && p->learn_bytes == 0u)
+  if (helper_disabled (p, pn) || needs_learn_decl (p, pn))
     return false;
   return an_prim_implemented ((uint16_t)pn);
-}
-
-static bool needs_region (const an_prog *p, uint32_t pn)
-{
-  return pn < AN_PRIM_COUNT && (an_prim_tier[pn] & 4u) != 0u
-         && p->learn_bytes == 0u;
 }
 
 /* ---------------------------------------------------------------- */
@@ -602,35 +682,233 @@ static bool needs_region (const an_prog *p, uint32_t pn)
 /* ---------------------------------------------------------------- */
 
 /* After the body: optional "LEFM" u32-be-len <canonical s-expr>:
- *   (lef-meta (version 1) [(learn-bytes N)] [(rest OFF IDX ...)])
+ *   (lef-meta (version 1) [(learn OBJ ...)] [(rest OFF IDX ...)])
+ * learn: statically declared learning objects:
+ *   (ewma SHIFT)
+ *   (cms WIDTH_LOG2 DEPTH)
+ *   (hist (EDGE0 EDGE1 ...))
+ *   (lin N LR_Q16 MAX_STEP W_MIN W_MAX)
  * rest: closures with a rest parameter, as pairs of the entry's program
  * offset and the index of the rest argument (the closure instruction has no
  * field for it).  Offsets must increase; each must be a closure entry with
  * IDX < arity (checked when the functions are registered).
  * Unknown keys, repeated keys and trailing bytes are rejected. */
+static an_status parse_learn_meta (an_prog *p, const an_csexp *sp,
+                                   const uint8_t *buf, const an_csnode *e,
+                                   uint32_t learn_max, char *err,
+                                   uint32_t errlen)
+{
+  uint32_t nobj, total_edges = 0, edge_pos = 0, i;
+  uint64_t used = 8u; /* LR_HDR */
+  uint16_t cur;
+
+  if (e->count < 2u || (uint32_t)e->count - 1u > AN_MAX_LEARN_OBJS)
+  {
+    an_set_err (err, errlen, "learn: bad object count", e->count);
+    return AN_E_FORMAT;
+  }
+  if ((p->helpers & AN_HCAT_LEARN) == 0u)
+  {
+    an_set_err (err, errlen, "helper category disabled", AN_HCAT_ID_LEARN);
+    return AN_E_VERIFY;
+  }
+  nobj = (uint32_t)e->count - 1u;
+
+  /* Pass 1: count histogram edges so we can allocate once. */
+  cur = (e->first < sp->n) ? sp->node[e->first].next : AN_CSEXP_NONE;
+  /*@ loop variant nobj - i; */
+  for (i = 0; i < nobj; i++)
+  {
+    const an_csnode *obj;
+    uint16_t head;
+    if (cur >= sp->n)
+    {
+      an_set_err (err, errlen, "learn: truncated object list", i);
+      return AN_E_FORMAT;
+    }
+    obj = &sp->node[cur];
+    if (obj->atom || obj->count < 2u || obj->first >= sp->n)
+    {
+      an_set_err (err, errlen, "learn: malformed object", i);
+      return AN_E_FORMAT;
+    }
+    head = obj->first;
+    if (an_csexp_atom_is (sp, buf, head, "hist"))
+    {
+      uint16_t el_id = sp->node[head].next;
+      const an_csnode *el;
+      if (obj->count != 2u || el_id >= sp->n)
+      {
+        an_set_err (err, errlen, "learn: hist expects (hist (edges...))", i);
+        return AN_E_FORMAT;
+      }
+      el = &sp->node[el_id];
+      if (el->atom || el->count < 1u || el->count > 4096u
+          || total_edges > 65536u - el->count)
+      {
+        an_set_err (err, errlen, "learn: hist edge count out of range", i);
+        return AN_E_FORMAT;
+      }
+      total_edges += el->count;
+    }
+    cur = obj->next;
+  }
+
+  p->learn_objs = (an_learn_desc *)os_malloc (nobj * sizeof (an_learn_desc));
+  if (p->learn_objs == NULL)
+    return AN_E_NOMEM;
+  if (total_edges > 0u)
+  {
+    p->learn_edges = (int32_t *)os_malloc (total_edges * sizeof (int32_t));
+    if (p->learn_edges == NULL)
+      return AN_E_NOMEM;
+  }
+
+  /* Pass 2: validate each object, record descriptors, compute exact layout. */
+  cur = sp->node[e->first].next;
+  /*@ loop variant nobj - i; */
+  for (i = 0; i < nobj; i++)
+  {
+    const an_csnode *obj = &sp->node[cur];
+    uint16_t head = obj->first;
+    uint16_t a1 = sp->node[head].next;
+    an_learn_desc *d = &p->learn_objs[i];
+    uint64_t data = 0, obj_size;
+
+    an_memset (d, 0, sizeof (*d));
+    if (an_csexp_atom_is (sp, buf, head, "ewma"))
+    {
+      uint32_t shift;
+      if (obj->count != 2u || !an_csexp_atom_u32 (sp, buf, a1, 16u, &shift)
+          || shift < 1u)
+      {
+        an_set_err (err, errlen, "learn: bad ewma declaration", i);
+        return AN_E_FORMAT;
+      }
+      d->kind = AN_LK_EWMA;
+      d->p0 = shift;
+      data = 24u;
+    }
+    else if (an_csexp_atom_is (sp, buf, head, "cms"))
+    {
+      uint16_t a2 = (a1 < sp->n) ? sp->node[a1].next : AN_CSEXP_NONE;
+      uint32_t w, dep;
+      uint64_t words;
+      if (obj->count != 3u || !an_csexp_atom_u32 (sp, buf, a1, 24u, &w)
+          || w < 1u || !an_csexp_atom_u32 (sp, buf, a2, 4u, &dep) || dep < 1u)
+      {
+        an_set_err (err, errlen, "learn: bad cms declaration", i);
+        return AN_E_FORMAT;
+      }
+      words = (uint64_t)dep << w;
+      d->kind = AN_LK_CMS;
+      d->p0 = w;
+      d->p1 = dep;
+      data = 16u + 4u * words;
+    }
+    else if (an_csexp_atom_is (sp, buf, head, "hist"))
+    {
+      const an_csnode *el = &sp->node[a1];
+      uint32_t ne = el->count, k, base = edge_pos;
+      uint16_t ec = el->first;
+      int32_t prev = 0;
+      /*@ loop variant ne - k; */
+      for (k = 0; k < ne; k++)
+      {
+        int32_t ev;
+        if (ec >= sp->n
+            || !an_csexp_atom_i32 (sp, buf, ec, INT32_MIN, INT32_MAX, &ev)
+            || (k > 0u && ev <= prev))
+        {
+          an_set_err (err, errlen, "learn: hist edges must strictly ascend", i);
+          return AN_E_FORMAT;
+        }
+        p->learn_edges[edge_pos++] = ev;
+        prev = ev;
+        ec = sp->node[ec].next;
+      }
+      d->kind = AN_LK_HIST;
+      d->p0 = ne;
+      d->p1 = base;
+      data = 16u + 4u * (uint64_t)ne + 4u * ((uint64_t)ne + 1u);
+    }
+    else if (an_csexp_atom_is (sp, buf, head, "lin"))
+    {
+      uint16_t a2 = (a1 < sp->n) ? sp->node[a1].next : AN_CSEXP_NONE;
+      uint16_t a3 = (a2 < sp->n) ? sp->node[a2].next : AN_CSEXP_NONE;
+      uint16_t a4 = (a3 < sp->n) ? sp->node[a3].next : AN_CSEXP_NONE;
+      uint16_t a5 = (a4 < sp->n) ? sp->node[a4].next : AN_CSEXP_NONE;
+      uint32_t n;
+      int32_t lr, step, wmin, wmax;
+      if (obj->count != 6u || !an_csexp_atom_u32 (sp, buf, a1, 65536u, &n)
+          || n < 1u || !an_csexp_atom_i32 (sp, buf, a2, 0, INT32_MAX, &lr)
+          || !an_csexp_atom_i32 (sp, buf, a3, 0, INT32_MAX, &step)
+          || !an_csexp_atom_i32 (sp, buf, a4, INT32_MIN, INT32_MAX, &wmin)
+          || !an_csexp_atom_i32 (sp, buf, a5, INT32_MIN, INT32_MAX, &wmax)
+          || wmin > wmax)
+      {
+        an_set_err (err, errlen, "learn: bad lin declaration", i);
+        return AN_E_FORMAT;
+      }
+      d->kind = AN_LK_LIN;
+      d->p0 = n;
+      d->lr_q16 = lr;
+      d->max_step = step;
+      d->w_min = wmin;
+      d->w_max = wmax;
+      data = 24u + 4u * (uint64_t)n;
+    }
+    else
+    {
+      an_set_err (err, errlen, "learn: unknown object kind", i);
+      return AN_E_FORMAT;
+    }
+
+    obj_size = (8u + data + 7u) & ~(uint64_t)7u;
+    if (obj_size > (uint64_t)learn_max || used > (uint64_t)learn_max - obj_size)
+    {
+      an_set_err (err, errlen, "learn: region exceeds learn_max", learn_max);
+      return AN_E_VERIFY;
+    }
+    d->off = (uint32_t)used;
+    d->size = (uint32_t)obj_size;
+    used += obj_size;
+    cur = obj->next;
+  }
+
+  p->nlearn = (uint16_t)nobj;
+  p->nlearn_edges = edge_pos;
+  p->learn_bytes = (uint32_t)used;
+  return AN_OK;
+}
+
 static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
-                                char *err, uint32_t errlen, an_csexp *sp);
+                                uint32_t learn_max, char *err, uint32_t errlen,
+                                an_csexp *sp);
 
 static an_status parse_meta (an_prog *p, const uint8_t *t, uint32_t len,
-                             char *err, uint32_t errlen)
+                             uint32_t learn_max, char *err, uint32_t errlen)
 {
   /* the node array is too big for a kernel stack frame: allocate it */
   an_csexp *sp = (an_csexp *)os_malloc (sizeof (an_csexp));
   an_status st;
   if (sp == NULL)
     return AN_E_NOMEM;
-  st = parse_meta_in (p, t, len, err, errlen, sp);
+  st = parse_meta_in (p, t, len, learn_max, err, errlen, sp);
   os_free (sp);
   return st;
 }
 
 static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
-                                char *err, uint32_t errlen, an_csexp *sp)
+                                uint32_t learn_max, char *err, uint32_t errlen,
+                                an_csexp *sp)
 {
   uint32_t mlen, v;
   uint16_t c;
   bool have_version = false, have_learn = false, have_rest = false;
 
+  if (learn_max > AN_MAX_LEARN)
+    learn_max = AN_MAX_LEARN;
   if (len == 0u)
     return AN_OK;
   if (len < 8u || t[0] != 'L' || t[1] != 'E' || t[2] != 'F' || t[3] != 'M')
@@ -657,8 +935,18 @@ static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
     const an_csnode *e = &sp->node[c];
     uint16_t key = e->first;
     uint16_t val = (key < sp->n) ? sp->node[key].next : AN_CSEXP_NONE;
-    if (!e->atom && e->count >= 1u
-        && an_csexp_atom_is (sp, &t[8], key, "rest") && !have_rest)
+    if (!e->atom && e->count >= 1u && an_csexp_atom_is (sp, &t[8], key, "learn")
+        && !have_learn)
+    {
+      an_status st = parse_learn_meta (p, sp, &t[8], e, learn_max, err, errlen);
+      if (st != AN_OK)
+        return st;
+      have_learn = true;
+      c = e->next;
+      continue;
+    }
+    if (!e->atom && e->count >= 1u && an_csexp_atom_is (sp, &t[8], key, "rest")
+        && !have_rest)
     {
       uint32_t n = (uint32_t)e->count - 1u, i, off, idx, prev = 0;
       uint16_t a = val;
@@ -675,8 +963,8 @@ static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
       {
         uint16_t b = (a < sp->n) ? sp->node[a].next : AN_CSEXP_NONE;
         if (!an_csexp_atom_u32 (sp, &t[8], a, 0xFFFFFFu, &off)
-            || !an_csexp_atom_u32 (sp, &t[8], b, AN_MAX_ARGC, &idx)
-            || idx < 1u || (i > 0u && off <= prev))
+            || !an_csexp_atom_u32 (sp, &t[8], b, AN_MAX_ARGC, &idx) || idx < 1u
+            || (i > 0u && off <= prev))
         {
           an_set_err (err, errlen, "rest: bad entry", i / 2u);
           return AN_E_FORMAT;
@@ -703,16 +991,6 @@ static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
         return AN_E_FORMAT;
       }
       have_version = true;
-    }
-    else if (an_csexp_atom_is (sp, &t[8], key, "learn-bytes") && !have_learn)
-    {
-      if (!an_csexp_atom_u32 (sp, &t[8], val, AN_MAX_LEARN, &v))
-      {
-        an_set_err (err, errlen, "learn-bytes out of range", 0);
-        return AN_E_FORMAT;
-      }
-      p->learn_bytes = v;
-      have_learn = true;
     }
     else
     {
@@ -895,9 +1173,10 @@ static an_status verify_fn (vctx *v, uint16_t fi)
       break;
     }
     case K_PRIM:
-      if (needs_region (p, di.b))
-        return fail (v, "learning-state helper without declare-learn-bytes",
-                     di.b);
+      if (helper_disabled (p, di.b))
+        return fail (v, "helper category disabled", di.b);
+      if (needs_learn_decl (p, di.b))
+        return fail (v, "learning helper without declared objects", di.b);
       if (!prim_allowed (p, di.b))
         return fail (v, "primitive not allowed", di.b);
       if (di.b == 14u) /* restore: return */
@@ -941,9 +1220,10 @@ static an_status verify_fn (vctx *v, uint16_t fi)
           return fail (v, "bad symbol offset", v->off[i]);
         break;
       case AN_T_PRIM:
-        if (needs_region (p, di.b))
-          return fail (v, "learning-state helper without declare-learn-bytes",
-                       di.b);
+        if (helper_disabled (p, di.b))
+          return fail (v, "helper category disabled", di.b);
+        if (needs_learn_decl (p, di.b))
+          return fail (v, "learning helper without declared objects", di.b);
         if (!prim_allowed (p, di.b))
           return fail (v, "primitive object not allowed", di.b);
         break;
@@ -1236,6 +1516,10 @@ void an_unload (an_prog *p)
     os_free (p->pool);
   if (p->fns)
     os_free (p->fns);
+  if (p->learn_objs)
+    os_free (p->learn_objs);
+  if (p->learn_edges)
+    os_free (p->learn_edges);
   if (p->rest)
     os_free (p->rest);
   an_memset (p, 0, sizeof (*p));
@@ -1324,8 +1608,9 @@ static an_status lef_symtab (an_prog *p, char *err, uint32_t errlen)
   return AN_OK;
 }
 
-an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
-                   char *err, uint32_t errlen)
+an_status an_load_with (const uint8_t *buf, uint32_t len,
+                        const an_load_opts *opts, an_prog *p, char *err,
+                        uint32_t errlen)
 {
   vctx v;
   uint32_t msize, gsize, psize, csize, body;
@@ -1334,16 +1619,18 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
   uint32_t n = 0, i;
   uint16_t idx;
   uint8_t *rest_used = NULL;
+  uint32_t learn_max = opts ? opts->learn_max : AN_MAX_LEARN;
 
   an_memset (p, 0, sizeof (*p));
   an_memset (&v, 0, sizeof (v));
   v.p = p;
   v.err = err;
   v.errlen = errlen;
-  p->tier = tier;
+  p->tier = opts ? opts->tier : AN_TIER_FULL;
+  p->helpers = opts ? opts->helpers : AN_HCAT_ALL;
 
 #if defined(AN_KERNEL)
-  if (tier != AN_TIER_KERNEL)
+  if (p->tier != AN_TIER_KERNEL)
   {
     an_set_err (err, errlen, "kernel build accepts only kernel tier", 0);
     return AN_E_VERIFY;
@@ -1372,7 +1659,8 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
   p->prog_len = psize;
 
   /* 1b. metadata trailer (the old VM ignores bytes after the body) */
-  st = parse_meta (p, &buf[LEF_HDR + body], len - LEF_HDR - body, err, errlen);
+  st = parse_meta (p, &buf[LEF_HDR + body], len - LEF_HDR - body, learn_max,
+                   err, errlen);
   if (st != AN_OK)
   {
     an_unload (p);
@@ -1539,4 +1827,14 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
     return st;
   }
   return AN_OK;
+}
+
+an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
+                   char *err, uint32_t errlen)
+{
+  an_load_opts opts;
+  opts.tier = tier;
+  opts.learn_max = AN_MAX_LEARN;
+  opts.helpers = AN_HCAT_ALL;
+  return an_load_with (buf, len, &opts, p, err, errlen);
 }

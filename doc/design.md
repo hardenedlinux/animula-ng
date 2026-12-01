@@ -76,6 +76,13 @@ Computed-goto jump table by default; `AN_DISPATCH_SWITCH` selects a switch.
 Frama-C, CBMC, wasm and the kernel module use the switch (no indirect jumps
 in the kernel: retpoline / IBT / objtool).
 
+## Concurrency model
+The VM is single-threaded (matching the MCU design).  An `an_vm` instance
+holds all mutable execution, heap and learning state without internal locks;
+in the kernel module (`vos/boom`), `animula-boom` serializes entry into the
+VM (`boom_state.lock`) so policy execution and online-learning updates run
+in a strict total order.
+
 ## Tiers and build switches
 `AN_KERNEL` (set by boom and boom-um) removes floating point, display, I/O
 and the higher-order primitives from the build; the verifier then accepts
@@ -85,44 +92,75 @@ only kernel-tier programs.  A full build can still verify and run with
 ## Learning state and helper functions
 Helper functions are primitives numbered from 128 (122..127 reserved), so
 they use the normal PRIMITIVE_EXT encoding, verifier whitelist and budget.
-Their names, arity, argument types and kernel-tier budget come from the
-`(helpers ...)` section of `spec/isa-spec.scm`; `make prim-table` and
-`make laco-helpers` generate the VM's and laco's tables from it.
+Each helper belongs to a named category in the `(helpers ...)` section of
+`spec/isa-spec.scm` (`make prim-table` and `make laco-helpers` generate the
+VM's and laco's tables from it).  In the kernel module, the `helpers=`
+module parameter selects which categories are enabled (`learn` by default,
+or `all` / `none` / a comma-separated list); the verifier rejects any lef
+that calls a helper (or declares state) belonging to a disabled category.
+Each category maps one to one to a laco R7RS library (`learn` -> `(boom
+learn)`), so programs that do not import a library carry none of its code.
 
-The first helper family wraps sonicboom-lite's `sbl_learn.h` (EWMA,
+The `learn` helper category wraps sonicboom-lite's `sbl_learn.h` (EWMA,
 count-min sketch, histogram, bounded online linear head, state hash).
-Their state lives in a learning-state region, not in the GC heap:
-- size declared by the program (`(declare-learn-bytes N)` in laco, written
-  as `(learn-bytes N)` in the lef metadata trailer); allocated once at load
-  together with a reference area of the same size; never moved;
-- objects are bump-allocated by the `*-make` helpers, only during the load
-  run; afterwards creating state fails closed;
-- the region holds data only.  The `sbl_*` structs contain pointers, so
-  they are rebuilt on the C stack for every call and their scalar fields
-  written back.  The region's bytes therefore depend only on the updates:
-  the state hash (BLAKE2s-256 over the whole region) is the same on every
-  machine and every load (checked: linux and boom-um, different
-  allocators, identical hash), snapshots can be restored anywhere, and no
-  kernel address ends up in an audit record;
-- Scheme sees opaque handles (type tag 23, kind + offset); every use
-  re-validates the handle against the region;
+Their state lives in a non-moving, pointer-free learning-state region
+outside the GC heap, declared statically per object rather than allocated
+at run time:
+- Scheme programs import `(boom learn)` and declare each object at top level
+  with `define-learn`:
+  ```scheme
+  (import (laco core) (boom learn))
+  (define-learn rate (ewma 4))
+  (define-learn seen (cms 8 4))
+  (define-learn lat  (hist (10 20 50 100 200)))
+  (define-learn head (lin 4 655 64 -1000 1000))
+  ```
+  laco validates each declaration, writes `(learn OBJ ...)` into the lef
+  metadata trailer, and lowers `(define-learn NAME SPEC)` to
+  `(define NAME (%learn-ref IDX))`;
+- each declared object in `(learn OBJ ...)` has one of four forms:
+  - `(ewma SHIFT)` (`SHIFT` in `1..16`, 24-byte payload)
+  - `(cms WIDTH_LOG2 DEPTH)` (`WIDTH_LOG2` in `1..24`, `DEPTH` in `1..4`,
+    `16 + 4 * (DEPTH << WIDTH_LOG2)` bytes)
+  - `(hist (EDGE0 EDGE1 ...))` (`1..4096` strictly ascending signed 32-bit
+    integers, `16 + 4 * N + 4 * (N + 1)` bytes)
+  - `(lin N LR_Q16 MAX_STEP W_MIN W_MAX)` (`N` in `1..65536`, `LR_Q16 >= 0`,
+    `MAX_STEP >= 0`, `W_MIN <= W_MAX`, `24 + 4 * N` bytes)
+- at load time, the verifier validates every object's parameters, computes
+  every 8-byte-aligned object offset and the exact region size, and rejects
+  any lef that has a malformed declaration or exceeds `learn_max` (module
+  parameter, bytes, mode `0644` so an administrator may adjust it at run
+  time for subsequent loads; capped at `AN_MAX_LEARN` = 16 MiB);
+- `an_learn_init` allocates the exact region (plus a reference area of the
+  same size for snapshots) and initializes every declared object before any
+  bytecode runs.  There are no runtime `*-make` helpers and no open-at-run-time
+  allocation phase; a lef using a `learn` helper without declaring any
+  learning object is rejected by the verifier;
+- the region holds data only (`+0` u32 region bytes, `+4` u32 magic `"LRN1"`,
+  followed by 8-byte-aligned `[u32 kind, u32 size, payload]` objects).  The
+  `sbl_*` structs contain pointers, so they are rebuilt on the C stack for
+  every call and their scalar fields written back.  The region's bytes
+  therefore depend only on the declared objects and the updates: the state
+  hash (BLAKE2s-256 over the whole region) is identical across machines,
+  allocators and loads (checked on `linux` and `boom-um`), snapshots can be
+  restored anywhere, and no kernel address reaches an audit record;
+- Scheme sees opaque handles (type tag 23, kind + offset) returned by
+  `%learn-ref`; every use re-validates the handle against the region;
 - `learn-snapshot!` / `learn-restore!` copy the whole region to / from the
-  reference area; `learn-state-hash` / `learn-reference-hash` hash them;
-- a lef that uses a `*-make` helper without declaring a region is rejected
-  by the verifier.
+  reference area; `learn-state-hash` / `learn-reference-hash` hash them.
 
 Sketch keys: an int is used as is; a string, symbol, keyword or bytevector
 (up to 256 bytes) is reduced to the first 8 bytes of its BLAKE2s-256 hash.
 
 ## Metadata trailer
 After the lef body: `"LEFM"`, a big-endian u32 length, then one canonical
-s-expression `(lef-meta (version 1) (learn-bytes N) (rest OFF IDX ...))`.
+s-expression `(lef-meta (version 1) [(learn OBJ ...)] [(rest OFF IDX ...)])`.
+`learn` lists the statically declared learning objects (see above).
 `rest` lists the closures with a rest parameter: OFF is the program offset of
 the closure literal, IDX the index of its rest parameter (see below).
-Parsed by
-`core/csexp.c` (bounded, non-recursive, read-only).  Unknown or repeated
-keys and any other trailing data are rejected.  The old VM reads exactly
-header + body and ignores the trailer.
+Parsed by `core/csexp.c` (bounded, non-recursive, read-only).  Unknown or
+repeated keys and any other trailing data are rejected.  The old VM reads
+exactly header + body and ignores the trailer.
 
 ## R7RS support (laco's `(scheme base)`)
 Rest parameters.  A procedure literal carries its rest index in the opt

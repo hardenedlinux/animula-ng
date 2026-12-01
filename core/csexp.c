@@ -150,3 +150,56 @@ bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
   *out = (uint32_t)v;
   return true;
 }
+
+/* Signed decimal atom without '+' or leading zeros, value in [min, max]. */
+bool an_csexp_atom_i32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
+                        int32_t min, int32_t max, int32_t *out)
+{
+  const an_csnode *nd;
+  uint64_t mag = 0;
+  uint32_t i, start = 0, digits;
+  bool neg = false;
+  int64_t val;
+
+  if (id >= s->n)
+    return false;
+  nd = &s->node[id];
+  if (!nd->atom || nd->len == 0u || nd->len > 11u)
+    return false;
+  if (buf[nd->off] == '-')
+  {
+    neg = true;
+    start = 1u;
+  }
+  digits = nd->len - start;
+  if (digits == 0u || digits > 10u)
+    return false;
+  if (digits > 1u && buf[nd->off + start] == '0')
+    return false;
+  if (neg && digits == 1u && buf[nd->off + start] == '0')
+    return false;
+  /*@ loop variant nd->len - i; */
+  for (i = start; i < nd->len; i++)
+  {
+    uint8_t c = buf[nd->off + i];
+    if (c < '0' || c > '9')
+      return false;
+    mag = mag * 10u + (uint64_t)(c - '0');
+  }
+  if (neg)
+  {
+    if (mag > 2147483648ULL)
+      return false;
+    val = -(int64_t)mag;
+  }
+  else
+  {
+    if (mag > 2147483647ULL)
+      return false;
+    val = (int64_t)mag;
+  }
+  if (val < (int64_t)min || val > (int64_t)max)
+    return false;
+  *out = (int32_t)val;
+  return true;
+}

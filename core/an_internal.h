@@ -65,6 +65,8 @@ bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
                        const char *lit);
 bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
                         uint32_t max, uint32_t *out);
+bool an_csexp_atom_i32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
+                        int32_t min, int32_t max, int32_t *out);
 
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);

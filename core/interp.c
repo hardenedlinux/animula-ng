@@ -1387,15 +1387,15 @@ static void reset_regs (an_vm *vm, uint32_t entry)
  * and internal errors are never caught. */
 static an_status run_catching (an_vm *vm)
 {
+#if defined(AN_KERNEL)
+  return run (vm);
+#else
   an_status st;
-#if !defined(AN_KERNEL)
   uint32_t guard = 1u << 20;
-#endif
   /*@ loop variant guard; */
   for (;;)
   {
     st = run (vm);
-#if !defined(AN_KERNEL)
     if (guard > 0u && vm->prog->tier == AN_TIER_FULL
         && (st == AN_E_TYPE || st == AN_E_RANGE || st == AN_E_ARITY
             || st == AN_E_DIVZERO || st == AN_E_OVERFLOW)
@@ -1444,9 +1444,9 @@ static an_status run_catching (an_vm *vm)
         return st;
       continue;
     }
-#endif
     return st;
   }
+#endif
 }
 
 an_status an_vm_run (an_vm *vm)
@@ -1459,17 +1459,12 @@ an_status an_vm_run (an_vm *vm)
   vm->errmsg[0] = '\0';
   vm->unlimited = (vm->cfg.budget == 0u);
   vm->budget = vm->cfg.budget;
-  /* this is the load run: learning state may be created */
-  vm->learn_open = true;
 
   /* global init: the values left on the stack become the globals */
   reset_regs (vm, p->fns[p->fn_init].entry);
   st = run_catching (vm);
   if (st != AN_HALT)
-  {
-    vm->learn_open = false;
     return st;
-  }
   if (vm->sp != p->nglobals)
     return vm_fail (vm, AN_E_INTERNAL, "global init left wrong depth", vm->sp);
   /*@ loop variant p->nglobals - i; */
@@ -1483,7 +1478,6 @@ an_status an_vm_run (an_vm *vm)
     st = AN_OK;
     vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
   }
-  vm->learn_open = false;
   vm->status = st;
   return st;
 }

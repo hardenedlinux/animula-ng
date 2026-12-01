@@ -1,5 +1,5 @@
-(declare-learn-bytes 4096)
-(define c (learn-cms-make 6 2))
+(import (laco core) (boom learn))
+(define-learn c (cms 6 2))
 (learn-cms-add! c "x" 5)
 (learn-snapshot!)
 (learn-cms-add! c "x" 100)

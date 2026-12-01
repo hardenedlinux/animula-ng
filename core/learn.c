@@ -3,7 +3,12 @@
  * Helper functions over sonicboom-lite's online-learning mechanisms
  * (sbl_learn.h), and the learning-state region they live in.
  *
- * Region (vm->learn, vm->learn_bytes; declared by the lef):
+ * Objects are declared statically in the lef metadata trailer `(learn ...)'.
+ * At load time the verifier validates every declaration and computes the
+ * exact region size; an_learn_init allocates the live and reference regions
+ * and initializes every declared object before any bytecode runs.
+ *
+ * Region (vm->learn, vm->learn_bytes):
  *     +0  u32 used bytes (header included)    +4  u32 magic "LRN1"
  *     +8  objects, each 8-byte aligned:
  *         +0 u32 kind   +4 u32 size (bytes, header included)   +8 data
@@ -22,9 +27,9 @@
  * Integers are stored in host byte order; animula-ng targets are
  * little-endian (checked below).
  *
- * Scheme sees only opaque handles: t = AN_T_HANDLE, f = kind,
- * v = object offset.  Every use re-validates the handle against the
- * region.
+ * Scheme obtains opaque handles by index via `%learn-ref':
+ *   t = AN_T_HANDLE, f = kind, v = object offset.
+ * Every use re-validates the handle against the region.
  */
 #include "an_internal.h"
 #include "prim_table.h"
@@ -38,34 +43,23 @@
 #define LR_MAGIC 0x314E524Cu /* "LRN1" */
 #define OBJ_HDR 8u
 
-enum
-{
-  LK_EWMA = 1,
-  LK_CMS = 2,
-  LK_HIST = 3,
-  LK_LIN = 4
-};
-
-#define H_EWMA_MAKE 128u
+#define H_LEARN_REF 128u
 #define H_EWMA_UPDATE 129u
 #define H_EWMA_ZSCORE 130u
 #define H_EWMA_MEAN 131u
-#define H_CMS_MAKE 132u
-#define H_CMS_ADD 133u
-#define H_CMS_QUERY 134u
-#define H_CMS_FREQ 135u
-#define H_CMS_DECAY 136u
-#define H_HIST_MAKE 137u
-#define H_HIST_ADD 138u
-#define H_HIST_QUANTILE 139u
-#define H_HIST_DECAY 140u
-#define H_LIN_MAKE 141u
-#define H_LIN_SCORE 142u
-#define H_LIN_UPDATE 143u
-#define H_STATE_HASH 144u
-#define H_SNAPSHOT 145u
-#define H_RESTORE 146u
-#define H_REF_HASH 147u
+#define H_CMS_ADD 132u
+#define H_CMS_QUERY 133u
+#define H_CMS_FREQ 134u
+#define H_CMS_DECAY 135u
+#define H_HIST_ADD 136u
+#define H_HIST_QUANTILE 137u
+#define H_HIST_DECAY 138u
+#define H_LIN_SCORE 139u
+#define H_LIN_UPDATE 140u
+#define H_STATE_HASH 141u
+#define H_SNAPSHOT 142u
+#define H_RESTORE 143u
+#define H_REF_HASH 144u
 
 #define MAX_KEY_BYTES 256u
 
@@ -101,18 +95,105 @@ static void wr64 (an_vm *vm, uint32_t off, uint64_t v)
     an_memcpy (&vm->learn[off], &v, 8);
 }
 
+static an_status init_object (an_vm *vm, const an_learn_desc *d)
+{
+  uint32_t off = d->off, sz = d->size, data, payload;
+
+  if (off < LR_HDR || (off & 7u) != 0u || sz < OBJ_HDR || (sz & 7u) != 0u
+      || off > vm->learn_bytes || vm->learn_bytes - off < sz)
+    return AN_E_INTERNAL;
+  wr32 (vm, off, d->kind);
+  wr32 (vm, off + 4u, sz);
+  data = off + OBJ_HDR;
+  payload = sz - OBJ_HDR;
+
+  switch (d->kind)
+  {
+  case AN_LK_EWMA:
+  {
+    sbl_ewma e;
+    if (payload < 24u || sbl_ewma_init (&e, d->p0) != 0)
+      return AN_E_INTERNAL;
+    an_memcpy (&vm->learn[data], &e, 24);
+    return AN_OK;
+  }
+  case AN_LK_CMS:
+  {
+    sbl_cms cm;
+    uint64_t words;
+    if (d->p0 < 1u || d->p0 > 24u || d->p1 < 1u || d->p1 > 4u)
+      return AN_E_INTERNAL;
+    words = (uint64_t)d->p1 << d->p0;
+    if (payload < 16u || (uint64_t)(payload - 16u) < words * 4u)
+      return AN_E_INTERNAL;
+    if (sbl_cms_init (&cm, (uint32_t *)(void *)&vm->learn[data + 16u],
+                      (size_t)words, d->p0, d->p1)
+        != 0)
+      return AN_E_INTERNAL;
+    wr32 (vm, data, d->p0);
+    wr32 (vm, data + 4u, d->p1);
+    wr64 (vm, data + 8u, cm.total);
+    return AN_OK;
+  }
+  case AN_LK_HIST:
+  {
+    sbl_hist hs;
+    uint32_t ne = d->p0, base = d->p1, i;
+    if (ne < 1u || ne > 4096u || vm->prog->learn_edges == NULL
+        || base > vm->prog->nlearn_edges || vm->prog->nlearn_edges - base < ne
+        || (uint64_t)payload
+             < 16u + 4u * (uint64_t)ne + 4u * ((uint64_t)ne + 1u))
+      return AN_E_INTERNAL;
+    /*@ loop variant ne - i; */
+    for (i = 0; i < ne; i++)
+      wr32 (vm, data + 16u + 4u * i, (uint32_t)vm->prog->learn_edges[base + i]);
+    if (sbl_hist_init (&hs,
+                       (const int32_t *)(const void *)&vm->learn[data + 16u],
+                       ne, (uint32_t *)(void *)&vm->learn[data + 16u + 4u * ne])
+        != 0)
+      return AN_E_INTERNAL;
+    wr32 (vm, data, ne);
+    wr32 (vm, data + 4u, 0u);
+    wr64 (vm, data + 8u, hs.total);
+    return AN_OK;
+  }
+  case AN_LK_LIN:
+  {
+    sbl_lin ln;
+    if (d->p0 < 1u || d->p0 > 65536u
+        || (uint64_t)payload < 24u + 4u * (uint64_t)d->p0)
+      return AN_E_INTERNAL;
+    if (sbl_lin_init (&ln, (int32_t *)(void *)&vm->learn[data + 24u], d->p0,
+                      d->lr_q16, d->max_step, d->w_min, d->w_max)
+        != 0)
+      return AN_E_INTERNAL;
+    wr32 (vm, data, d->p0);
+    wr32 (vm, data + 4u, (uint32_t)ln.bias);
+    wr32 (vm, data + 8u, (uint32_t)d->lr_q16);
+    wr32 (vm, data + 12u, (uint32_t)d->max_step);
+    wr32 (vm, data + 16u, (uint32_t)d->w_min);
+    wr32 (vm, data + 20u, (uint32_t)d->w_max);
+    return AN_OK;
+  }
+  default:
+    return AN_E_INTERNAL;
+  }
+}
+
 an_status an_learn_init (an_vm *vm)
 {
-  uint32_t n = vm->prog->learn_bytes;
+  const an_prog *p = vm->prog;
+  uint32_t n = p->learn_bytes;
+  uint16_t i;
+  an_status st;
+
   vm->learn = NULL;
   vm->learn_ref = NULL;
   vm->learn_bytes = 0;
-  vm->learn_open = false;
-  if (n == 0u)
+  if (p->nlearn == 0u || n == 0u)
     return AN_OK;
-  n = (n + 7u) & ~7u;
-  if (n < LR_HDR || n > AN_MAX_LEARN)
-    return AN_E_NOMEM;
+  if (p->learn_objs == NULL || n < LR_HDR || (n & 7u) != 0u || n > AN_MAX_LEARN)
+    return AN_E_INTERNAL;
   vm->learn = (uint8_t *)os_malloc (n);
   vm->learn_ref = (uint8_t *)os_malloc (n);
   if (vm->learn == NULL || vm->learn_ref == NULL)
@@ -123,8 +204,18 @@ an_status an_learn_init (an_vm *vm)
   an_memset (vm->learn, 0, n);
   an_memset (vm->learn_ref, 0, n);
   vm->learn_bytes = n;
-  wr32 (vm, 0, LR_HDR);
+  wr32 (vm, 0, n);
   wr32 (vm, 4, LR_MAGIC);
+  /*@ loop variant p->nlearn - i; */
+  for (i = 0; i < p->nlearn; i++)
+  {
+    st = init_object (vm, &p->learn_objs[i]);
+    if (st != AN_OK)
+    {
+      an_learn_fini (vm);
+      return st;
+    }
+  }
   an_memcpy (vm->learn_ref, vm->learn, n);
   return AN_OK;
 }
@@ -138,27 +229,6 @@ void an_learn_fini (an_vm *vm)
   vm->learn = NULL;
   vm->learn_ref = NULL;
   vm->learn_bytes = 0;
-}
-
-/* Bump-allocate an object of `data' bytes; returns its offset or 0. */
-static an_status obj_alloc (an_vm *vm, uint32_t kind, uint64_t data,
-                            uint32_t *off)
-{
-  uint64_t size = ((uint64_t)OBJ_HDR + data + 7u) & ~(uint64_t)7u;
-  uint32_t used;
-  if (!vm->learn_open)
-    return AN_E_UNSUPPORTED; /* load phase only */
-  if (vm->learn == NULL)
-    return AN_E_RANGE; /* no region declared */
-  used = rd32 (vm, 0);
-  if (used < LR_HDR || used > vm->learn_bytes
-      || size > (uint64_t)(vm->learn_bytes - used))
-    return AN_E_HEAP;
-  *off = used;
-  wr32 (vm, used, kind);
-  wr32 (vm, used + 4u, (uint32_t)size);
-  wr32 (vm, 0, used + (uint32_t)size);
-  return AN_OK;
 }
 
 /* Validate a handle: returns the object's data offset. */
@@ -266,7 +336,7 @@ static an_status cms_view (an_vm *vm, an_obj h, sbl_cms *c, uint32_t *data)
 {
   uint32_t size, w, d;
   uint64_t words;
-  an_status st = obj_get (vm, h, LK_CMS, data, &size);
+  an_status st = obj_get (vm, h, AN_LK_CMS, data, &size);
   if (st != AN_OK)
     return st;
   w = rd32 (vm, *data);
@@ -286,7 +356,7 @@ static an_status cms_view (an_vm *vm, an_obj h, sbl_cms *c, uint32_t *data)
 static an_status hist_view (an_vm *vm, an_obj h, sbl_hist *s, uint32_t *data)
 {
   uint32_t size, n;
-  an_status st = obj_get (vm, h, LK_HIST, data, &size);
+  an_status st = obj_get (vm, h, AN_LK_HIST, data, &size);
   if (st != AN_OK)
     return st;
   n = rd32 (vm, *data);
@@ -303,7 +373,7 @@ static an_status hist_view (an_vm *vm, an_obj h, sbl_hist *s, uint32_t *data)
 static an_status lin_view (an_vm *vm, an_obj h, sbl_lin *l, uint32_t *data)
 {
   uint32_t size, n;
-  an_status st = obj_get (vm, h, LK_LIN, data, &size);
+  an_status st = obj_get (vm, h, AN_LK_LIN, data, &size);
   if (st != AN_OK)
     return st;
   n = rd32 (vm, *data);
@@ -364,40 +434,39 @@ static an_status hash_bytes (an_vm *vm, const uint8_t *p, an_obj *out)
 
 bool an_helper_implemented (uint16_t pn)
 {
-  return pn >= H_EWMA_MAKE && pn <= H_REF_HASH;
+  return pn >= H_LEARN_REF && pn <= H_REF_HASH;
 }
 
 an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
                           an_obj *out)
 {
   an_obj a = args[0], b = args[1], c = args[2];
-  uint32_t data = 0, size = 0, off = 0;
+  uint32_t data = 0, size = 0;
   an_status st = AN_OK;
-  int32_t i1 = 0, i2 = 0;
+  int32_t i1 = 0;
 
   *out = an_unspec ();
   switch (pn)
   {
-  case H_EWMA_MAKE:
+  case H_LEARN_REF:
   {
-    sbl_ewma e;
-    if (!int_in (a, 1, 16, &i1))
+    const an_prog *p = vm->prog;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (p->learn_objs == NULL || p->nlearn == 0u
+        || !int_in (a, 0, (int64_t)p->nlearn - 1, &i1))
       return AN_E_RANGE;
-    st = obj_alloc (vm, LK_EWMA, 24, &off);
-    if (st != AN_OK)
-      return st;
-    if (sbl_ewma_init (&e, (uint32_t)i1) != 0)
-      return AN_E_RANGE;
-    an_memcpy (&vm->learn[off + OBJ_HDR], &e, 24);
-    *out = mk_handle (LK_EWMA, off);
+    *out = mk_handle (p->learn_objs[(uint32_t)i1].kind,
+                      p->learn_objs[(uint32_t)i1].off);
     return AN_OK;
   }
+
   case H_EWMA_UPDATE:
   case H_EWMA_ZSCORE:
   case H_EWMA_MEAN:
   {
     sbl_ewma e;
-    st = obj_get (vm, a, LK_EWMA, &data, &size);
+    st = obj_get (vm, a, AN_LK_EWMA, &data, &size);
     if (st != AN_OK)
       return st;
     if (size < 24u)
@@ -427,30 +496,6 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
     return AN_OK;
   }
 
-  case H_CMS_MAKE:
-  {
-    sbl_cms cm;
-    uint64_t words;
-    if (!int_in (a, 1, 24, &i1) || !int_in (b, 1, 4, &i2))
-      return AN_E_RANGE;
-    words = (uint64_t)i2 << i1;
-    if (words > (uint64_t)AN_MAX_LEARN)
-      return AN_E_HEAP;
-    st = an_charge (vm, (uint32_t)words);
-    if (st == AN_OK)
-      st = obj_alloc (vm, LK_CMS, 16u + 4u * words, &off);
-    if (st != AN_OK)
-      return st;
-    if (sbl_cms_init (&cm, (uint32_t *)(void *)&vm->learn[off + OBJ_HDR + 16u],
-                      (size_t)words, (uint32_t)i1, (uint32_t)i2)
-        != 0)
-      return AN_E_RANGE;
-    wr32 (vm, off + OBJ_HDR, (uint32_t)i1);
-    wr32 (vm, off + OBJ_HDR + 4u, (uint32_t)i2);
-    wr64 (vm, off + OBJ_HDR + 8u, cm.total);
-    *out = mk_handle (LK_CMS, off);
-    return AN_OK;
-  }
   case H_CMS_ADD:
   case H_CMS_QUERY:
   case H_CMS_FREQ:
@@ -491,45 +536,6 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
     return AN_OK;
   }
 
-  case H_HIST_MAKE:
-  {
-    sbl_hist hs;
-    uint32_t n = 0, i;
-    an_obj l = a;
-    /*@ loop variant 4097 - n; */
-    while (l.t == AN_T_PAIR && n <= 4096u)
-    {
-      if (an_car (vm, l).t != AN_T_INT)
-        return AN_E_TYPE;
-      n++;
-      l = an_cdr (vm, l);
-    }
-    if (l.t != AN_T_NULL || n < 1u || n > 4096u)
-      return AN_E_RANGE;
-    st = an_charge (vm, n);
-    if (st == AN_OK)
-      st = obj_alloc (vm, LK_HIST,
-                      16u + 4u * (uint64_t)n + 4u * ((uint64_t)n + 1u), &off);
-    if (st != AN_OK)
-      return st;
-    data = off + OBJ_HDR;
-    l = a;
-    /*@ loop variant n - i; */
-    for (i = 0; i < n; i++)
-    {
-      wr32 (vm, data + 16u + 4u * i, an_car (vm, l).v);
-      l = an_cdr (vm, l);
-    }
-    if (sbl_hist_init (&hs,
-                       (const int32_t *)(const void *)&vm->learn[data + 16u], n,
-                       (uint32_t *)(void *)&vm->learn[data + 16u + 4u * n])
-        != 0)
-      return AN_E_RANGE; /* edges not strictly ascending */
-    wr32 (vm, data, n);
-    wr64 (vm, data + 8u, hs.total);
-    *out = mk_handle (LK_HIST, off);
-    return AN_OK;
-  }
   case H_HIST_ADD:
   case H_HIST_QUANTILE:
   case H_HIST_DECAY:
@@ -564,34 +570,6 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
     return AN_OK;
   }
 
-  case H_LIN_MAKE:
-  {
-    sbl_lin ln;
-    int32_t lr, step, wmin, wmax;
-    if (!int_in (a, 1, 65536, &i1) || !int_in (b, 0, INT32_MAX, &lr)
-        || !int_in (c, 0, INT32_MAX, &step)
-        || !int_in (args[3], INT32_MIN, INT32_MAX, &wmin)
-        || !int_in (args[4], INT32_MIN, INT32_MAX, &wmax))
-      return AN_E_RANGE;
-    st = an_charge (vm, (uint32_t)i1);
-    if (st == AN_OK)
-      st = obj_alloc (vm, LK_LIN, 24u + 4u * (uint64_t)i1, &off);
-    if (st != AN_OK)
-      return st;
-    data = off + OBJ_HDR;
-    if (sbl_lin_init (&ln, (int32_t *)(void *)&vm->learn[data + 24u],
-                      (uint32_t)i1, lr, step, wmin, wmax)
-        != 0)
-      return AN_E_RANGE;
-    wr32 (vm, data, (uint32_t)i1);
-    wr32 (vm, data + 4u, (uint32_t)ln.bias);
-    wr32 (vm, data + 8u, (uint32_t)lr);
-    wr32 (vm, data + 12u, (uint32_t)step);
-    wr32 (vm, data + 16u, (uint32_t)wmin);
-    wr32 (vm, data + 20u, (uint32_t)wmax);
-    *out = mk_handle (LK_LIN, off);
-    return AN_OK;
-  }
   case H_LIN_SCORE:
   case H_LIN_UPDATE:
   {
