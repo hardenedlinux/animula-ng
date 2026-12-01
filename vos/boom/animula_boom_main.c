@@ -6,14 +6,14 @@
  *                           CAP_SYS_ADMIN.  The program is verified for the
  *                           kernel tier, then its global init and main run
  *                           once in process context.
- *   /dev/animula-boom       query session: write a command, read the answer.
- *                           0.0.1 understands exactly "(status)" and
- *                           "(version)"; the verified s-expr reader comes
- *                           later, so nothing is parsed here.
+ *   /dev/animula-boom       query session: write one s-expression command,
+ *                           read the answer.  Parsed by an_sexp_parse:
+ *                           (status), (version), (params), (helpers),
+ *                           (learn-info), (ping [atom|string]).
  *   /sys/kernel/animula-boom/  status attributes.
  *
  * Not yet: signatures (hash algorithm undecided), RCU hot swap, the event
- * entry point for VED/LSM, helper functions, sonicboom-lite, audit log.
+ * entry point for VED/LSM, audit log.
  */
 #include <linux/capability.h>
 #include <linux/fs.h>
@@ -166,10 +166,13 @@ static struct miscdevice ctl_dev = {
 
 /* ------------------------------------------------------------ query */
 
-#define ANSWER_MAX 512
+#define QUERY_MAX 512u
+#define ANSWER_MAX 1024u
 
 struct session
 {
+  an_csexp sexp;
+  u8 req[QUERY_MAX];
   char answer[ANSWER_MAX];
   size_t len;
 };
@@ -209,9 +212,100 @@ static size_t answer_status (char *buf, size_t cap)
   return n;
 }
 
+static size_t answer_params (char *buf, size_t cap)
+{
+  return scnprintf (buf, cap,
+                    "(params (pool-kb %u) (heap-kb %u) (stack-slots %u)"
+                    " (depth-limit %u) (budget %lu) (learn-max %u))\n",
+                    pool_kb, heap_kb, stack_slots, depth_limit, budget,
+                    READ_ONCE (learn_max));
+}
+
+static size_t answer_helpers (char *buf, size_t cap)
+{
+  size_t pos = 0;
+  u32 i, cnt = an_helper_cat_count ();
+  bool first = true;
+
+  pos += scnprintf (buf + pos, cap - pos, "(helpers (");
+  for (i = 0; i < cnt && pos < cap; i++)
+  {
+    const char *name = an_helper_cat_name (i);
+    if (name && (boom_state.helpers_mask & (1u << i)))
+    {
+      pos += scnprintf (buf + pos, cap - pos, "%s%s", first ? "" : " ", name);
+      first = false;
+    }
+  }
+  pos += scnprintf (buf + pos, cap - pos, "))\n");
+  return pos;
+}
+
+static const char *learn_kind_name (u8 kind)
+{
+  switch (kind)
+  {
+  case AN_LK_EWMA:
+    return "ewma";
+  case AN_LK_CMS:
+    return "cms";
+  case AN_LK_HIST:
+    return "hist";
+  case AN_LK_LIN:
+    return "lin";
+  default:
+    return "unknown";
+  }
+}
+
+static size_t answer_learn_info (char *buf, size_t cap)
+{
+  size_t pos = 0;
+  u16 i;
+
+  mutex_lock (&boom_state.lock);
+  if (!boom_state.loaded)
+  {
+    mutex_unlock (&boom_state.lock);
+    return scnprintf (buf, cap, "(learn-info (loaded #f))\n");
+  }
+  pos += scnprintf (buf + pos, cap - pos,
+                    "(learn-info (loaded #t) (bytes %u) (objects (",
+                    boom_state.prog.learn_bytes);
+  for (i = 0; i < boom_state.prog.nlearn && pos < cap; i++)
+  {
+    const an_learn_desc *d = &boom_state.prog.learn_objs[i];
+    pos += scnprintf (buf + pos, cap - pos, "%s(%u %s %u)", i ? " " : "", i,
+                      learn_kind_name (d->kind), d->size);
+  }
+  pos += scnprintf (buf + pos, cap - pos, ")))\n");
+  mutex_unlock (&boom_state.lock);
+  return pos;
+}
+
+static size_t answer_ping (char *buf, size_t cap, const an_csexp *sp,
+                           const u8 *req, u16 argc, u16 arg)
+{
+  if (argc == 0u)
+    return scnprintf (buf, cap, "(pong)\n");
+  if (argc == 1u && arg < sp->n && arg < AN_CSEXP_NODES)
+  {
+    const an_csnode *nd = &sp->node[arg];
+    if (nd->atom == AN_CS_ATOM && nd->off <= sp->buflen
+        && nd->len <= sp->buflen - nd->off)
+      return scnprintf (buf, cap, "(pong %.*s)\n", (int)nd->len,
+                        (const char *)(req + nd->off));
+    if (nd->atom == AN_CS_STRING && nd->off <= sp->buflen
+        && nd->len <= sp->buflen - nd->off)
+      return scnprintf (buf, cap, "(pong \"%.*s\")\n", (int)nd->len,
+                        (const char *)(req + nd->off));
+  }
+  return scnprintf (buf, cap, "(error bad-argument)\n");
+}
+
 static int q_open (struct inode *ino, struct file *f)
 {
-  struct session *s = kzalloc (sizeof (*s), GFP_KERNEL);
+  struct session *s = kvzalloc (sizeof (*s), GFP_KERNEL);
 
   if (!s)
     return -ENOMEM;
@@ -221,7 +315,7 @@ static int q_open (struct inode *ino, struct file *f)
 
 static int q_release (struct inode *ino, struct file *f)
 {
-  kfree (f->private_data);
+  kvfree (f->private_data);
   return 0;
 }
 
@@ -229,22 +323,54 @@ static ssize_t q_write (struct file *f, const char __user *ubuf, size_t len,
                         loff_t *off)
 {
   struct session *s = f->private_data;
-  char cmd[32];
-  size_t n = min_t (size_t, len, sizeof (cmd) - 1);
-  char *c;
+  u16 head, argc, arg1;
 
-  if (copy_from_user (cmd, ubuf, n))
+  if (len == 0)
+    return 0;
+  if (len > QUERY_MAX)
+    return -EINVAL;
+  if (copy_from_user (s->req, ubuf, len))
     return -EFAULT;
-  cmd[n] = '\0';
-  c = strim (cmd);
   boom_state.queries++;
-  if (strcmp (c, "(status)") == 0)
-    s->len = answer_status (s->answer, sizeof (s->answer));
-  else if (strcmp (c, "(version)") == 0)
-    s->len = scnprintf (
-      s->answer, sizeof (s->answer),
-      "(version \"animula-ng %s\" (platform boom) (tier kernel))\n",
-      AN_VERSION);
+  if (an_sexp_parse (s->req, (u32)len, &s->sexp) != AN_OK || s->sexp.n == 0u
+      || s->sexp.node[0].atom != AN_CS_LIST || s->sexp.node[0].count == 0u)
+  {
+    s->len = scnprintf (s->answer, sizeof (s->answer), "(error bad-syntax)\n");
+    return (ssize_t)len;
+  }
+  head = s->sexp.node[0].first;
+  argc = (u16)(s->sexp.node[0].count - 1u);
+  arg1 = (head < s->sexp.n && head < AN_CSEXP_NODES) ? s->sexp.node[head].next
+                                                     : AN_CSEXP_NONE;
+  if (an_csexp_atom_is (&s->sexp, s->req, head, "status"))
+    s->len = argc == 0u ? answer_status (s->answer, sizeof (s->answer))
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "version"))
+    s->len
+      = argc == 0u
+          ? scnprintf (s->answer, sizeof (s->answer),
+                       "(version \"animula-ng %s\" (platform boom) "
+                       "(tier kernel))\n",
+                       AN_VERSION)
+          : scnprintf (s->answer, sizeof (s->answer), "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "params"))
+    s->len = argc == 0u ? answer_params (s->answer, sizeof (s->answer))
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "helpers"))
+    s->len = argc == 0u ? answer_helpers (s->answer, sizeof (s->answer))
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "learn-info"))
+    s->len = argc == 0u ? answer_learn_info (s->answer, sizeof (s->answer))
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "ping"))
+    s->len = argc <= 1u ? answer_ping (s->answer, sizeof (s->answer), &s->sexp,
+                                       s->req, argc, arg1)
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
   else
     s->len
       = scnprintf (s->answer, sizeof (s->answer), "(error unknown-command)\n");

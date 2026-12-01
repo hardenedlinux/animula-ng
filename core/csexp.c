@@ -133,6 +133,157 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
   return an_csexp_parse_slice (buf, 0, len, out);
 }
 
+static bool is_ws (uint8_t c)
+{
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static bool is_atom_byte (uint8_t c)
+{
+  return c >= 0x21u && c <= 0x7Eu && c != '(' && c != ')' && c != '"'
+         && c != ';' && c != '\\';
+}
+
+/* Readable s-expression subset for control/query requests:
+ *   lists "(" ... ")", printable unquoted atoms (symbols/numbers), and
+ *   double-quoted printable ASCII strings without escapes.  Shares the
+ *   an_csexp flat node representation; read-only, bounded, non-recursive. */
+an_status an_sexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
+{
+  uint32_t pos = 0, k;
+  uint16_t stack[AN_CSEXP_DEPTH];
+  uint16_t last[AN_CSEXP_DEPTH];
+  uint32_t depth = 0;
+  bool done = false;
+
+  out->n = 0;
+  out->buflen = 0;
+  if (buf == NULL || len == 0u || len > AN_CSEXP_MAX_LEN)
+    return AN_E_FORMAT;
+  out->buflen = len;
+  /*@ loop variant AN_CSEXP_DEPTH - k; */
+  for (k = 0; k < AN_CSEXP_DEPTH; k++)
+  {
+    stack[k] = 0;
+    last[k] = AN_CSEXP_NONE;
+  }
+
+  /*@ loop variant len - pos; */
+  while (pos < len)
+  {
+    uint8_t c = buf[pos];
+    uint16_t id;
+    an_csnode *nd;
+
+    if (is_ws (c))
+    {
+      pos++;
+      continue;
+    }
+    if (done)
+      return AN_E_FORMAT;
+    if (c == ')')
+    {
+      if (depth == 0u)
+        return AN_E_FORMAT;
+      depth--;
+      pos++;
+      if (depth == 0u)
+        done = true;
+      continue;
+    }
+    if (out->n >= AN_CSEXP_NODES)
+      return AN_E_FORMAT;
+    id = out->n++;
+    nd = &out->node[id];
+    nd->atom = AN_CS_LIST;
+    nd->off = 0;
+    nd->len = 0;
+    nd->first = AN_CSEXP_NONE;
+    nd->next = AN_CSEXP_NONE;
+    nd->count = 0;
+    if (depth > 0u)
+    {
+      uint16_t pid = stack[depth - 1u];
+      if (pid >= AN_CSEXP_NODES)
+        return AN_E_FORMAT;
+      {
+        an_csnode *parent = &out->node[pid];
+        if (parent->first == AN_CSEXP_NONE)
+          parent->first = id;
+        else
+        {
+          uint16_t prev = last[depth - 1u];
+          if (prev >= AN_CSEXP_NODES)
+            return AN_E_FORMAT;
+          out->node[prev].next = id;
+        }
+        last[depth - 1u] = id;
+        parent->count++;
+      }
+    }
+    else if (id != 0u)
+      return AN_E_FORMAT;
+
+    if (c == '(')
+    {
+      if (depth >= AN_CSEXP_DEPTH)
+        return AN_E_FORMAT;
+      nd->atom = AN_CS_LIST;
+      nd->off = pos;
+      nd->len = 0;
+      stack[depth] = id;
+      last[depth] = AN_CSEXP_NONE;
+      depth++;
+      pos++;
+      continue;
+    }
+    if (c == '"')
+    {
+      uint32_t start = pos + 1u;
+      pos = start;
+      /*@ loop variant len - pos; */
+      while (pos < len && buf[pos] != '"')
+      {
+        uint8_t ch = buf[pos];
+        if (ch < 0x20u || ch > 0x7Eu || ch == '\\')
+          return AN_E_FORMAT;
+        if (pos - start >= AN_CSEXP_MAX_ATOM)
+          return AN_E_FORMAT;
+        pos++;
+      }
+      if (pos >= len)
+        return AN_E_FORMAT;
+      nd->atom = AN_CS_STRING;
+      nd->off = start;
+      nd->len = pos - start;
+      pos++; /* closing '"' */
+      if (depth == 0u)
+        done = true;
+      continue;
+    }
+    if (is_atom_byte (c))
+    {
+      uint32_t start = pos;
+      /*@ loop variant len - pos; */
+      while (pos < len && is_atom_byte (buf[pos]))
+      {
+        if (pos - start >= AN_CSEXP_MAX_ATOM)
+          return AN_E_FORMAT;
+        pos++;
+      }
+      nd->atom = AN_CS_ATOM;
+      nd->off = start;
+      nd->len = pos - start;
+      if (depth == 0u)
+        done = true;
+      continue;
+    }
+    return AN_E_FORMAT;
+  }
+  return (done && depth == 0u) ? AN_OK : AN_E_FORMAT;
+}
+
 bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
                        const char *lit)
 {
@@ -144,7 +295,7 @@ bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
   off = nd->off;
   nlen = nd->len;
   blen = s->buflen;
-  if (!nd->atom || off > blen || nlen > blen - off)
+  if (nd->atom != AN_CS_ATOM || off > blen || nlen > blen - off)
     return false;
   /*@ loop variant nlen - i; */
   for (i = 0; i < nlen; i++)
@@ -169,7 +320,8 @@ bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
   off = nd->off;
   nlen = nd->len;
   blen = s->buflen;
-  if (!nd->atom || nlen == 0u || nlen > 10u || off >= blen || nlen > blen - off)
+  if (nd->atom != AN_CS_ATOM || nlen == 0u || nlen > 10u || off >= blen
+      || nlen > blen - off)
     return false;
   if (nlen > 1u && buf[off] == '0')
     return false;
@@ -207,7 +359,8 @@ bool an_csexp_atom_i32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
   off = nd->off;
   nlen = nd->len;
   blen = s->buflen;
-  if (!nd->atom || nlen == 0u || nlen > 11u || off >= blen || nlen > blen - off)
+  if (nd->atom != AN_CS_ATOM || nlen == 0u || nlen > 11u || off >= blen
+      || nlen > blen - off)
     return false;
   if (buf[off] == '-')
   {

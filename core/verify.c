@@ -621,6 +621,18 @@ static bool str_eq_slice (const char *s, uint32_t len, const char *lit)
   return lit[i] == '\0';
 }
 
+uint32_t an_helper_cat_count (void)
+{
+  return AN_HCAT_COUNT;
+}
+
+const char *an_helper_cat_name (uint32_t idx)
+{
+  if (idx >= AN_HCAT_COUNT)
+    return NULL;
+  return an_hcat_name[idx];
+}
+
 /* Parse a comma-separated list of helper category names ("learn", "all",
  * "none", or "") into a bitmask. */
 bool an_parse_helpers (const char *spec, uint32_t *out)

@@ -47,10 +47,14 @@ $(error unknown VOS '$(VOS)' (linux, boom-um; the module is 'make kmod'))
 endif
 
 OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) $(SBL_SRC) tools/animula-vm.c)
+CORE_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) $(SBL_SRC))
 
 all: $(BUILD)/animula-vm
 
 $(BUILD)/animula-vm: $(OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/test-boom: $(CORE_OBJS) $(BUILD)/tests/test_boom.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h vos/vos.h vos/vos_types.h
@@ -82,6 +86,8 @@ test: all
 	tests/run-kernel.sh $(BUILD)/animula-vm
 	$(MAKE) VOS=boom-um
 	tests/run-kernel.sh build/boom-um/animula-vm
+	$(MAKE) VOS=boom-um build/boom-um/test-boom
+	build/boom-um/test-boom
 
 test-switch:
 	$(MAKE) SUFFIX=-switch DISPATCH=-DAN_DISPATCH_SWITCH

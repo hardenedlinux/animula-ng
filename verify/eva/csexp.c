@@ -20,5 +20,11 @@ int main (void)
     (void)an_csexp_atom_u32 (&s, buf, 1, 1000u, &v);
     (void)an_csexp_atom_i32 (&s, buf, 1, INT32_MIN, INT32_MAX, &iv);
   }
+  if (an_sexp_parse (buf, len, &s) == AN_OK && s.n > 1u)
+  {
+    (void)an_csexp_atom_is (&s, buf, 1, "status");
+    (void)an_csexp_atom_u32 (&s, buf, 1, 1000u, &v);
+    (void)an_csexp_atom_i32 (&s, buf, 1, INT32_MIN, INT32_MAX, &iv);
+  }
   return 0;
 }
