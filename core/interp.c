@@ -231,6 +231,9 @@ static an_status prim_value (an_vm *vm, an_obj c, const an_obj *args,
   case 45:
   case 46:
   case 47:
+  case 48:
+  case 200:
+  case 201:
     return vm_fail (vm, AN_E_UNSUPPORTED, "control primitive called as a value",
                     pn);
   default:
@@ -307,8 +310,23 @@ static an_status enter (an_vm *vm, an_obj c, uint32_t base, uint32_t argc)
     if (fi >= p->nfns)
       return vm_fail (vm, AN_E_INTERNAL, "bad closure", fi);
     fn = &p->fns[fi];
-    if (argc != ((info >> 8) & 0xFFu))
-      return vm_fail (vm, AN_E_ARITY, "wrong number of arguments", argc);
+    if (fn->opt == fn->arity)
+    {
+      if (argc != ((info >> 8) & 0xFFu))
+        return vm_fail (vm, AN_E_ARITY, "wrong number of arguments", argc);
+    }
+    else
+    {
+      an_status st;
+      if (argc < fn->opt)
+        return vm_fail (vm, AN_E_ARITY, "too few arguments", argc);
+      if (!an_push_root (vm, c))
+        return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+      st = fold_rest (vm, base, fn->opt, argc);
+      an_pop_roots (vm, 1);
+      if (st != AN_OK)
+        return st;
+    }
     clo = c.v;
   }
   else
@@ -568,7 +586,106 @@ static an_status start_handler (an_vm *vm, uint32_t ret)
   return call_from_builtin (vm, thunk, 0, an_unspec (), an_unspec ());
 }
 
-/* (raise obj): escape to the nearest active handler frame */
+/* (call-with-values producer consumer) and (%guard thunk handler): a
+ * builtin frame [header, proc, slot] around a call of the first procedure */
+static an_status start_wrapped (an_vm *vm, uint8_t kind, uint32_t ret)
+{
+  uint32_t f;
+  an_obj first, second;
+  an_status st;
+  if (vm->sp < 2u)
+    return vm_fail (vm, AN_E_INTERNAL, "builtin underflow", 0);
+  f = vm->sp - 2u;
+  first = vm->stack[f];
+  second = vm->stack[f + 1u];
+  if (vm->depth >= vm->cfg.depth_limit)
+    return vm_fail (vm, AN_E_DEPTH, "call depth limit", vm->depth);
+  if (!an_push_root (vm, first))
+    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+  vm->sp = f;
+  st = push_fh (vm, kind, ret);
+  if (st == AN_OK)
+    st = push (vm, second);
+  if (st == AN_OK)
+    st = push (vm, an_unspec ());
+  an_pop_roots (vm, 1);
+  if (st != AN_OK)
+    return st;
+  vm->depth++;
+  vm->fp = f;
+  return call_from_builtin (vm, first, 0, an_unspec (), an_unspec ());
+}
+
+/* The call-with-values frame at f receives the values: the elements of
+ * `vals' (a list) when `many', else the single value `one'.  The frame
+ * becomes an ordinary call of the consumer that returns to the caller of
+ * call-with-values. */
+static an_status cwv_deliver (an_vm *vm, uint32_t f, bool many, an_obj vals,
+                              an_obj one)
+{
+  an_obj consumer = vm->stack[f + BF_PROC];
+  uint32_t n = 0;
+  an_status st;
+  an_obj l = vals;
+  uint32_t guard = AN_MAX_ARGC;
+  if (many)
+  {
+    /*@ loop variant guard; */
+    while (l.t == AN_T_PAIR && guard > 0u)
+    {
+      n++;
+      guard--;
+      l = an_cdr (vm, l);
+    }
+    if (l.t != AN_T_NULL)
+      return vm_fail (vm, AN_E_RANGE, "values: too many values", n);
+  }
+  else
+    n = 1;
+  if (f + AN_FH + 1u + n > vm->stack_cap)
+    return vm_fail (vm, AN_E_STACK, "stack overflow", f);
+  if (!an_push_root (vm, consumer) || !an_push_root (vm, vals)
+      || !an_push_root (vm, one))
+    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+  vm->stack[f].f = AN_FK_NORMAL;
+  vm->sp = f + AN_FH;
+  st = push (vm, an_mk (AN_T_PRIM, 0, 14));
+  if (many)
+  {
+    l = vals;
+    /*@ loop variant n; */
+    while (st == AN_OK && l.t == AN_T_PAIR)
+    {
+      st = push (vm, an_car (vm, l));
+      l = an_cdr (vm, l);
+    }
+  }
+  else if (st == AN_OK)
+    st = push (vm, one);
+  an_pop_roots (vm, 3);
+  if (st != AN_OK)
+    return st;
+  if (vm->depth > 0u)
+    vm->depth--; /* call_at counts the consumer's activation */
+  return call_at (vm, consumer, f, 1u + n);
+}
+
+static bool handler_active (an_vm *vm)
+{
+  uint32_t h = vm->fp;
+  uint32_t guard = vm->stack_cap;
+  /*@ loop variant guard; */
+  while (h != AN_NOFP && guard > 0u && is_frame (vm, h))
+  {
+    guard--;
+    if (vm->stack[h].f == AN_FK_HANDLER || vm->stack[h].f == AN_FK_GUARD)
+      return true;
+    h = vm->stack[h].x;
+  }
+  return false;
+}
+
+/* (raise obj): escape to the nearest active handler or guard frame */
 static an_status do_raise (an_vm *vm, an_obj obj)
 {
   uint32_t h = vm->fp, popped = 0;
@@ -579,7 +696,7 @@ static an_status do_raise (an_vm *vm, an_obj obj)
     guard--;
     if (!is_frame (vm, h))
       return vm_fail (vm, AN_E_INTERNAL, "corrupt frame chain", h);
-    if (vm->stack[h].f == AN_FK_HANDLER)
+    if (vm->stack[h].f == AN_FK_HANDLER || vm->stack[h].f == AN_FK_GUARD)
       break;
     h = vm->stack[h].x;
     popped++;
@@ -592,7 +709,10 @@ static an_status do_raise (an_vm *vm, an_obj obj)
     return vm_fail (vm, AN_E_RAISE, "uncaught raise", 0);
   }
   vm->depth = (vm->depth > popped) ? vm->depth - popped : 0u;
-  vm->stack[h].f = AN_FK_RAISED;
+  /* a guard returns its handler's value; a with-exception-handler handler
+   * must not return (raise is not continuable) */
+  vm->stack[h].f
+    = (vm->stack[h].f == AN_FK_GUARD) ? AN_FK_GUARDED : AN_FK_RAISED;
   vm->stack[h + BF_RAISED] = obj;
   vm->sp = h + BF_H_SLOTS;
   vm->fp = h;
@@ -631,7 +751,15 @@ static an_status resume (an_vm *vm)
   case AN_FK_FOREACH:
     return iter_step (vm);
   case AN_FK_HANDLER:
+  case AN_FK_GUARD:
+  case AN_FK_GUARDED:
     return do_return (vm, v);
+  case AN_FK_CWV:
+    if (v.t == AN_T_VALUES)
+      return cwv_deliver (vm, f, true, an_mk (AN_T_PAIR, 0, v.v), v);
+    if (v.t == AN_T_VALUES0)
+      return cwv_deliver (vm, f, true, an_null (), v);
+    return cwv_deliver (vm, f, false, an_null (), v);
   case AN_FK_RAISED:
     os_write ("Exception occurred with non-continuable object: ", 49);
     (void)an_display (vm, vm->stack[f + BF_RAISED]);
@@ -768,6 +896,19 @@ static an_status build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
       return st;     \
   } while (0)
 
+#if defined(AN_TRACE)
+#include <stdio.h>
+static void an_trace (an_vm *vm, uint8_t op, uint8_t a, uint16_t b)
+{
+  uint32_t i;
+  fprintf (stderr, "pc=%u op=%u a=%u b=%u sp=%u fp=%u base=%u clo=%u |", vm->pc,
+           op, a, b, vm->sp, vm->fp, vm->base, vm->clo);
+  for (i = vm->sp > 8u ? vm->sp - 8u : 0u; i < vm->sp; i++)
+    fprintf (stderr, " %u:%u/%u", i, vm->stack[i].t, vm->stack[i].v);
+  fprintf (stderr, "\n");
+}
+#endif
+
 static an_status run (an_vm *vm)
 {
   const uint32_t *ir = vm->prog->ir;
@@ -851,6 +992,10 @@ fetch:
   op = AN_IR_OP (w);
   a = AN_IR_A (w);
   b = AN_IR_B (w);
+#if defined(AN_TRACE)
+  /* debugging builds only: one line per instruction on stderr */
+  an_trace (vm, op, a, b);
+#endif
 
   DISPATCH_BEGIN
 
@@ -985,9 +1130,24 @@ do_tcall:
     case 45:
       CHECK (start_handler (vm, vm->pc + 1u));
       NEXT;
+    case 200:
+      CHECK (start_wrapped (vm, AN_FK_CWV, vm->pc + 1u));
+      NEXT;
+    case 201:
+      CHECK (start_wrapped (vm, AN_FK_GUARD, vm->pc + 1u));
+      NEXT;
 #endif
     case 46:
       CHECK (pop (vm, &o));
+      CHECK (do_raise (vm, o));
+      NEXT;
+    case 48:
+      if (vm->sp < 2u)
+        return vm_fail (vm, AN_E_INTERNAL, "primitive underflow", b);
+      st = an_prim_call (vm, 48, &vm->stack[vm->sp - 2u], &o);
+      if (st != AN_OK)
+        return vm_fail (vm, st, "error", b);
+      vm->sp -= 2u;
       CHECK (do_raise (vm, o));
       NEXT;
     default:
@@ -1218,6 +1378,75 @@ static void reset_regs (an_vm *vm, uint32_t entry)
   vm->nroots = 0;
 }
 
+/* Run, and in the full tier turn a run-time error inside a guard or
+ * with-exception-handler into a raised error object (message: the error
+ * text, irritants: '()), so Scheme code can catch errors such as
+ * (car '()).  Errors of the VM's own limits (budget, stack, depth, heap)
+ * and internal errors are never caught. */
+static an_status run_catching (an_vm *vm)
+{
+  an_status st;
+#if !defined(AN_KERNEL)
+  uint32_t guard = 1u << 20;
+#endif
+  /*@ loop variant guard; */
+  for (;;)
+  {
+    st = run (vm);
+#if !defined(AN_KERNEL)
+    if (guard > 0u && vm->prog->tier == AN_TIER_FULL
+        && (st == AN_E_TYPE || st == AN_E_RANGE || st == AN_E_ARITY
+            || st == AN_E_DIVZERO || st == AN_E_OVERFLOW)
+        && handler_active (vm))
+    {
+      an_obj msg, args[3], err;
+      char text[AN_ERRMSG + 32];
+      uint32_t len = 0, i, k;
+      const char *what = st == AN_E_TYPE    ? "wrong type"
+                         : st == AN_E_RANGE ? "out of range"
+                         : st == AN_E_ARITY ? "wrong number of arguments"
+                         : st == AN_E_DIVZERO ? "division by zero"
+                                              : "integer overflow";
+      guard--;
+      /* "<what failed>: <kind>"; vm_fail wrote "<what failed>: <number>" */
+      /*@ loop variant AN_ERRMSG - len; */
+      while (len < AN_ERRMSG && vm->errmsg[len] != '\0'
+             && vm->errmsg[len] != ':')
+      {
+        text[len] = vm->errmsg[len];
+        len++;
+      }
+      text[len++] = ':';
+      text[len++] = ' ';
+      /*@ loop variant 32 - k; */
+      for (k = 0; what[k] != '\0' && k < 31u; k++)
+        text[len++] = what[k];
+      if (an_new_bytes (vm, AN_T_MSTRING, len, &msg) != AN_OK)
+        return st;
+      /*@ loop variant len - i; */
+      for (i = 0; i < len; i++)
+        an_heap_set_byte (vm, msg.v, i, (uint8_t)text[i]);
+      args[0] = msg;
+      args[1] = an_null ();
+      args[2] = an_unspec ();
+      if (!an_push_root (vm, msg))
+        return st;
+      i = (an_prim_call (vm, 48, args, &err) == AN_OK);
+      an_pop_roots (vm, 1);
+      if (!i)
+        return st;
+      vm->status = AN_OK;
+      vm->errmsg[0] = '\0';
+      st = do_raise (vm, err);
+      if (st != AN_OK)
+        return st;
+      continue;
+    }
+#endif
+    return st;
+  }
+}
+
 an_status an_vm_run (an_vm *vm)
 {
   an_prog *p = vm->prog;
@@ -1233,7 +1462,7 @@ an_status an_vm_run (an_vm *vm)
 
   /* global init: the values left on the stack become the globals */
   reset_regs (vm, p->fns[p->fn_init].entry);
-  st = run (vm);
+  st = run_catching (vm);
   if (st != AN_HALT)
   {
     vm->learn_open = false;
@@ -1246,7 +1475,7 @@ an_status an_vm_run (an_vm *vm)
     vm->globals[i] = vm->stack[i];
 
   reset_regs (vm, p->fns[p->fn_main].entry);
-  st = run (vm);
+  st = run_catching (vm);
   if (st == AN_HALT)
   {
     st = AN_OK;

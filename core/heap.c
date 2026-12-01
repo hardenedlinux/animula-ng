@@ -98,6 +98,7 @@ void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
 bool an_is_heap_type (uint8_t t)
 {
   return t == AN_T_PAIR || t == AN_T_VECTOR || t == AN_T_CLOSURE
+         || t == AN_T_ERROR || t == AN_T_VALUES
          || t == AN_T_MSTRING || t == AN_T_MBV || t == AN_T_CPX_INEXACT;
 }
 

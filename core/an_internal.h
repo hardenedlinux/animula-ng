@@ -35,7 +35,7 @@ void an_learn_fini (an_vm *vm);
 /* csexp.c: canonical s-expressions */
 /* overridable so that bounded model checking can use smaller tables */
 #ifndef AN_CSEXP_NODES
-#define AN_CSEXP_NODES 64u
+#define AN_CSEXP_NODES 512u
 #endif
 #ifndef AN_CSEXP_DEPTH
 #define AN_CSEXP_DEPTH 8u

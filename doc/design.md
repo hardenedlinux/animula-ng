@@ -114,10 +114,34 @@ Sketch keys: an int is used as is; a string, symbol, keyword or bytevector
 
 ## Metadata trailer
 After the lef body: `"LEFM"`, a big-endian u32 length, then one canonical
-s-expression `(lef-meta (version 1) (learn-bytes N))`.  Parsed by
+s-expression `(lef-meta (version 1) (learn-bytes N) (rest OFF IDX ...))`.
+`rest` lists the closures with a rest parameter: OFF is the program offset of
+the closure literal, IDX the index of its rest parameter (see below).
+Parsed by
 `core/csexp.c` (bounded, non-recursive, read-only).  Unknown or repeated
 keys and any other trailing data are rejected.  The old VM reads exactly
 header + body and ignores the trailer.
+
+## R7RS support (laco's `(scheme base)`)
+Rest parameters.  A procedure literal carries its rest index in the opt
+field; a closure gets it from the `rest` metadata entry (the closure literal
+has no field for it).  On entry the VM folds the arguments from that index
+on into a list, so `(lambda (a . r) ...)` and `apply` work for any callable.
+An entry that does not name a closure literal is rejected at load.
+
+Multiple values (no first-class continuations, so no stack protocol is
+needed).  `%values` (prim 199) returns one value as itself, zero values as
+`AN_T_VALUES0`, several as an `AN_T_VALUES` object holding the list.
+`call-with-values` (prim 200) calls the producer under a builtin frame
+`AN_FK_CWV`, then calls the consumer with the values spread as arguments.
+
+Errors.  `%error` (prim 48) raises an `AN_T_ERROR` object (message and
+irritants; `error-object?` and friends are 49-51).  `%guard` (prim 201)
+calls a thunk under an `AN_FK_GUARD` frame; a raise unwinds to it and the
+handler gets the condition.  Escape only, like `with-exception-handler`.
+In the full tier run-time errors of primitives (type, range, arity, divide
+by zero, overflow) are raised as error objects too, e.g. `car: wrong type`,
+so `guard` catches them; in the kernel tier they abort the invocation.
 
 ## Not in 0.0.1
 Signatures (sonicboom-lite brings BLAKE2s + Ed25519; reusing them is the

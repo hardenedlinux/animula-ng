@@ -869,7 +869,7 @@ bool an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
 
 bool an_prim_implemented (uint16_t pn)
 {
-  if (pn >= AN_HELPER_BASE)
+  if (pn >= AN_HELPER_BASE && pn < AN_HELPER_BASE + 64u)
     return an_helper_implemented (pn);
   switch (pn)
   {
@@ -956,6 +956,32 @@ bool an_prim_implemented (uint16_t pn)
   case 117:
   case 118:
     return true;
+  case 48:  /* %error */
+  case 49:  /* error-object? */
+  case 50:  /* error-object-message */
+  case 51:  /* error-object-irritants */
+  case 192: /* set-car! */
+  case 193: /* set-cdr! */
+  case 194: /* make-vector */
+  case 195: /* vector-ref */
+  case 196: /* vector-set! */
+  case 197: /* vector-length */
+  case 198: /* vector? */
+  case 202: /* exact */
+  case 204: /* char->integer */
+  case 205: /* integer->char */
+    return true;
+  case 199: /* %values */
+    return true;
+#if !defined(AN_KERNEL)
+  case 200: /* call-with-values */
+  case 201: /* %guard */
+    return true;
+#endif
+#if !defined(AN_NO_FLOAT)
+  case 203: /* inexact */
+    return true;
+#endif
 #if !defined(AN_KERNEL)
   case 6:  /* display */
   case 7:  /* apply */
@@ -1470,8 +1496,123 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return AN_OK;
   }
 #endif
+  case 48: /* (%error message irritants): the error object; the interpreter
+            * raises it */
+  {
+    uint32_t ref;
+    if (!is_str (a) && a.t != AN_T_SYMBOL)
+      return AN_E_TYPE;
+    ref = an_alloc (vm, AN_HK_VECTOR, 4u);
+    if (ref == 0u)
+      return AN_E_HEAP;
+    an_heap_set (vm, ref, 0, a);
+    an_heap_set (vm, ref, 2, b);
+    *out = an_mk (AN_T_ERROR, 0, ref);
+    return AN_OK;
+  }
+  case 49:
+    *out = an_bool (a.t == AN_T_ERROR);
+    return AN_OK;
+  case 50:
+  case 51:
+    if (a.t != AN_T_ERROR)
+      return AN_E_TYPE;
+    *out = an_heap_get (vm, a.v, pn == 50 ? 0u : 2u);
+    return AN_OK;
+  case 192: /* set-car! */
+  case 193: /* set-cdr! */
+    if (a.t != AN_T_PAIR)
+      return AN_E_TYPE;
+    an_heap_set (vm, a.v, pn == 192 ? 0u : 2u, b);
+    return AN_OK;
+  case 194: /* make-vector */
+  {
+    uint32_t n, ref, i;
+    st = index_arg (a, 0xFFFFu, &n);
+    if (st != AN_OK)
+      return st;
+    st = an_charge (vm, n);
+    if (st != AN_OK)
+      return st;
+    ref = an_alloc (vm, AN_HK_VECTOR, n == 0u ? 1u : 2u * n);
+    if (ref == 0u)
+      return AN_E_HEAP;
+    /*@ loop variant n - i; */
+    for (i = 0; i < n; i++)
+      an_heap_set (vm, ref, 2u * i, b);
+    *out = an_mk (AN_T_VECTOR, (uint16_t)n, ref);
+    return AN_OK;
+  }
+  case 195: /* vector-ref */
+  case 196: /* vector-set! */
+  {
+    uint32_t i;
+    if (a.t != AN_T_VECTOR)
+      return AN_E_TYPE;
+    if (b.t != AN_T_INT || an_int_val (b) < 0
+        || (uint32_t)an_int_val (b) >= (uint32_t)a.x)
+      return AN_E_RANGE;
+    i = (uint32_t)an_int_val (b);
+    if (pn == 195)
+      *out = an_heap_get (vm, a.v, 2u * i);
+    else
+      an_heap_set (vm, a.v, 2u * i, c);
+    return AN_OK;
+  }
+  case 197: /* vector-length */
+    if (a.t != AN_T_VECTOR)
+      return AN_E_TYPE;
+    *out = an_int ((int32_t)a.x);
+    return AN_OK;
+  case 198: /* vector? */
+    *out = an_bool (a.t == AN_T_VECTOR);
+    return AN_OK;
+  case 199: /* (%values list): one value is itself; zero or several are
+             * tagged (the list is not copied) for call-with-values */
+    if (a.t == AN_T_NULL)
+      *out = an_mk (AN_T_VALUES0, 0, 0);
+    else if (a.t != AN_T_PAIR)
+      return AN_E_TYPE;
+    else if (an_cdr (vm, a).t == AN_T_NULL)
+      *out = an_car (vm, a);
+    else
+      *out = an_mk (AN_T_VALUES, 0, a.v);
+    return AN_OK;
+  case 202: /* exact */
+    if (!to_num (a, &x))
+      return AN_E_TYPE;
+#if !defined(AN_NO_FLOAT)
+    if (x.k == NK_REAL)
+    {
+      double r = x.r;
+      if (r != r || r >= 2147483648.0 || r < -2147483648.0
+          || (double)(int32_t)r != r)
+        return AN_E_RANGE; /* only integral reals have an exact value here */
+      *out = an_int ((int32_t)r);
+      return AN_OK;
+    }
+#endif
+    *out = a;
+    return AN_OK;
+#if !defined(AN_NO_FLOAT)
+  case 203: /* inexact */
+    if (!to_num (a, &x))
+      return AN_E_TYPE;
+    *out = an_real (num_to_double (&x));
+    return AN_OK;
+#endif
+  case 204: /* char->integer */
+    if (a.t != AN_T_CHAR)
+      return AN_E_TYPE;
+    *out = an_int ((int32_t)a.v);
+    return AN_OK;
+  case 205: /* integer->char */
+    if (a.t != AN_T_INT || an_int_val (a) < 0 || an_int_val (a) > 0x10FFFF)
+      return AN_E_RANGE;
+    *out = an_mk (AN_T_CHAR, 0, (uint32_t)an_int_val (a));
+    return AN_OK;
   default:
-    if (pn >= AN_HELPER_BASE)
+    if (pn >= AN_HELPER_BASE && pn < AN_HELPER_BASE + 64u)
       return an_helper_call (vm, pn, args, out);
     return AN_E_UNSUPPORTED;
   }

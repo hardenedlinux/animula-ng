@@ -321,10 +321,12 @@
         (note "kernel: aborts the invocation, verdict per fail-closed policy"))
   (prim 47  raise-continuable (arity 1) (full reject) (kernel reject)
         (note "decision: only escaping raise in ng"))
-  (prim 48  error       (arity 1) (full reject) (kernel reject) (note "unimplemented in old VM; revisit after 0.0.1"))
-  (prim 49  error-object? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
-  (prim 50  error-object-message (arity 1) (full reject) (kernel reject) (note "unimplemented"))
-  (prim 51  error-object-irritants (arity 1) (full reject) (kernel reject) (note "unimplemented"))
+  (prim 48  %error      (arity 2) (stack (pop 2 push 1)) (budget (alloc 1)) (full check) (kernel check)
+        (note "(%error message irritants): raises a new error object; message is a string or symbol.
+               (scheme base) defines the variadic `error' over it.  kernel: aborts like raise"))
+  (prim 49  error-object? (arity 1) (full allow) (kernel allow))
+  (prim 50  error-object-message (arity 1) (full check) (kernel check) (runtime "error object"))
+  (prim 51  error-object-irritants (arity 1) (full check) (kernel check) (runtime "error object"))
   (prim 52  read-error? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
   (prim 53  file-error? (arity 1) (full reject) (kernel reject) (note "unimplemented"))
   (prim 54  dynamic-wind (arity 3) (full reject) (kernel reject) (note "unimplemented; needs continuations"))
@@ -397,7 +399,37 @@
   (prim 118 %string-fill! (arity 4) (budget (per-byte 0 1)) (full check) (kernel check) (runtime "ranges"))
   (prim 119 fill-rect!  (target x86-baremetal) (full reject) (kernel reject) (note "laco-only, aniu target"))
   (prim 120 wait-frame  (target x86-baremetal) (full reject) (kernel reject))
-  (prim 121 key-down?   (target x86-baremetal) (full reject) (kernel reject)))
+  (prim 121 key-down?   (target x86-baremetal) (full reject) (kernel reject))
+  ;; R7RS-small support (laco's (scheme base) builds the rest in Scheme)
+  (prim 192 set-car!    (arity 2) (full check) (kernel check) (runtime "pair"))
+  (prim 193 set-cdr!    (arity 2) (full check) (kernel check) (runtime "pair"))
+  (prim 194 make-vector (arity 2) (budget (per-byte-count 0 1)) (full check) (kernel check)
+        (runtime "length <= 65535"))
+  (prim 195 vector-ref  (arity 2) (full check) (kernel check) (runtime "index in range"))
+  (prim 196 vector-set! (arity 3) (full check) (kernel check) (runtime "index in range"))
+  (prim 197 vector-length (arity 1) (full check) (kernel check))
+  (prim 198 vector?     (arity 1) (full allow) (kernel allow))
+  (prim 199 %values     (arity 1) (full check) (kernel check)
+        (note "(%values list): one element is returned as itself; zero or
+               several are returned as one tagged reference to the list (no
+               copy; the rest-argument fold already made it), which passes
+               through ordinary returns.  call-with-values spreads it onto the
+               stack as the consumer's arguments.  Anywhere else it is a value
+               of its own type (primitives reject it), as R7RS leaves that
+               unspecified"))
+  (prim 200 call-with-values (arity 2) (full check) (kernel reject)
+        (note "builtin frame (kind cwv) holding the consumer; the producer is
+               called with no arguments; the frame then becomes an ordinary call
+               of the consumer that returns to the caller"))
+  (prim 201 %guard      (arity 2) (full check) (kernel reject)
+        (note "(%guard thunk handler): escape-only catch.  Calls thunk under a
+               guard frame; raise (or a run-time error of type/range/arity/
+               division/overflow) unwinds to the frame and the handler's value
+               is the result.  The base for R7RS guard; no continuations"))
+  (prim 202 exact       (arity 1) (full check) (kernel check) (runtime "integral when inexact"))
+  (prim 203 inexact     (arity 1) (full check) (kernel reject) (note "float32"))
+  (prim 204 char->integer (arity 1) (full check) (kernel check))
+  (prim 205 integer->char (arity 1) (full check) (kernel check) (runtime "0..#x10FFFF")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).

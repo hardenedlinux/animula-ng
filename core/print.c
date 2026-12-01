@@ -381,7 +381,10 @@ enum
   W_VALUE,
   W_LIST_REST,
   W_VEC_REST,
-  W_CLOSE
+  W_CLOSE,
+  W_ERR_REST, /* error object: irritants, then '>' */
+  W_VALS_REST, /* multiple values: the rest, space separated */
+  W_GT
 };
 
 typedef struct witem
@@ -437,8 +440,58 @@ an_status an_display (an_vm *vm, an_obj root)
         st[n].o = vec ? an_heap_get (vm, w.o.v, 0) : an_car (vm, w.o);
         n++;
       }
+      else if (w.o.t == AN_T_VALUES && n + 2u <= AN_PRINT_DEPTH * 2u)
+      {
+        /* several values: shown one after the other */
+        an_obj l = an_mk (AN_T_PAIR, 0, w.o.v);
+        st[n].kind = W_VALS_REST;
+        st[n].o = an_cdr (vm, l);
+        n++;
+        st[n].kind = W_VALUE;
+        st[n].o = an_car (vm, l);
+        n++;
+      }
+      else if (w.o.t == AN_T_VALUES0)
+        ;
+      else if (w.o.t == AN_T_ERROR && n + 2u <= AN_PRINT_DEPTH * 2u)
+      {
+        /* #<error message irritant ...> */
+        put ("#<error ");
+        st[n].kind = W_ERR_REST;
+        st[n].o = an_heap_get (vm, w.o.v, 2);
+        n++;
+        st[n].kind = W_VALUE;
+        st[n].o = an_heap_get (vm, w.o.v, 0);
+        n++;
+      }
       else
         put_atom (vm, w.o);
+      break;
+    case W_VALS_REST:
+      if (w.o.t == AN_T_PAIR && n + 2u <= AN_PRINT_DEPTH * 2u)
+      {
+        put_ch (' ');
+        st[n].kind = W_VALS_REST;
+        st[n].o = an_cdr (vm, w.o);
+        n++;
+        st[n].kind = W_VALUE;
+        st[n].o = an_car (vm, w.o);
+        n++;
+      }
+      break;
+    case W_ERR_REST:
+      if (w.o.t == AN_T_PAIR && n + 2u <= AN_PRINT_DEPTH * 2u)
+      {
+        put_ch (' ');
+        st[n].kind = W_ERR_REST;
+        st[n].o = an_cdr (vm, w.o);
+        n++;
+        st[n].kind = W_VALUE;
+        st[n].o = an_car (vm, w.o);
+        n++;
+      }
+      else
+        put_ch ('>');
       break;
     case W_LIST_REST:
     {

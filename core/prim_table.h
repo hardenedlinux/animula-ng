@@ -4,7 +4,7 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 148u
+#define AN_PRIM_COUNT 206u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 1u
 
@@ -59,10 +59,10 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 45 with-exception-handler */
   3, /* 46 raise */
   0, /* 47 raise-continuable */
-  0, /* 48 error */
-  0, /* 49 error-object? */
-  0, /* 50 error-object-message */
-  0, /* 51 error-object-irritants */
+  3, /* 48 %error */
+  3, /* 49 error-object? */
+  3, /* 50 error-object-message */
+  3, /* 51 error-object-irritants */
   0, /* 52 read-error? */
   0, /* 53 file-error? */
   0, /* 54 dynamic-wind */
@@ -159,15 +159,80 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   3, /* 145 learn-snapshot! */
   3, /* 146 learn-restore! */
   3, /* 147 learn-reference-hash */
+  0, /* 148 reserved */
+  0, /* 149 reserved */
+  0, /* 150 reserved */
+  0, /* 151 reserved */
+  0, /* 152 reserved */
+  0, /* 153 reserved */
+  0, /* 154 reserved */
+  0, /* 155 reserved */
+  0, /* 156 reserved */
+  0, /* 157 reserved */
+  0, /* 158 reserved */
+  0, /* 159 reserved */
+  0, /* 160 reserved */
+  0, /* 161 reserved */
+  0, /* 162 reserved */
+  0, /* 163 reserved */
+  0, /* 164 reserved */
+  0, /* 165 reserved */
+  0, /* 166 reserved */
+  0, /* 167 reserved */
+  0, /* 168 reserved */
+  0, /* 169 reserved */
+  0, /* 170 reserved */
+  0, /* 171 reserved */
+  0, /* 172 reserved */
+  0, /* 173 reserved */
+  0, /* 174 reserved */
+  0, /* 175 reserved */
+  0, /* 176 reserved */
+  0, /* 177 reserved */
+  0, /* 178 reserved */
+  0, /* 179 reserved */
+  0, /* 180 reserved */
+  0, /* 181 reserved */
+  0, /* 182 reserved */
+  0, /* 183 reserved */
+  0, /* 184 reserved */
+  0, /* 185 reserved */
+  0, /* 186 reserved */
+  0, /* 187 reserved */
+  0, /* 188 reserved */
+  0, /* 189 reserved */
+  0, /* 190 reserved */
+  0, /* 191 reserved */
+  3, /* 192 set-car! */
+  3, /* 193 set-cdr! */
+  3, /* 194 make-vector */
+  3, /* 195 vector-ref */
+  3, /* 196 vector-set! */
+  3, /* 197 vector-length */
+  3, /* 198 vector? */
+  3, /* 199 %values */
+  1, /* 200 call-with-values */
+  1, /* 201 %guard */
+  3, /* 202 exact */
+  1, /* 203 inexact */
+  3, /* 204 char->integer */
+  3, /* 205 integer->char */
 };
 
 static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
-  0, 1, 2, 2, 2, 2, 1, 2, 1, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 3, 2, 2, 2,
-  2, 1, 1, 2, 1, 0, 2, 1, 1, 0, 1, 0, 1, 3, 4, 1, 1, 4, 3, 3, 2, 1, 1, 1, 1,
-  1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2, 1, 2,
-  3, 3, 5, 2, 3, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 2, 1, 0, 2, 1, 1, 2, 3, 2, 3, 2, 3, 5, 4, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 1, 2, 2, 1, 2, 3, 2, 2, 1, 1, 2, 2, 1, 5, 2, 3, 0, 0, 0, 0,
+  0,  1,  2,  2,  2,  2,  1,  2,  1,  2,  2,  2,  2,  2,  0,  0,
+  2,  2,  2,  2,  2,  3,  2,  2,  2,  2,  1,  1,  2,  1,  0,  2,
+  1,  1,  0,  1,  0,  1,  3,  4,  1,  1,  4,  3,  3,  2,  1,  1,
+  2,  1,  1,  1,  1,  1,  3,  1,  1,  1,  1,  1,  1,  1,  1,  1,
+  1,  1,  1,  1,  1,  1,  3,  1,  2,  1,  2,  3,  3,  5,  2,  3,
+  1,  2,  1,  1,  1,  1,  2,  2,  2,  2,  2,  1,  1,  1,  1,  1,
+  1,  1,  1,  1,  1,  1,  1,  1,  1,  2,  1,  0,  2,  1,  1,  2,
+  3,  2,  3,  2,  3,  5,  4,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+  1,  2,  2,  1,  2,  3,  2,  2,  1,  1,  2,  2,  1,  5,  2,  3,
+  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+  2,  2,  2,  2,  3,  1,  1,  1,  2,  2,  1,  1,  1,  1,
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -219,7 +284,7 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "with-exception-handler",
   "raise",
   "raise-continuable",
-  "error",
+  "%error",
   "error-object?",
   "error-object-message",
   "error-object-irritants",
@@ -319,6 +384,64 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "learn-snapshot!",
   "learn-restore!",
   "learn-reference-hash",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "reserved",
+  "set-car!",
+  "set-cdr!",
+  "make-vector",
+  "vector-ref",
+  "vector-set!",
+  "vector-length",
+  "vector?",
+  "%values",
+  "call-with-values",
+  "%guard",
+  "exact",
+  "inexact",
+  "char->integer",
+  "integer->char",
 };
 
 #endif

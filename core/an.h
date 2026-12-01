@@ -111,6 +111,9 @@ enum
   AN_T_BV = 21, /* immutable, lives in the lef body */
   AN_T_MBV = 22,
   AN_T_HANDLE = 23, /* opaque learning-state handle */
+  AN_T_ERROR = 24,  /* error object: heap vector (message irritants) */
+  AN_T_VALUES = 25, /* two or more values: v = their list (a pair) */
+  AN_T_VALUES0 = 26, /* zero values */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
   AN_T_FRAME2 = 49,
@@ -239,6 +242,10 @@ typedef struct an_prog
   uint16_t nglobals;
   an_tier tier;
   uint32_t learn_bytes; /* declared learning-state region, 0 = none */
+  /* closures with a rest parameter, from the metadata: program offset of
+   * the entry << 8 | index of the rest argument */
+  uint32_t *rest;
+  uint16_t nrest;
 } an_prog;
 
 /* ------------------------------------------------------------------ */
@@ -262,7 +269,10 @@ enum
   AN_FK_MAP,
   AN_FK_FOREACH,
   AN_FK_HANDLER,
-  AN_FK_RAISED
+  AN_FK_RAISED,
+  AN_FK_CWV,    /* call-with-values: consumer waits for the values */
+  AN_FK_GUARD,  /* %guard: thunk running, handler armed */
+  AN_FK_GUARDED /* %guard: handler running; its value is the result */
 };
 
 #define AN_NOFP 0xFFFFu

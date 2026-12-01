@@ -81,13 +81,18 @@
         (loop (+ i 1))))
     (display "};\n\n#endif\n")))
 
+(define *laco-core-base* 192) ; primitives from here on are generated for laco too
+
 (define (gen-laco spec)
-  (let ((helpers (rows spec 'helpers 'helper)))
+  (let ((helpers (rows spec 'helpers 'helper))
+        (core (filter (lambda (r) (>= (cadr r) *laco-core-base*))
+                      (rows spec 'primitives 'prim))))
     (display ";;; SPDX-License-Identifier: GPL-3.0-or-later\n")
     (display ";;; Generated from animula-ng spec/isa-spec.scm by\n")
     (display ";;; tools/gen-prim-table.scm.  Do not edit by hand.\n\n")
     (display "(define-module (laco prim-helpers)\n")
-    (display "  #:export (*helper-abi* *helper-base* *helper-primitives*))\n\n")
+    (display "  #:export (*helper-abi* *helper-base* *helper-primitives*\n")
+    (display "            *core-primitives*))\n\n")
     (format #t "(define *helper-abi* ~a)\n"
             (field 'abi-version (section spec 'helpers) 0))
     (format #t "(define *helper-base* ~a)\n\n"
@@ -101,6 +106,14 @@
                 (map car (or (assq-ref cl 'args) '()))
                 (field 'ret cl 'unspec))))
      helpers)
+    (display "))\n\n")
+    (display ";; VM primitives numbered from 192 (R7RS support): (number name arity)\n")
+    (display "(define *core-primitives*\n  '(")
+    (for-each
+     (match-lambda
+       (('prim pn nm cl ...)
+        (format #t "~%    (~a ~a ~a)" pn nm (field 'arity cl 0))))
+     core)
     (display "))\n")))
 
 (define (main args)

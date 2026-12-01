@@ -602,7 +602,11 @@ static bool needs_region (const an_prog *p, uint32_t pn)
 /* ---------------------------------------------------------------- */
 
 /* After the body: optional "LEFM" u32-be-len <canonical s-expr>:
- *   (lef-meta (version 1) [(learn-bytes N)])
+ *   (lef-meta (version 1) [(learn-bytes N)] [(rest OFF IDX ...)])
+ * rest: closures with a rest parameter, as pairs of the entry's program
+ * offset and the index of the rest argument (the closure instruction has no
+ * field for it).  Offsets must increase; each must be a closure entry with
+ * IDX < arity (checked when the functions are registered).
  * Unknown keys, repeated keys and trailing bytes are rejected. */
 static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
                                 char *err, uint32_t errlen, an_csexp *sp);
@@ -625,7 +629,7 @@ static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
 {
   uint32_t mlen, v;
   uint16_t c;
-  bool have_version = false, have_learn = false;
+  bool have_version = false, have_learn = false, have_rest = false;
 
   if (len == 0u)
     return AN_OK;
@@ -653,6 +657,39 @@ static an_status parse_meta_in (an_prog *p, const uint8_t *t, uint32_t len,
     const an_csnode *e = &sp->node[c];
     uint16_t key = e->first;
     uint16_t val = (key < sp->n) ? sp->node[key].next : AN_CSEXP_NONE;
+    if (!e->atom && e->count >= 1u
+        && an_csexp_atom_is (sp, &t[8], key, "rest") && !have_rest)
+    {
+      uint32_t n = (uint32_t)e->count - 1u, i, off, idx, prev = 0;
+      uint16_t a = val;
+      if (n == 0u || (n & 1u) != 0u || n / 2u > AN_MAX_FUNCS)
+      {
+        an_set_err (err, errlen, "rest: expects offset/index pairs", n);
+        return AN_E_FORMAT;
+      }
+      p->rest = (uint32_t *)os_malloc ((n / 2u) * sizeof (uint32_t));
+      if (p->rest == NULL)
+        return AN_E_NOMEM;
+      /*@ loop variant n - i; */
+      for (i = 0; i < n; i += 2u)
+      {
+        uint16_t b = (a < sp->n) ? sp->node[a].next : AN_CSEXP_NONE;
+        if (!an_csexp_atom_u32 (sp, &t[8], a, 0xFFFFFFu, &off)
+            || !an_csexp_atom_u32 (sp, &t[8], b, AN_MAX_ARGC, &idx)
+            || idx < 1u || (i > 0u && off <= prev))
+        {
+          an_set_err (err, errlen, "rest: bad entry", i / 2u);
+          return AN_E_FORMAT;
+        }
+        p->rest[i / 2u] = off << 8 | idx;
+        prev = off;
+        a = sp->node[b].next;
+      }
+      p->nrest = (uint16_t)(n / 2u);
+      have_rest = true;
+      c = e->next;
+      continue;
+    }
     if (e->atom || e->count != 2u)
     {
       an_set_err (err, errlen, "metadata entry must be (key value)", c);
@@ -1199,6 +1236,8 @@ void an_unload (an_prog *p)
     os_free (p->pool);
   if (p->fns)
     os_free (p->fns);
+  if (p->rest)
+    os_free (p->rest);
   an_memset (p, 0, sizeof (*p));
 }
 
@@ -1294,6 +1333,7 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
   an_status st;
   uint32_t n = 0, i;
   uint16_t idx;
+  uint8_t *rest_used = NULL;
 
   an_memset (p, 0, sizeof (*p));
   an_memset (&v, 0, sizeof (v));
@@ -1416,6 +1456,14 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
     else
       st = add_fn (&v, m, AN_FN_MAIN, 0, 0, 0, &p->fn_main);
   }
+  if (st == AN_OK && p->nrest > 0u)
+  {
+    rest_used = (uint8_t *)os_malloc ((p->nrest + 7u) / 8u);
+    if (rest_used == NULL)
+      st = AN_E_NOMEM;
+    else
+      an_memset (rest_used, 0, (p->nrest + 7u) / 8u);
+  }
   /*@ loop variant n - i; */
   for (i = 0; st == AN_OK && i < n; i++)
   {
@@ -1441,9 +1489,35 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
       if (t == UINT32_MAX || d.a < 1u)
         st = fail (&v, "closure entry is not an instruction", d.b);
       else
-        st = add_fn (&v, t, AN_FN_CLOSURE, (uint8_t)d.a, (uint8_t)d.a,
-                     (uint8_t)d.c, &idx);
+      {
+        uint8_t opt = (uint8_t)d.a;
+        bool has_rest = false;
+        uint16_t r;
+        /*@ loop variant p->nrest - r; */
+        for (r = 0; r < p->nrest; r++)
+          if ((p->rest[r] >> 8) == d.b)
+          {
+            opt = (uint8_t)(p->rest[r] & 0xFFu);
+            has_rest = true;
+            rest_used[r / 8u] |= (uint8_t)(1u << (r % 8u));
+          }
+        if (has_rest && opt >= d.a)
+          st = fail (&v, "rest index out of range", d.b);
+        else
+          st = add_fn (&v, t, AN_FN_CLOSURE, (uint8_t)d.a, opt, (uint8_t)d.c,
+                       &idx);
+      }
     }
+  }
+
+  if (rest_used != NULL)
+  {
+    uint16_t r;
+    /*@ loop variant p->nrest - r; */
+    for (r = 0; st == AN_OK && r < p->nrest; r++)
+      if ((rest_used[r / 8u] & (1u << (r % 8u))) == 0u)
+        st = fail (&v, "rest entry is not a closure", p->rest[r] >> 8);
+    os_free (rest_used);
   }
 
   /* 5. verify: global init first (defines nglobals), then the rest */
