@@ -11,6 +11,4 @@ the old VM is not, `*.expected.ng` holds ng's output and the runner uses it.
 | rational-division | `(/ -2147483648 -2147483648)` | `1.000000` | `1` | same |
 
 Expected failures (`XFAIL-full`):
-- `raise`: rejected by the verifier, the `if` arms in the handler are
-  unbalanced (laco issue 1).
 - `raise-cont`: `raise-continuable` is not supported, by design.

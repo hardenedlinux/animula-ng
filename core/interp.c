@@ -761,7 +761,7 @@ static an_status resume (an_vm *vm)
       return cwv_deliver (vm, f, true, an_null (), v);
     return cwv_deliver (vm, f, false, an_null (), v);
   case AN_FK_RAISED:
-    os_write ("Exception occurred with non-continuable object: ", 49);
+    os_write ("Exception occurred with non-continuable object: ", 48);
     (void)an_display (vm, vm->stack[f + BF_RAISED]);
     os_write ("\n", 1);
     return vm_fail (vm, AN_E_RAISE, "non-continuable raise", 0);

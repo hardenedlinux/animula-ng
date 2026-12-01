@@ -65,15 +65,16 @@ entry.  0.0.1 does not yet have: signatures, RCU hot swap, the event entry
 point for VED/LSM hooks, the audit log.
 
 ## Status
-- laco corpus (70 programs): 68 pass; `raise` is rejected by the verifier
-  (laco emits unbalanced `if` arms) and `raise-cont` by design (no
-  `raise-continuable`).  Two expected outputs differ from the old VM on
-  purpose: `tests/corpus/DIVERGENCES.md`.
-- Kernel-tier suite: 18/18 on linux and boom-um, including the
-  learning-state helpers (state hash identical on both).
+- laco corpus (71 programs): 70 pass; `raise-cont` is expected to fail by
+  design (no `raise-continuable`).  Two expected outputs differ from the old
+  VM on purpose: `tests/corpus/DIVERGENCES.md`.
+- Kernel-tier suite: 21/21 on linux and boom-um, including per-object
+  learning declarations, `learn_max` and `helpers=` gating (state hash
+  identical on both).
 - ASan, UBSan (incl. `-fsanitize=integer`): clean.  Fuzzing: 2.4M runs, no
   findings.  CBMC: parser and decoder, lef up to 40 bytes, 0 of 6162
-  properties fail.  Eva: harness in place, alarms not yet at zero.
+  properties fail.  Eva: all four fast jobs (`csexp`, `load`, `learn`,
+  `heap`) at zero alarms (`EVA_STRICT=2` default).
 
 ## Licence
 GPL-2.0-or-later.
