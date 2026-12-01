@@ -67,7 +67,10 @@ describe () {
 # command line for a job, in the global array CMD
 job_cmd () {
   local eva=(frama-c -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"
-             -eva-warn-undefined-pointer-comparison none -eva-show-progress)
+             -eva-warn-undefined-pointer-comparison none
+             -eva-malloc-functions os_malloc -eva-split-return auto
+             -eva-builtin an_memset:Frama_C_memset,an_memcpy:Frama_C_memcpy
+             -eva-show-progress)
   local cpp=()
   local d
   for d in "${DEFS[@]}"; do cpp+=(-cpp-extra-args="$d"); done

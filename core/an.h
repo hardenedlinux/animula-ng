@@ -438,7 +438,13 @@ static inline uint32_t an_be32 (const uint8_t *p)
          | (uint32_t)p[3];
 }
 
+/*@ requires n == 0 || \valid((uint8_t *)dst + (0 .. n - 1));
+    requires n == 0 || \valid_read((const uint8_t *)src + (0 .. n - 1));
+    assigns ((uint8_t *)dst)[0 .. n - 1] \from ((const uint8_t *)src)[0 .. n -
+   1]; */
 void an_memcpy (void *dst, const void *src, size_t n);
+/*@ requires n == 0 || \valid((uint8_t *)dst + (0 .. n - 1));
+    assigns ((uint8_t *)dst)[0 .. n - 1] \from c; */
 void an_memset (void *dst, uint8_t c, size_t n);
 void an_strlcpy (char *dst, const char *src, uint32_t cap);
 void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num);
