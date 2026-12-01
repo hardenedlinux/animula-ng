@@ -123,6 +123,11 @@ verify-slow:
 eva:
 	verify/run.sh eva
 
+# record the current Eva alarms as accepted; commit verify/baseline/ only
+# after triage shows the remaining ones are false alarms or known issues
+eva-baseline:
+	verify/run.sh --baseline eva
+
 cbmc:
 	verify/run.sh cbmc
 
@@ -145,5 +150,5 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva cbmc \
+.PHONY: all prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
         kmod kmod-clean clean hooks format laco-helpers

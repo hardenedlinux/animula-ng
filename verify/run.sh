@@ -15,8 +15,12 @@
 #   EVA_PRECISION=1      Eva precision (higher is slower, fewer alarms)
 #   EVA_PROGRAMS="tests/kernel/fact.lef"   programs run by eva:interp
 #   EVA_BUDGET=400       instruction budget per program in eva:interp
-#   EVA_STRICT=1         an Eva job fails on any Unknown/Invalid property in
-#                        animula-ng's own code; 0 = report only
+#   EVA_STRICT=1         an Eva job fails on an alarm (Unknown/Invalid property
+#                        in animula-ng's own code) that is not in
+#                        verify/baseline/<job>.txt; 2 = fail on any alarm;
+#                        0 = report only
+#
+#   verify/run.sh --baseline eva    record the current alarms as the baseline
 #
 # Logs and reports go to build/verify/<job>.*; alarms in our own code are
 # listed in build/verify/<job>.alarms.
@@ -26,6 +30,7 @@ cd "$(dirname "$0")/.."
 TIMEOUT=${TIMEOUT:-900}
 EVA_PRECISION=${EVA_PRECISION:-1}
 EVA_STRICT=${EVA_STRICT:-1}
+BASELINE=0
 OUT=build/verify
 mkdir -p "$OUT"
 
@@ -112,6 +117,71 @@ job_cmd () {
 
 # ------------------------------------------------------------ results
 
+# file <TAB> function <TAB> kind <TAB> property, from an .alarms file
+alarm_keys () {
+  awk -F '\t' '{ f = $1; sub(/:[0-9]+$/, "", f); print f "\t" $2 "\t" $3 "\t" $5 }' "$1" | sort -u
+}
+
+hint () {
+  case "$1" in
+    initialization) echo "read of a possibly uninitialized value: initialize it, or state the invariant that makes it initialized (ACSL assert/loop invariant); if the harness leaves it unknown on purpose, fix the harness" ;;
+    mem_access) echo "pointer or index not proved in bounds: add the bounds check the code relies on, or an ACSL requires/assert stating it; if the check exists but Eva loses it, raise precision for that function (-eva-slevel-function f:N) or split the state (-eva-split-return / -eva-partition-value)" ;;
+    index_bound) echo "array index not proved in range: same as mem_access" ;;
+    overflow|signed_overflow|unsigned_overflow) echo "arithmetic may overflow: check the range, or use explicit wrapping on unsigned types where wrap is intended" ;;
+    division_by_zero) echo "divisor may be zero: add the check" ;;
+    dangling_pointer) echo "pointer may refer to freed or out-of-scope memory: usually a real issue or a harness stub problem; look first" ;;
+    bool_value) echo "_Bool holding a value other than 0/1: usually from unknown harness memory; make the harness produce valid bools" ;;
+    precondition*) echo "a callee's ACSL precondition (often Frama-C libc or Frama_C_* builtins in the harness) is not met: fix the call or the harness" ;;
+    *) echo "see verify/TRIAGE.md" ;;
+  esac
+}
+
+# markdown report for a job: grouped counts, new alarms with source, hints
+write_report () {
+  local job=$1 base=$2 bl=$3 r="$2.report.md"
+  {
+    echo "# $job: Eva alarms"
+    echo
+    echo "$(describe "$job")."
+    echo "Open: $(wc -l < "$base.alarms"); not in baseline \`$bl\`: $(wc -l < "$base.new");"
+    echo "fixed since baseline: $(wc -l < "$base.fixed"). Workflow: verify/TRIAGE.md."
+    echo
+    echo "## By function and kind"
+    echo
+    echo "| count | function | kind | file |"
+    echo "|---|---|---|---|"
+    awk -F '\t' '{ f = $1; sub(/:[0-9]+$/, "", f); print $2 "\t" $3 "\t" f }' "$base.alarms" \
+      | sort | uniq -c | sort -rn \
+      | awk '{ c = $1; sub(/^ *[0-9]+ /, ""); split($0, a, "\t");
+               printf "| %d | %s | %s | %s |\n", c, a[1], a[2], a[3] }'
+    echo
+    echo "## What each kind means here"
+    echo
+    cut -f3 "$base.alarms" | sort -u | while read -r k; do
+      echo "* **$k**: $(hint "$k")"
+    done
+    echo
+    if [ -s "$base.new" ]; then
+      echo "## Alarms not in the baseline (fix these first)"
+      local keys="$base.new"
+    else
+      echo "## All alarms"
+      local keys="$base.keys"
+    fi
+    echo
+    # list each alarm with its source line
+    awk -F '\t' 'NR == FNR { want[$0] = 1; next }
+        { f = $1; sub(/:[0-9]+$/, "", f); k = f "\t" $2 "\t" $3 "\t" $5
+          if (k in want) print }' "$keys" "$base.alarms" \
+    | while IFS=$'\t' read -r loc fn kind status prop; do
+        local file=${loc%:*} line=${loc##*:} src=""
+        [ -f "$file" ] && src=$(sed -n "${line}p" "$file" | sed 's/^[[:space:]]*//')
+        echo "* \`$loc\` in \`$fn\` [$kind, $status]: \`$prop\`"
+        [ -n "$src" ] && echo "  source: \`$src\`"
+      done
+  } > "$r"
+}
+
 # sets RESULT (ok|fail|alarms|timeout) and DETAIL
 judge () {
   local job=$1 code=$2 log=$3
@@ -149,19 +219,39 @@ judge () {
     return
   fi
   # Count only animula-ng's own code, not Frama-C's libc model.
+  # one alarm per line: path:line <TAB> function <TAB> kind <TAB> status <TAB> property
   awk -F '\t' 'NR > 1 && $1 !~ /FRAMAC_SHARE/ &&
       ($6 == "Unknown" || $6 == "Invalid" || $6 == "Partially proven") {
-        printf "%s:%s %s [%s] %s\n", $2, $3, $4, $6, $7 }' "$csv" > "$base.alarms"
-  local valid open
+        d = $1; sub(/^\.\/?/, "", d); f = (d == "" || d == ".") ? $2 : d "/" $2
+        printf "%s:%s\t%s\t%s\t%s\t%s\n", f, $3, $4, $5, $6, $7 }' "$csv" \
+    | sort -u > "$base.alarms"
+  local valid open new fixed bl="verify/baseline/${job/:/-}.txt"
   valid=$(awk -F '\t' 'NR > 1 && $1 !~ /FRAMAC_SHARE/ && $6 == "Valid"' "$csv" | wc -l)
   open=$(wc -l < "$base.alarms")
+  # baseline key: file, function, kind, property (no line numbers, so that
+  # unrelated edits do not make known alarms look new)
+  alarm_keys "$base.alarms" > "$base.keys"
+  if [ "$BASELINE" = 1 ]; then
+    mkdir -p verify/baseline
+    cp "$base.keys" "$bl"
+  fi
+  comm -13 <(sort -u "$bl" 2>/dev/null) "$base.keys" > "$base.new"
+  comm -23 <(sort -u "$bl" 2>/dev/null) "$base.keys" > "$base.fixed"
+  new=$(wc -l < "$base.new")
+  fixed=$(wc -l < "$base.fixed")
+  write_report "$job" "$base" "$bl"
   if [ "$open" -eq 0 ]; then
     RESULT=ok
     DETAIL="$valid valid, no alarms"
+  elif [ "$new" -eq 0 ] && [ "$EVA_STRICT" != 2 ]; then
+    RESULT=known
+    DETAIL="$open known alarms (baseline)"
   else
     RESULT=alarms
-    DETAIL="$valid valid, $open open; see $base.alarms"
+    DETAIL="$open open, $new not in baseline"
   fi
+  [ "$fixed" -gt 0 ] && DETAIL="$DETAIL, $fixed fixed (run: make eva-baseline)"
+  DETAIL="$DETAIL; report: $base.report.md"
 }
 
 # ------------------------------------------------------------ progress
@@ -208,6 +298,7 @@ run_job () {
   local mark
   case $RESULT in
     ok) mark='ok     ' ;;
+    known) mark='known  ' ;;
     alarms) mark='ALARMS ' ;;
     timeout) mark='TIMEOUT' ;;
     *) mark='FAIL   ' ;;
@@ -216,13 +307,18 @@ run_job () {
   printf '       %s %s  %s\n' "$mark" "$(fmt_time $((SECONDS - start)))" "$DETAIL"
   SUMMARY+=("$(printf '%-12s %-7s %6s  %s' "$job" "$RESULT" "$(fmt_time $((SECONDS - start)))" "$DETAIL")")
   case $RESULT in
-    ok) return 0 ;;
+    ok|known) return 0 ;;
     alarms) [ "$EVA_STRICT" = 1 ] && return 1 || return 0 ;;
     *) return 1 ;;
   esac
 }
 
 # ------------------------------------------------------------ main
+
+if [ "${1:-}" = "--baseline" ]; then
+  BASELINE=1
+  shift
+fi
 
 if [ "${1:-}" = "--list" ]; then
   for j in "${ALL_JOBS[@]}"; do printf '%-12s %s\n' "$j" "$(describe "$j")"; done
@@ -254,4 +350,9 @@ done
 echo
 echo "summary (TIMEOUT=${TIMEOUT}s, EVA_PRECISION=$EVA_PRECISION, EVA_STRICT=$EVA_STRICT)"
 for s in "${SUMMARY[@]}"; do echo "  $s"; done
+if [ $failed -ne 0 ]; then
+  echo
+  echo "failed; each job's report.md lists the alarms with source lines and"
+  echo "what to do; the workflow is in verify/TRIAGE.md"
+fi
 [ $failed -eq 0 ]

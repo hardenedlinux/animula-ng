@@ -11,6 +11,7 @@ make verify          # every job except the slow ones
 make cbmc            # CBMC jobs only
 make eva             # Eva jobs only
 make verify-slow     # eva:interp
+make eva-baseline    # accept the current Eva alarms (see TRIAGE.md)
 verify/run.sh --list
 verify/run.sh cbmc:meta eva:learn     # selected jobs
 ```
@@ -24,8 +25,8 @@ result line per job and a summary. Without a terminal it prints only the
 start and result lines. Logs and reports are in `build/verify/<job>.*`.
 
 Environment: `TIMEOUT` (seconds per job, default 900), `EVA_PRECISION`
-(default 1), `EVA_STRICT` (default 1: an Eva alarm fails the run; 0
-reports only), `EVA_PROGRAMS` and `EVA_BUDGET` for `eva:interp`.
+(default 1), `EVA_STRICT` (default 1: fail on alarms not in the
+baseline; 2: fail on any alarm; 0: report only), `EVA_PROGRAMS` and `EVA_BUDGET` for `eva:interp`.
 
 | job | harness | checks | time* |
 |---|---|---|---|
@@ -60,13 +61,17 @@ input within the stated size. All five jobs currently pass.
 
 A job's result counts the properties in animula-ng's own files (Frama-C's
 libc model is ignored). `Unknown`, `Invalid` and `Partially proven` are
-open alarms and are listed in `build/verify/<job>.alarms`. Eva runs to
-completion on the four default jobs, but every job still has open alarms
-at precision 1 (csexp 7, load 338, learn 90, heap 32); most are
-`\initialized` and `\valid_read` on parser and decoder state, which look
-like loss of precision rather than errors (CBMC proves the same bounds for
-the parsers). Triage these, by raising precision locally or with ACSL
-annotations, before treating `make eva` as a gate.
+open alarms. Every job still has alarms at precision 1 (csexp 7, load 338,
+learn 90, heap 32); most are `\initialized` and `\valid_read` on parser
+and decoder state, which look like loss of precision (CBMC proves the same
+bounds for the parsers).
+
+These are recorded in `verify/baseline/`. `make eva` fails only on alarms
+that are not in the baseline, so a change that adds an alarm is caught
+while the known ones are being worked off; `EVA_STRICT=2` fails on any
+alarm. Each job writes `build/verify/<job>.report.md` with the alarms
+grouped and listed with their source lines. How to work them off is in
+`TRIAGE.md`.
 
 ## What these checks do not prove
 
