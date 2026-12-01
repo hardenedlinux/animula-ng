@@ -62,6 +62,8 @@ typedef struct an_csexp
 } an_csexp;
 
 an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out);
+an_status an_csexp_parse_slice (const uint8_t *buf, uint32_t start,
+                                uint32_t end, an_csexp *out);
 bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
                        const char *lit);
 bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,

@@ -74,6 +74,7 @@ void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
   uint32_t n = 0, i = 0, len;
   if (err == NULL || errlen == 0u)
     return;
+  an_memset (digits, 0, sizeof (digits));
   an_strlcpy (err, msg, errlen);
   len = 0;
   /*@ loop variant errlen - len; */

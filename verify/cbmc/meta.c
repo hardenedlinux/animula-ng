@@ -31,7 +31,7 @@ int main (void)
   buf[7] = (uint8_t)len;
   an_memset (&p, 0, sizeof (p));
   p.helpers = AN_HCAT_ALL;
-  if (parse_meta (&p, buf, 8u + len, lmax, err, sizeof (err)) == AN_OK)
+  if (parse_meta (&p, buf, 0, 8u + len, lmax, err, sizeof (err)) == AN_OK)
   {
     uint32_t cap = lmax > AN_MAX_LEARN ? AN_MAX_LEARN : lmax;
     __CPROVER_assert (p.learn_bytes <= cap, "learn_bytes bounded by learn_max");

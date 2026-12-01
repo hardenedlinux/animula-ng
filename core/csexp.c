@@ -10,9 +10,10 @@
  */
 #include "an_internal.h"
 
-an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
+an_status an_csexp_parse_slice (const uint8_t *buf, uint32_t start,
+                                uint32_t end, an_csexp *out)
 {
-  uint32_t pos = 0, k;
+  uint32_t pos = start, k;
   uint16_t stack[AN_CSEXP_DEPTH]; /* open lists */
   uint16_t last[AN_CSEXP_DEPTH];  /* last child of each open list */
   uint32_t depth = 0;
@@ -20,9 +21,9 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
 
   out->n = 0;
   out->buflen = 0;
-  if (buf == NULL || len == 0u || len > AN_CSEXP_MAX_LEN)
+  if (buf == NULL || start >= end || end - start > AN_CSEXP_MAX_LEN)
     return AN_E_FORMAT;
-  out->buflen = len;
+  out->buflen = end;
   /*@ loop variant AN_CSEXP_DEPTH - k; */
   for (k = 0; k < AN_CSEXP_DEPTH; k++)
   {
@@ -30,8 +31,8 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
     last[k] = AN_CSEXP_NONE;
   }
 
-  /*@ loop variant len - pos; */
-  while (pos < len)
+  /*@ loop variant end - pos; */
+  while (pos < end)
   {
     uint8_t c = buf[pos];
     uint16_t id;
@@ -53,7 +54,7 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
       return AN_E_FORMAT;
     id = out->n++;
     nd = &out->node[id];
-    nd->atom = false;
+    nd->atom = 0;
     nd->off = 0;
     nd->len = 0;
     nd->first = AN_CSEXP_NONE;
@@ -87,7 +88,7 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
     {
       if (depth >= AN_CSEXP_DEPTH)
         return AN_E_FORMAT;
-      nd->atom = false;
+      nd->atom = 0;
       nd->off = pos;
       nd->len = 0;
       stack[depth] = id;
@@ -100,21 +101,21 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
     {
       uint32_t n = 0, digits = 0;
       /* no leading zeros except "0:" */
-      if (c == '0' && pos + 1u < len && buf[pos + 1u] != ':')
+      if (c == '0' && pos + 1u < end && buf[pos + 1u] != ':')
         return AN_E_FORMAT;
       /*@ loop variant 6 - digits; */
-      while (pos < len && buf[pos] >= '0' && buf[pos] <= '9' && digits < 6u)
+      while (pos < end && buf[pos] >= '0' && buf[pos] <= '9' && digits < 6u)
       {
         n = n * 10u + (uint32_t)(buf[pos] - '0');
         pos++;
         digits++;
       }
-      if (pos >= len || buf[pos] != ':' || n > AN_CSEXP_MAX_ATOM)
+      if (pos >= end || buf[pos] != ':' || n > AN_CSEXP_MAX_ATOM)
         return AN_E_FORMAT;
       pos++;
-      if (n > len - pos)
+      if (n > end - pos)
         return AN_E_FORMAT;
-      nd->atom = true;
+      nd->atom = 1;
       nd->off = pos;
       nd->len = n;
       pos += n;
@@ -125,6 +126,11 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
     return AN_E_FORMAT; /* whitespace and display hints not allowed */
   }
   return (done && depth == 0u) ? AN_OK : AN_E_FORMAT;
+}
+
+an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
+{
+  return an_csexp_parse_slice (buf, 0, len, out);
 }
 
 bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,

@@ -15,9 +15,8 @@
 #   EVA_PRECISION=1      Eva precision (higher is slower, fewer alarms)
 #   EVA_PROGRAMS="tests/kernel/fact.lef"   programs run by eva:interp
 #   EVA_BUDGET=400       instruction budget per program in eva:interp
-#   EVA_STRICT=1         an Eva job fails on an alarm (Unknown/Invalid property
-#                        in animula-ng's own code) that is not in
-#                        verify/baseline/<job>.txt; 2 = fail on any alarm;
+#   EVA_STRICT=2         2 = fail on any alarm (default); 1 = fail only on
+#                        alarms not in verify/baseline/<job>.txt;
 #                        0 = report only
 #
 #   verify/run.sh --baseline eva    record the current alarms as the baseline
@@ -29,7 +28,7 @@ cd "$(dirname "$0")/.."
 
 TIMEOUT=${TIMEOUT:-900}
 EVA_PRECISION=${EVA_PRECISION:-1}
-EVA_STRICT=${EVA_STRICT:-1}
+EVA_STRICT=${EVA_STRICT:-2}
 BASELINE=0
 OUT=build/verify
 mkdir -p "$OUT"
@@ -97,6 +96,8 @@ job_cmd () {
            verify/eva/csexp.c core/csexp.c core/heap.c verify/vos_stub.c) ;;
     eva:load)
       CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DEVA_LEN=40
+           -eva-slevel-function an_strlcpy:65
+           -eva-slevel-function an_set_err:65
            verify/eva/load.c "${CORE_ALL[@]}" verify/vos_stub.c) ;;
     eva:learn)
       CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:65
@@ -312,7 +313,7 @@ run_job () {
   SUMMARY+=("$(printf '%-12s %-7s %6s  %s' "$job" "$RESULT" "$(fmt_time $((SECONDS - start)))" "$DETAIL")")
   case $RESULT in
     ok|known) return 0 ;;
-    alarms) [ "$EVA_STRICT" = 1 ] && return 1 || return 0 ;;
+    alarms) [ "$EVA_STRICT" != 0 ] && return 1 || return 0 ;;
     *) return 1 ;;
   esac
 }
