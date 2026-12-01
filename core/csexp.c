@@ -12,15 +12,23 @@
 
 an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
 {
-  uint32_t pos = 0;
+  uint32_t pos = 0, k;
   uint16_t stack[AN_CSEXP_DEPTH]; /* open lists */
   uint16_t last[AN_CSEXP_DEPTH];  /* last child of each open list */
   uint32_t depth = 0;
   bool done = false;
 
   out->n = 0;
+  out->buflen = 0;
   if (buf == NULL || len == 0u || len > AN_CSEXP_MAX_LEN)
     return AN_E_FORMAT;
+  out->buflen = len;
+  /*@ loop variant AN_CSEXP_DEPTH - k; */
+  for (k = 0; k < AN_CSEXP_DEPTH; k++)
+  {
+    stack[k] = 0;
+    last[k] = AN_CSEXP_NONE;
+  }
 
   /*@ loop variant len - pos; */
   while (pos < len)
@@ -45,19 +53,32 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
       return AN_E_FORMAT;
     id = out->n++;
     nd = &out->node[id];
+    nd->atom = false;
+    nd->off = 0;
+    nd->len = 0;
     nd->first = AN_CSEXP_NONE;
     nd->next = AN_CSEXP_NONE;
     nd->count = 0;
     /* link into the parent */
     if (depth > 0u)
     {
-      an_csnode *parent = &out->node[stack[depth - 1u]];
-      if (parent->first == AN_CSEXP_NONE)
-        parent->first = id;
-      else
-        out->node[last[depth - 1u]].next = id;
-      last[depth - 1u] = id;
-      parent->count++;
+      uint16_t pid = stack[depth - 1u];
+      if (pid >= AN_CSEXP_NODES)
+        return AN_E_FORMAT;
+      {
+        an_csnode *parent = &out->node[pid];
+        if (parent->first == AN_CSEXP_NONE)
+          parent->first = id;
+        else
+        {
+          uint16_t prev = last[depth - 1u];
+          if (prev >= AN_CSEXP_NODES)
+            return AN_E_FORMAT;
+          out->node[prev].next = id;
+        }
+        last[depth - 1u] = id;
+        parent->count++;
+      }
     }
     else if (id != 0u)
       return AN_E_FORMAT; /* exactly one root */
@@ -109,17 +130,23 @@ an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
 bool an_csexp_atom_is (const an_csexp *s, const uint8_t *buf, uint16_t id,
                        const char *lit)
 {
-  uint32_t i = 0;
+  uint32_t i = 0, off, nlen, blen;
   const an_csnode *nd;
-  if (id >= s->n)
+  if (id >= s->n || id >= AN_CSEXP_NODES)
     return false;
   nd = &s->node[id];
-  if (!nd->atom)
+  off = nd->off;
+  nlen = nd->len;
+  blen = s->buflen;
+  if (!nd->atom || off > blen || nlen > blen - off)
     return false;
-  /*@ loop variant nd->len - i; */
-  for (i = 0; i < nd->len; i++)
-    if (lit[i] == '\0' || (uint8_t)lit[i] != buf[nd->off + i])
+  /*@ loop variant nlen - i; */
+  for (i = 0; i < nlen; i++)
+  {
+    uint32_t idx = off + i;
+    if (idx >= blen || lit[i] == '\0' || (uint8_t)lit[i] != buf[idx])
       return false;
+  }
   return lit[i] == '\0';
 }
 
@@ -129,18 +156,25 @@ bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
 {
   const an_csnode *nd;
   uint64_t v = 0;
-  uint32_t i;
-  if (id >= s->n)
+  uint32_t i, off, nlen, blen;
+  if (id >= s->n || id >= AN_CSEXP_NODES)
     return false;
   nd = &s->node[id];
-  if (!nd->atom || nd->len == 0u || nd->len > 10u)
+  off = nd->off;
+  nlen = nd->len;
+  blen = s->buflen;
+  if (!nd->atom || nlen == 0u || nlen > 10u || off >= blen || nlen > blen - off)
     return false;
-  if (nd->len > 1u && buf[nd->off] == '0')
+  if (nlen > 1u && buf[off] == '0')
     return false;
-  /*@ loop variant nd->len - i; */
-  for (i = 0; i < nd->len; i++)
+  /*@ loop variant nlen - i; */
+  for (i = 0; i < nlen; i++)
   {
-    uint8_t c = buf[nd->off + i];
+    uint32_t idx = off + i;
+    uint8_t c;
+    if (idx >= blen)
+      return false;
+    c = buf[idx];
     if (c < '0' || c > '9')
       return false;
     v = v * 10u + (uint64_t)(c - '0');
@@ -157,31 +191,41 @@ bool an_csexp_atom_i32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
 {
   const an_csnode *nd;
   uint64_t mag = 0;
-  uint32_t i, start = 0, digits;
+  uint32_t i, off, nlen, blen, start = 0, digits, first_idx;
   bool neg = false;
   int64_t val;
 
-  if (id >= s->n)
+  if (id >= s->n || id >= AN_CSEXP_NODES)
     return false;
   nd = &s->node[id];
-  if (!nd->atom || nd->len == 0u || nd->len > 11u)
+  off = nd->off;
+  nlen = nd->len;
+  blen = s->buflen;
+  if (!nd->atom || nlen == 0u || nlen > 11u || off >= blen || nlen > blen - off)
     return false;
-  if (buf[nd->off] == '-')
+  if (buf[off] == '-')
   {
     neg = true;
     start = 1u;
   }
-  digits = nd->len - start;
+  digits = nlen - start;
   if (digits == 0u || digits > 10u)
     return false;
-  if (digits > 1u && buf[nd->off + start] == '0')
+  first_idx = off + start;
+  if (first_idx >= blen)
     return false;
-  if (neg && digits == 1u && buf[nd->off + start] == '0')
+  if (digits > 1u && buf[first_idx] == '0')
     return false;
-  /*@ loop variant nd->len - i; */
-  for (i = start; i < nd->len; i++)
+  if (neg && digits == 1u && buf[first_idx] == '0')
+    return false;
+  /*@ loop variant nlen - i; */
+  for (i = start; i < nlen; i++)
   {
-    uint8_t c = buf[nd->off + i];
+    uint32_t idx = off + i;
+    uint8_t c;
+    if (idx >= blen)
+      return false;
+    c = buf[idx];
     if (c < '0' || c > '9')
       return false;
     mag = mag * 10u + (uint64_t)(c - '0');

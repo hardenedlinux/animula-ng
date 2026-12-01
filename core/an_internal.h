@@ -46,7 +46,7 @@ void an_learn_fini (an_vm *vm);
 
 typedef struct an_csnode
 {
-  bool atom;
+  uint8_t atom;
   uint32_t off;   /* atom: offset of its bytes in the input */
   uint32_t len;   /* atom: length */
   uint16_t first; /* list: first child */
@@ -57,7 +57,8 @@ typedef struct an_csnode
 typedef struct an_csexp
 {
   an_csnode node[AN_CSEXP_NODES];
-  uint16_t n; /* node 0 is the root */
+  uint16_t n;      /* node 0 is the root */
+  uint32_t buflen; /* input buffer length passed to an_csexp_parse */
 } an_csexp;
 
 an_status an_csexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out);

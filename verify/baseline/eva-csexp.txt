@@ -1,7 +1,0 @@
-core/csexp.c	an_csexp_atom_is	bool_value	nd->atom ≡ 0 ∨ nd->atom ≡ 1
-core/csexp.c	an_csexp_atom_is	mem_access	\valid_read(buf + (uint32_t)(nd->off + i))
-core/csexp.c	an_csexp_atom_u32	mem_access	\valid_read(buf + (uint32_t)(nd->off + i))
-core/csexp.c	an_csexp_atom_u32	mem_access	\valid_read(buf + nd->off)
-core/csexp.c	an_csexp_parse	index_bound	last[(uint32_t)(depth - 1u)] < 64u
-core/csexp.c	an_csexp_parse	initialization	\initialized(&last[(uint32_t)(depth - 1u)])
-core/csexp.c	an_csexp_parse	initialization	\initialized(&stack[(uint32_t)(depth - 1u)])
