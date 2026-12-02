@@ -61,6 +61,7 @@ typedef enum an_status
   AN_OK = 0,
   AN_HALT,     /* normal end of program */
   AN_E_FORMAT, /* malformed lef */
+  AN_E_SIG,    /* missing or invalid lef signature */
   AN_E_VERIFY, /* bytecode rejected by the verifier */
   AN_E_NOMEM,  /* load-time allocation failed */
   AN_E_HEAP,   /* heap exhausted after GC */
@@ -274,13 +275,34 @@ typedef struct an_prog
    * the entry << 8 | index of the rest argument */
   uint32_t *rest;
   uint16_t nrest;
+  bool sig_verified; /* true if LEFS signature verified against a trusted key */
 } an_prog;
+
+/* sig.c: stateless hash-based signatures (SPHINCS+-BLAKE2s-128s) */
+#define AN_SIG_ALG_SPX_B2S_128S 1u
+#define AN_SIG_PK_BYTES 32u /* PK.seed (16) || PK.root (16) */
+#define AN_SIG_KEYID_BYTES                                                 \
+  8u                       /* BLAKE2s-256(key="an-lef-keyid-v1", PK)[0..7] \
+                            */
+#define AN_SIG_BYTES 7856u /* R(16) + FORS(2912) + HT(4928) */
+#define AN_SIG_TRAILER_HDR \
+  20u /* "LEFS"(4) slen(4) ver(1) alg(1) rsv(2) kid(8) */
+#define AN_SIG_TRAILER_BYTES (AN_SIG_TRAILER_HDR + AN_SIG_BYTES)
+
+typedef struct an_pubkey
+{
+  uint8_t key_id[AN_SIG_KEYID_BYTES];
+  uint8_t pk[AN_SIG_PK_BYTES];
+} an_pubkey;
 
 typedef struct an_load_opts
 {
   an_tier tier;
   uint32_t learn_max; /* max learning region bytes (capped at AN_MAX_LEARN) */
   uint32_t helpers;   /* bitmask of enabled helper categories (AN_HCAT_*) */
+  const an_pubkey *pubkeys; /* trusted public keys (NULL if none) */
+  uint32_t npubkeys;        /* number of trusted public keys */
+  bool sig_enforce;         /* true: reject unsigned or untrusted lef */
 } an_load_opts;
 
 /* ------------------------------------------------------------------ */
@@ -359,6 +381,13 @@ typedef struct an_vm
 /* ------------------------------------------------------------------ */
 /* API                                                                   */
 /* ------------------------------------------------------------------ */
+
+/* sig.c */
+void an_sig_key_id (const uint8_t pk[AN_SIG_PK_BYTES],
+                    uint8_t out[AN_SIG_KEYID_BYTES]);
+bool an_sig_verify (const uint8_t *msg, uint32_t msg_len,
+                    const uint8_t sig[AN_SIG_BYTES],
+                    const uint8_t pk[AN_SIG_PK_BYTES]);
 
 /* lef.c + verify.c */
 bool an_parse_helpers (const char *spec, uint32_t *out);

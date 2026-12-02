@@ -183,6 +183,7 @@ static an_status load_slot (um_slot *slot, const char *path, uint64_t gen)
 
   if (!buf)
     return AN_E_FORMAT;
+  memset (&opts, 0, sizeof (opts));
   opts.tier = AN_TIER_KERNEL;
   opts.learn_max = AN_MAX_LEARN;
   opts.helpers = 0xFFFFFFFFu;

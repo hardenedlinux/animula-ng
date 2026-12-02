@@ -29,10 +29,10 @@ CFLAGS   ?= -O2 -g
 CFLAGS   += -std=gnu11 $(SEMFLAGS) $(WARN) $(DISPATCH)
 
 CORE_SRC := core/heap.c core/verify.c core/interp.c core/prim.c core/print.c \
-            core/learn.c core/csexp.c
+            core/learn.c core/csexp.c core/sig.c
 # sonicboom-lite (submodule): only what the VM calls
 SBL_SRC  := sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c
-SBL_INC  := -Isonicboom-lite/include
+SBL_INC  := -Isonicboom-lite/include -Isonicboom-lite/src
 
 ifeq ($(VOS),linux)
 VOS_SRC  := vos/linux/vos_linux.c
@@ -49,9 +49,14 @@ endif
 OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) $(SBL_SRC) tools/animula-vm.c)
 CORE_OBJS := $(patsubst %.c,$(BUILD)/%.o,$(CORE_SRC) $(VOS_SRC) $(SBL_SRC))
 
-all: $(BUILD)/animula-vm
+SIGN_OBJS := $(patsubst %.c,$(BUILD)/%.o,core/sig.c core/heap.c vos/linux/vos_linux.c sonicboom-lite/src/blake2s.c tools/animula-sign.c)
+
+all: $(BUILD)/animula-vm $(if $(filter linux,$(VOS)),$(BUILD)/animula-sign)
 
 $(BUILD)/animula-vm: $(OBJS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/animula-sign: $(SIGN_OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD)/test-boom: $(CORE_OBJS) $(BUILD)/tests/test_boom.o
@@ -84,8 +89,10 @@ laco-helpers:
 test: all
 	tests/run-corpus.sh $(BUILD)/animula-vm full
 	tests/run-kernel.sh $(BUILD)/animula-vm
+	tests/run-sig.sh $(BUILD)/animula-vm build/linux/animula-sign
 	$(MAKE) VOS=boom-um
 	tests/run-kernel.sh build/boom-um/animula-vm
+	tests/run-sig.sh build/boom-um/animula-vm build/linux/animula-sign
 	$(MAKE) VOS=boom-um build/boom-um/test-boom
 	build/boom-um/test-boom
 
@@ -140,7 +147,8 @@ cbmc:
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build
 kmod:
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom ANIMULA_ROOT=$(CURDIR) modules
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom ANIMULA_ROOT=$(CURDIR) \
+	  $(if $(BOOM_KEYS),BOOM_KEYS=$(BOOM_KEYS)) modules
 
 kmod-clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom clean

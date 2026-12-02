@@ -5,7 +5,7 @@
 obj-m := animula_boom.o
 animula_boom-y := animula_boom_main.o vos_boom.o boom_pool.o \
                   core_heap.o core_verify.o core_interp.o core_prim.o \
-                  core_learn.o core_csexp.o \
+                  core_learn.o core_csexp.o core_sig.o \
                   sbl_learn.o sbl_blake2s.o
 
 SBL_INC := -I$(src)/../../sonicboom-lite/include
@@ -13,11 +13,15 @@ SBL_INC := -I$(src)/../../sonicboom-lite/include
 # Kernel tier, and switch dispatch: no computed-goto indirect jumps in the
 # kernel (retpoline / IBT / objtool).
 ccflags-y := -DAN_KERNEL -DAN_DISPATCH_SWITCH -I$(src)/../.. $(SBL_INC)
+ifdef BOOM_KEYS
+ccflags-y += -DBOOM_KEYS_INCLUDE=\"$(BOOM_KEYS)\"
+endif
 
 # sonicboom-lite is freestanding C11 and includes <stdint.h>/<stddef.h>,
 # which the kernel does not provide; the shim maps them to kernel types.
-# core_learn.c includes sbl_learn.h, so it needs the shim too.
+# core_learn.c and core_sig.c include sonicboom-lite headers, so they need the shim too.
 SBL_FLAGS := -I$(src)/shim -I$(src)/../../sonicboom-lite/src -ffreestanding
 CFLAGS_sbl_learn.o := $(SBL_FLAGS)
 CFLAGS_sbl_blake2s.o := $(SBL_FLAGS)
 CFLAGS_core_learn.o := -I$(src)/shim
+CFLAGS_core_sig.o := -I$(src)/shim -I$(src)/../../sonicboom-lite/src

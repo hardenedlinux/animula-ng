@@ -183,6 +183,26 @@ In the full tier run-time errors of primitives (type, range, arity, divide
 by zero, overflow) are raised as error objects too, e.g. `car: wrong type`,
 so `guard` catches them; in the kernel tier they abort the invocation.
 
+## LEF signatures (`core/sig.c`, `tools/animula-sign`)
+Signed `.lef` files carry a `LEFS` trailer after the optional `LEFM` metadata:
+`"LEFS"` (4 B), big-endian payload length `7868` (4 B), version `1` (1 B),
+algorithm `1` (`SPHINCS+-BLAKE2s-128s`, 1 B), reserved `0` (2 B), 8-byte
+`key_id`, and the 7,856-byte stateless hash-based signature covering every
+preceding byte (`header + body + optional LEFM`).
+
+The signature scheme uses the FIPS 205 / SPHINCS+ `128s-simple` construction
+instantiated with `sonicboom-lite`'s BLAKE2s-256 (`sbl_blake2s`), avoiding
+RSA/ECC and lattice assumptions while sharing one fast 32-bit hash across
+the kernel module, userland, and Cortex-M MCUs.  Verification runs in
+`an_load_with` before allocating or parsing bytecode or metadata, with zero
+heap allocation and < 1 KiB stack.
+
+In `vos/boom`, trusted public keys are compiled into the module image
+(`vos/boom/boom_keys.h`, generated via `animula-sign pubkey-c` and passed
+with `make kmod BOOM_KEYS=...`), mirroring Linux module signing so trust
+anchors cannot be modified at run time.  The read-only (`0444`) module
+parameter `sig_enforce` defaults to true whenever built-in keys are present.
+
 ## Query device and RCU hot swap (`vos/boom`)
 `/dev/animula-boom` parses requests with `an_sexp_parse` in `core/csexp.c`
 (a bounded, read-only, non-recursive readable s-expression reader sharing the
@@ -204,8 +224,7 @@ state after the grace period.  Whether and how compatible learning state
 should migrate across hot swaps is not yet decided.
 
 ## Not in 0.0.1
-Signatures (sonicboom-lite brings BLAKE2s + Ed25519; signature scheme to be
-decided), lef metadata function-table/max-stack optimization (verifier
-recomputes them today), VED/LSM event entry, `choose`, audit log, cross-swap
-learning-state migration, device/IO primitives (VOS contract to be grown from
-real use), Zephyr layer.
+Lef metadata function-table/max-stack optimization (verifier recomputes them
+today), VED/LSM event entry, `choose`, audit log, cross-swap learning-state
+migration, device/IO primitives (VOS contract to be grown from real use),
+Zephyr layer.

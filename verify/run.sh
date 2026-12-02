@@ -33,17 +33,17 @@ BASELINE=0
 OUT=build/verify
 mkdir -p "$OUT"
 
-DEFS=(-DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -I"$OUT")
+DEFS=(-DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -Isonicboom-lite/src -I"$OUT")
 SBL=(sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c)
 CORE_ALL=(core/verify.c core/heap.c core/prim.c core/interp.c core/csexp.c
-          core/learn.c "${SBL[@]}")
+          core/learn.c core/sig.c "${SBL[@]}")
 CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
              --unsigned-overflow-check --conversion-check --div-by-zero-check
              --unwinding-assertions --object-bits 12)
 SMALL_CSEXP=(-DAN_CSEXP_NODES=8u -DAN_CSEXP_DEPTH=4u)
 
 ALL_JOBS=(cbmc:decode cbmc:header cbmc:csexp cbmc:meta cbmc:pool
-          eva:csexp eva:load eva:learn eva:heap)
+          eva:csexp eva:load eva:learn eva:heap eva:sig)
 # not part of "all": the interpreter does not finish in reasonable time at
 # EVA_PRECISION=1; run it by name with a large TIMEOUT
 SLOW_JOBS=(eva:interp)
@@ -59,6 +59,7 @@ describe () {
     eva:load)    echo "loader + verifier + IR translation on an unknown lef" ;;
     eva:learn)   echo "learning-state helpers, unknown arguments, forged handles" ;;
     eva:heap)    echo "GC heap: unknown allocations, roots and collections" ;;
+    eva:sig)     echo "SPHINCS+-BLAKE2s-128s signature verifier on unknown input" ;;
     eva:interp)  echo "interpreter running the kernel-tier test programs" ;;
   esac
 }
@@ -107,6 +108,10 @@ job_cmd () {
     eva:heap)
       CMD=("${eva[@]}" "${cpp[@]}"
            verify/eva/heap.c core/heap.c verify/vos_stub.c) ;;
+    eva:sig)
+      CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:140
+           verify/eva/sig.c core/sig.c core/heap.c sonicboom-lite/src/blake2s.c
+           verify/vos_stub.c) ;;
     eva:interp)
       # shellcheck disable=SC2086
       verify/embed-programs.sh "$OUT/programs.h" \

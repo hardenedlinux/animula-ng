@@ -58,14 +58,17 @@ helpers are listed in `spec/isa-spec.scm`.
 `/dev/animula-boom-ctl` loads a lef (CAP_SYS_ADMIN), `/dev/animula-boom`
 answers `(status)` and `(version)`, `/sys/kernel/animula-boom/` shows status.
 Memory is reserved once at module init (`pool_kb`); the interpreter never
-allocates.  Module parameters `learn_max` (bytes, mode 0644) and `helpers`
-(comma-separated category list, default `learn`) govern learning-state size
-and enabled helper categories.  The VM is single-threaded and boom serializes
-entry; `/dev/animula-boom` parses readable s-expression queries via
-`an_sexp_parse`, and `/dev/animula-boom-ctl` hot-swaps programs via RCU
-(keeping the active program live if a replacement fails verification).
-0.0.1 does not yet have: signatures, the event entry point for VED/LSM hooks,
-the audit log, or cross-swap learning-state migration.
+allocates.  Module parameters `learn_max` (bytes, mode 0644), `helpers`
+(comma-separated category list, default `learn`), and `sig_enforce` (mode
+0444, defaults on when compile-time trusted keys are embedded via
+`BOOM_KEYS=`) govern learning-state size, enabled helper categories, and
+stateless `SPHINCS+-BLAKE2s-128s` `.lef` signature enforcement (`tools/animula-sign`).
+The VM is single-threaded and boom serializes entry; `/dev/animula-boom`
+parses readable s-expression queries via `an_sexp_parse`, and
+`/dev/animula-boom-ctl` hot-swaps programs via RCU (keeping the active
+program live if a replacement fails signature check or verification).
+0.0.1 does not yet have: the event entry point for VED/LSM hooks, the audit
+log, or cross-swap learning-state migration.
 
 ## Status
 - laco corpus (71 programs): 70 pass; `raise-cont` is expected to fail by
@@ -73,11 +76,12 @@ the audit log, or cross-swap learning-state migration.
   VM on purpose: `tests/corpus/DIVERGENCES.md`.
 - Kernel-tier suite: 21/21 on linux and boom-um, including per-object
   learning declarations, `learn_max` and `helpers=` gating (state hash
-  identical on both).
+  identical on both); signature suite 12/12 on linux and boom-um; boom-um
+  unit tests 42/42.
 - ASan, UBSan (incl. `-fsanitize=integer`): clean.  Fuzzing: 2.4M runs, no
   findings.  CBMC: parser and decoder, lef up to 40 bytes, 0 of 6162
-  properties fail.  Eva: all four fast jobs (`csexp`, `load`, `learn`,
-  `heap`) at zero alarms (`EVA_STRICT=2` default).
+  properties fail.  Eva: all five fast jobs (`csexp`, `load`, `learn`,
+  `heap`, `sig`) at zero alarms (`EVA_STRICT=2` default).
 
 ## Licence
 GPL-2.0-or-later.

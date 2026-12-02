@@ -30,6 +30,7 @@
 #include <linux/vmalloc.h>
 
 #include "boom.h"
+#include "boom_keys.h"
 
 static unsigned int pool_kb = 4096;
 module_param (pool_kb, uint, 0444);
@@ -63,6 +64,12 @@ module_param (helpers, charp, 0444);
 MODULE_PARM_DESC (helpers,
                   "comma-separated helper categories enabled in kernel tier "
                   "(e.g. learn, all, none)");
+
+static bool sig_enforce = (BOOM_TRUSTED_KEY_COUNT > 0u);
+module_param (sig_enforce, bool, 0444);
+MODULE_PARM_DESC (sig_enforce,
+                  "require valid SPHINCS+-BLAKE2s signature on every lef "
+                  "(read-only; defaults on when trusted keys are built in)");
 
 #define MAX_LEF (256u * 1024u)
 
@@ -113,9 +120,13 @@ static int boom_load_locked (const u8 *buf, u32 len)
     return -ENOMEM;
 
   err[0] = '\0';
+  memset (&opts, 0, sizeof (opts));
   opts.tier = AN_TIER_KERNEL;
   opts.learn_max = READ_ONCE (learn_max);
   opts.helpers = boom_state.helpers_mask;
+  opts.pubkeys = BOOM_TRUSTED_KEY_COUNT > 0u ? boom_trusted_keys : NULL;
+  opts.npubkeys = BOOM_TRUSTED_KEY_COUNT;
+  opts.sig_enforce = sig_enforce;
   st = an_load_with (buf, len, &opts, &slot->prog, err, sizeof (err));
   if (st != AN_OK)
   {
@@ -242,7 +253,7 @@ static size_t answer_status (char *buf, size_t cap)
   size_t n;
   char res[32];
   const struct boom_slot *slot;
-  bool loaded;
+  bool loaded, is_signed;
   u64 gen;
   an_status st;
   an_obj result;
@@ -251,6 +262,7 @@ static size_t answer_status (char *buf, size_t cap)
   rcu_read_lock ();
   slot = rcu_dereference (boom_state.active);
   loaded = slot != NULL;
+  is_signed = slot != NULL && slot->prog.sig_verified;
   gen = slot ? slot->generation : 0;
   st = slot ? slot->init_status : READ_ONCE (boom_state.last_status);
   result = slot ? slot->init_result : boom_state.last_result;
@@ -260,11 +272,12 @@ static size_t answer_status (char *buf, size_t cap)
   format_result (res, sizeof (res), result);
   n = scnprintf (
     buf, cap,
-    "(status (loaded %s) (gen %llu) (loads %llu) (swaps %llu) (rejects %llu)"
-    " (queries %lld) (last %s) (result %s) (pool-used %zu) (pool-peak %zu)"
-    " (pool-size %zu) (gc %u))\n",
-    loaded ? "#t" : "#f", gen, READ_ONCE (boom_state.loads),
-    READ_ONCE (boom_state.swaps), READ_ONCE (boom_state.rejects),
+    "(status (loaded %s) (signed %s) (gen %llu) (loads %llu) (swaps %llu)"
+    " (rejects %llu) (queries %lld) (last %s) (result %s) (pool-used %zu)"
+    " (pool-peak %zu) (pool-size %zu) (gc %u))\n",
+    loaded ? "#t" : "#f", is_signed ? "#t" : "#f", gen,
+    READ_ONCE (boom_state.loads), READ_ONCE (boom_state.swaps),
+    READ_ONCE (boom_state.rejects),
     (long long)atomic64_read (&boom_state.queries), an_status_name (st), res,
     READ_ONCE (boom_state.pool.used), READ_ONCE (boom_state.pool.peak),
     READ_ONCE (boom_state.pool.size), gc);
@@ -275,9 +288,11 @@ static size_t answer_params (char *buf, size_t cap)
 {
   return scnprintf (buf, cap,
                     "(params (pool-kb %u) (heap-kb %u) (stack-slots %u)"
-                    " (depth-limit %u) (budget %lu) (learn-max %u))\n",
+                    " (depth-limit %u) (budget %lu) (learn-max %u)"
+                    " (sig-enforce %s) (trusted-keys %u))\n",
                     pool_kb, heap_kb, stack_slots, depth_limit, budget,
-                    READ_ONCE (learn_max));
+                    READ_ONCE (learn_max), sig_enforce ? "#t" : "#f",
+                    (unsigned int)BOOM_TRUSTED_KEY_COUNT);
 }
 
 static size_t answer_helpers (char *buf, size_t cap)

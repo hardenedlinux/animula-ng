@@ -1492,6 +1492,8 @@ const char *an_status_name (an_status s)
     return "halt";
   case AN_E_FORMAT:
     return "format";
+  case AN_E_SIG:
+    return "signature";
   case AN_E_VERIFY:
     return "verify";
   case AN_E_NOMEM:

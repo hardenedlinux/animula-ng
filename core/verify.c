@@ -1810,18 +1810,140 @@ static an_status lef_symtab (an_prog *p, char *err, uint32_t errlen)
   return AN_OK;
 }
 
+/* Locate any LEFS signature trailer after optional LEFM metadata and verify
+ * it BEFORE allocating or parsing bytecode or metadata. */
+static an_status verify_lef_sig (const uint8_t *buf, uint32_t body_end,
+                                 uint32_t len, const an_load_opts *opts,
+                                 uint32_t *meta_end, bool *sig_verified,
+                                 char *err, uint32_t errlen)
+{
+  uint32_t mend = body_end, sig_off;
+  bool enforce = opts != NULL && opts->sig_enforce;
+  const an_pubkey *keys = opts != NULL ? opts->pubkeys : NULL;
+  uint32_t nkeys = opts != NULL ? opts->npubkeys : 0u;
+
+  *sig_verified = false;
+  if (body_end > len)
+    return AN_E_FORMAT;
+  if (body_end < len && len - body_end >= 8u && body_end <= len - 8u
+      && buf[body_end] == 'L' && buf[body_end + 1u] == 'E'
+      && buf[body_end + 2u] == 'F' && buf[body_end + 3u] == 'M')
+  {
+    uint32_t mlen = ((uint32_t)buf[body_end + 4u] << 24)
+                    | ((uint32_t)buf[body_end + 5u] << 16)
+                    | ((uint32_t)buf[body_end + 6u] << 8)
+                    | (uint32_t)buf[body_end + 7u];
+    uint32_t rem = len - body_end - 8u;
+    if (mlen > rem)
+    {
+      an_set_err (err, errlen, "metadata length mismatch", mlen);
+      return AN_E_FORMAT;
+    }
+    mend = body_end + 8u + mlen;
+  }
+  *meta_end = mend;
+  sig_off = mend;
+
+  if (sig_off == len)
+  {
+    if (enforce)
+    {
+      an_set_err (err, errlen, "unsigned lef rejected", 0);
+      return AN_E_SIG;
+    }
+    return AN_OK;
+  }
+
+  if (len - sig_off < AN_SIG_TRAILER_BYTES || sig_off > len - 4u
+      || buf[sig_off] != 'L' || buf[sig_off + 1u] != 'E'
+      || buf[sig_off + 2u] != 'F' || buf[sig_off + 3u] != 'S')
+  {
+    if (enforce
+        || (len - sig_off >= 4u && sig_off <= len - 4u && buf[sig_off] == 'L'
+            && buf[sig_off + 1u] == 'E' && buf[sig_off + 2u] == 'F'
+            && buf[sig_off + 3u] == 'S'))
+    {
+      an_set_err (err, errlen, "malformed signature trailer", len - sig_off);
+      return AN_E_SIG;
+    }
+    *meta_end = len;
+    return AN_OK;
+  }
+
+  if (len - sig_off != AN_SIG_TRAILER_BYTES)
+  {
+    an_set_err (err, errlen, "unexpected bytes after signature", len - sig_off);
+    return AN_E_SIG;
+  }
+  {
+    uint32_t slen = ((uint32_t)buf[sig_off + 4u] << 24)
+                    | ((uint32_t)buf[sig_off + 5u] << 16)
+                    | ((uint32_t)buf[sig_off + 6u] << 8)
+                    | (uint32_t)buf[sig_off + 7u];
+    uint8_t ver = buf[sig_off + 8u];
+    uint8_t alg = buf[sig_off + 9u];
+    uint8_t rsv0 = buf[sig_off + 10u];
+    uint8_t rsv1 = buf[sig_off + 11u];
+    uint32_t k, found = UINT32_MAX;
+
+    if (slen != AN_SIG_TRAILER_BYTES - 8u || ver != 1u
+        || alg != AN_SIG_ALG_SPX_B2S_128S || rsv0 != 0u || rsv1 != 0u)
+    {
+      an_set_err (err, errlen, "unsupported signature header", alg);
+      return AN_E_SIG;
+    }
+    if (keys == NULL || nkeys == 0u)
+    {
+      if (enforce)
+      {
+        an_set_err (err, errlen, "no trusted keys configured", 0);
+        return AN_E_SIG;
+      }
+      return AN_OK;
+    }
+    /*@ loop variant nkeys - k; */
+    for (k = 0u; k < nkeys; k++)
+    {
+      uint32_t j;
+      uint8_t diff = 0u;
+      /*@ loop variant AN_SIG_KEYID_BYTES - j; */
+      for (j = 0u; j < AN_SIG_KEYID_BYTES; j++)
+        diff |= (uint8_t)(buf[sig_off + 12u + j] ^ keys[k].key_id[j]);
+      if (diff == 0u)
+      {
+        found = k;
+        break;
+      }
+    }
+    if (found == UINT32_MAX)
+    {
+      an_set_err (err, errlen, "untrusted signature key", 0);
+      return AN_E_SIG;
+    }
+    if (!an_sig_verify (buf, sig_off, buf + sig_off + AN_SIG_TRAILER_HDR,
+                        keys[found].pk))
+    {
+      an_set_err (err, errlen, "invalid lef signature", 0);
+      return AN_E_SIG;
+    }
+    *sig_verified = true;
+  }
+  return AN_OK;
+}
+
 an_status an_load_with (const uint8_t *buf, uint32_t len,
                         const an_load_opts *opts, an_prog *p, char *err,
                         uint32_t errlen)
 {
   vctx v;
-  uint32_t msize, gsize, psize, csize, body;
+  uint32_t msize, gsize, psize, csize, body, meta_end;
   uint32_t seg[4];
   an_status st;
   uint32_t n = 0, i;
   uint16_t idx;
   uint8_t *rest_used = NULL;
   uint32_t learn_max = opts ? opts->learn_max : AN_MAX_LEARN;
+  bool sig_verified = false;
 
   an_memset (p, 0, sizeof (*p));
   an_memset (&v, 0, sizeof (v));
@@ -1850,6 +1972,16 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
   body = msize + gsize + psize + csize;
   if (len < LEF_HDR || body > len - LEF_HDR)
     return AN_E_FORMAT;
+
+  /* 1a. verify LEFS signature BEFORE allocating or parsing bytecode/metadata */
+  st = verify_lef_sig (buf, LEF_HDR + body, len, opts, &meta_end, &sig_verified,
+                       err, errlen);
+  if (st != AN_OK)
+    return st;
+  if (meta_end > len)
+    return AN_E_FORMAT;
+  p->sig_verified = sig_verified;
+
   {
     uint32_t bsz = body == 0u ? 1u : body;
     size_t sz = ver_alloc_bytes (bsz, 1u,
@@ -1884,7 +2016,7 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
   p->prog_len = psize;
 
   /* 1b. metadata trailer (the old VM ignores bytes after the body) */
-  st = parse_meta (p, buf, LEF_HDR + body, len, learn_max, err, errlen);
+  st = parse_meta (p, buf, LEF_HDR + body, meta_end, learn_max, err, errlen);
   if (st != AN_OK)
   {
     an_unload (p);
@@ -2083,6 +2215,7 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *p,
                    char *err, uint32_t errlen)
 {
   an_load_opts opts;
+  an_memset (&opts, 0, sizeof (opts));
   opts.tier = tier;
   opts.learn_max = AN_MAX_LEARN;
   opts.helpers = AN_HCAT_ALL;
