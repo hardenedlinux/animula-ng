@@ -13,7 +13,7 @@
 #   make cbmc               CBMC bounded checks on the lef decoder
 #   make kmod KDIR=...      Linux kernel module (vos/boom; warns if built unsigned)
 #   make kmod-key           generate a local keypair under build/keys/
-#   make release [LEFS=...] build signed-enforcing animula_boom.ko and sign LEFS
+#   make release ...        build signed-enforcing animula_boom.ko & sign LEFS (run bare for help)
 #   make prim-table         regenerate core/prim_table.h from the spec
 #   make hooks              use tools/git-hooks (pre-commit clang-format)
 #   make format             clang-format every C source (not the submodule)
@@ -187,8 +187,8 @@ kmod:
 	  echo ""; \
 	  echo "WARNING: vos/boom/animula_boom.ko built WITHOUT embedded trusted keys (sig_enforce=0)."; \
 	  echo "         Fine for local development; before release, run:"; \
-	  echo "           make release [LEFS=\"policy.lef ...\"]"; \
-	  echo "         or pass BOOM_KEYS=/abs/path/to/boom_keys.h to make kmod."; \
+	  echo "           make release SIGN_KEY=/path/to/boom.sk PUB_KEY=/path/to/boom.pk LEFS=\"policy.lef\""; \
+	  echo "         or run 'make release' with no arguments for full usage help."; \
 	fi
 
 kmod-key: sign-tool
@@ -201,14 +201,64 @@ kmod-key: sign-tool
 	@"$(SIGN_BIN)" pubkey-c "$(KEY_DIR)/boom.pk" > "$(KEY_DIR)/boom_keys.h"
 	@echo "wrote $(KEY_DIR)/boom_keys.h (keep $(KEY_DIR)/boom.sk offline!)"
 
-# Release build for animula-boom: ensures a signing keypair exists (or uses
-# SIGN_KEY/PUB_KEY), embeds the public key into animula_boom.ko (sig_enforce=1
-# by default), and signs any .lef files listed in LEFS="...".
-release: sign-tool
+define RELEASE_HELP
+Usage:
+  make release SIGN_KEY=<path.sk> PUB_KEY=<path.pk> LEFS="a.lef [b.lef ...]"
+  make release GEN_KEY=1 LEFS="a.lef [b.lef ...]" [KEY_DIR=build/keys]
+  make release PUB_KEY=<path.pk> KMOD_ONLY=1
+  make release BOOM_KEYS=<abs/path/boom_keys.h> KMOD_ONLY=1
+
+Parameters:
+  SIGN_KEY=<file>    SPHINCS+-BLAKE2s-128s secret key (64 B) for signing LEFS
+  PUB_KEY=<file>     matching public key (32 B) embedded into animula_boom.ko
+  BOOM_KEYS=<file>   pre-generated C key header (alternative to PUB_KEY)
+  GEN_KEY=1          generate (or reuse) keypair in KEY_DIR (default: build/keys)
+  KEY_DIR=<dir>      directory for generated keys/headers (default: build/keys)
+  LEFS="f1 f2 ..."   .lef files to sign (outputs <name>.signed.lef)
+  KMOD_ONLY=1        build only sig_enforce=1 animula_boom.ko without signing LEFS
+  KDIR=<dir>         kernel build dir (default: /lib/modules/$$(uname -r)/build)
+
+Examples:
+  # First-time release (auto-generate keypair under build/keys/ and sign):
+  make release GEN_KEY=1 LEFS="policy.lef"
+
+  # Production release using an offline keypair:
+  make release SIGN_KEY=/secure/boom.sk PUB_KEY=/secure/boom.pk LEFS="a.lef b.lef"
+
+  # Build only the signature-enforcing module from a public key:
+  make release PUB_KEY=/secure/boom.pk KMOD_ONLY=1
+endef
+export RELEASE_HELP
+
+release-help:
+	@printf '%s\n' "$$RELEASE_HELP"
+
+# Release build for animula-boom: validates required key/LEFS parameters (prints
+# help if omitted), embeds the public key into animula_boom.ko (sig_enforce=1),
+# and signs every .lef listed in LEFS.
+release:
 	@set -e; \
-	mkdir -p "$(KEY_DIR)"; \
+	err=""; \
 	sk="$(SIGN_KEY)"; pk="$(PUB_KEY)"; hdr="$(BOOM_KEYS)"; \
-	if [ -z "$$sk" ] && [ -z "$$pk" ]; then \
+	gen="$(GEN_KEY)"; lefs="$(strip $(LEFS))"; kmod_only="$(KMOD_ONLY)"; \
+	if [ -z "$$sk" ] && [ -z "$$pk" ] && [ -z "$$hdr" ] && [ "$$gen" != "1" ]; then \
+	  err="missing key parameters (set SIGN_KEY+PUB_KEY, PUB_KEY, BOOM_KEYS, or GEN_KEY=1)"; \
+	elif [ -z "$$lefs" ] && [ "$$kmod_only" != "1" ]; then \
+	  err="missing LEFS=\"...\" (or pass KMOD_ONLY=1 to build only animula_boom.ko)"; \
+	elif [ "$$gen" != "1" ] && [ -n "$$lefs" ] && [ -z "$$sk" ]; then \
+	  err="SIGN_KEY=<path.sk> is required to sign LEFS (or pass GEN_KEY=1)"; \
+	elif [ "$$gen" != "1" ] && [ -z "$$hdr" ] && [ -z "$$pk" ]; then \
+	  err="PUB_KEY=<path.pk> or BOOM_KEYS=<header> is required to embed trusted keys"; \
+	fi; \
+	if [ -n "$$err" ]; then \
+	  echo "release: $$err" >&2; \
+	  echo "" >&2; \
+	  printf '%s\n' "$$RELEASE_HELP" >&2; \
+	  exit 2; \
+	fi; \
+	$(MAKE) sign-tool; \
+	mkdir -p "$(KEY_DIR)"; \
+	if [ "$$gen" = "1" ]; then \
 	  sk="$(KEY_DIR)/boom.sk"; pk="$(KEY_DIR)/boom.pk"; \
 	  if [ ! -f "$$sk" ] || [ ! -f "$$pk" ]; then \
 	    "$(SIGN_BIN)" keygen "$$sk" "$$pk"; \
@@ -216,22 +266,38 @@ release: sign-tool
 	    echo "release: using existing keypair $$sk / $$pk"; \
 	  fi; \
 	fi; \
-	if [ -z "$$hdr" ]; then \
-	  if [ -z "$$pk" ] || [ ! -f "$$pk" ]; then \
-	    echo "release: set PUB_KEY=/path/to/key.pk (or omit SIGN_KEY/PUB_KEY)" >&2; \
-	    exit 1; \
+	if [ -n "$$sk" ] && [ ! -f "$$sk" ]; then \
+	  echo "release: SIGN_KEY not found: $$sk" >&2; \
+	  printf '\n%s\n' "$$RELEASE_HELP" >&2; exit 2; \
+	fi; \
+	if [ -n "$$pk" ] && [ ! -f "$$pk" ]; then \
+	  echo "release: PUB_KEY not found: $$pk" >&2; \
+	  printf '\n%s\n' "$$RELEASE_HELP" >&2; exit 2; \
+	fi; \
+	for f in $$lefs; do \
+	  if [ ! -f "$$f" ]; then \
+	    echo "release: LEF file not found: $$f" >&2; \
+	    printf '\n%s\n' "$$RELEASE_HELP" >&2; exit 2; \
 	  fi; \
+	done; \
+	if [ -z "$$hdr" ]; then \
 	  case "$(KEY_DIR)" in \
 	    /*) hdr="$(KEY_DIR)/boom_keys.h" ;; \
 	    *)  hdr="$(CURDIR)/$(KEY_DIR)/boom_keys.h" ;; \
 	  esac; \
 	  "$(SIGN_BIN)" pubkey-c "$$pk" > "$$hdr"; \
+	else \
+	  case "$$hdr" in \
+	    /*) ;; \
+	    *)  hdr="$(CURDIR)/$$hdr" ;; \
+	  esac; \
+	  if [ ! -f "$$hdr" ]; then \
+	    echo "release: BOOM_KEYS header not found: $$hdr" >&2; \
+	    printf '\n%s\n' "$$RELEASE_HELP" >&2; exit 2; \
+	  fi; \
 	fi; \
 	$(MAKE) kmod KDIR="$(KDIR)" BOOM_KEYS="$$hdr"; \
-	for f in $(LEFS); do \
-	  if [ -z "$$sk" ] || [ ! -f "$$sk" ]; then \
-	    echo "release: SIGN_KEY required to sign $$f" >&2; exit 1; \
-	  fi; \
+	for f in $$lefs; do \
 	  out="$${f%.lef}.signed.lef"; \
 	  "$(SIGN_BIN)" sign "$$sk" "$$f" "$$out"; \
 	  [ -n "$$pk" ] && [ -f "$$pk" ] && "$(SIGN_BIN)" verify "$$pk" "$$out" >/dev/null; \
@@ -239,7 +305,9 @@ release: sign-tool
 	done; \
 	echo ""; \
 	echo "release ready: vos/boom/animula_boom.ko (sig_enforce=1, keys: $$hdr)"; \
-	[ -n "$$sk" ] && echo "  signing key: $$sk (keep offline; do not ship or commit)"
+	if [ -n "$$sk" ]; then \
+	  echo "  signing key: $$sk (keep offline; do not ship or commit)"; \
+	fi
 
 kmod-clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom clean
@@ -256,4 +324,4 @@ clean:
 	rm -rf build
 
 .PHONY: all sign-tool prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
-        kmod kmod-key release kmod-clean clean hooks format laco-helpers
+        kmod kmod-key release release-help kmod-clean clean hooks format laco-helpers
