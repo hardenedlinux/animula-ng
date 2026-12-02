@@ -197,11 +197,20 @@ the kernel module, userland, and Cortex-M MCUs.  Verification runs in
 `an_load_with` before allocating or parsing bytecode or metadata, with zero
 heap allocation and < 1 KiB stack.
 
+In `vos/boom` (and `boom-um`), signature support (`AN_SIG`) is always
+compiled in; on maker / standard VOS targets (`linux`, future MCU layers),
+`core/sig.c` is excluded by default (`ENABLE_SIG=0`) to keep images lean and
+can be opted into with `make ENABLE_SIG=1`.
+
 In `vos/boom`, trusted public keys are compiled into the module image
 (`vos/boom/boom_keys.h`, generated via `animula-sign pubkey-c` and passed
 with `make kmod BOOM_KEYS=...`), mirroring Linux module signing so trust
 anchors cannot be modified at run time.  The read-only (`0444`) module
 parameter `sig_enforce` defaults to true whenever built-in keys are present.
+A plain `make kmod` builds with `sig_enforce=0` for development convenience
+and prints a reminder; `make release [LEFS="..."]` (or `make kmod-key`)
+handles key generation, embedding the public key into `animula_boom.ko`, and
+signing `.lef` policies in one step.
 
 ## Query device and RCU hot swap (`vos/boom`)
 `/dev/animula-boom` parses requests with `an_sexp_parse` in `core/csexp.c`

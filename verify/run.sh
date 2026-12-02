@@ -33,7 +33,7 @@ BASELINE=0
 OUT=build/verify
 mkdir -p "$OUT"
 
-DEFS=(-DAN_KERNEL -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -Isonicboom-lite/src -I"$OUT")
+DEFS=(-DAN_KERNEL -DAN_SIG -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -Isonicboom-lite/src -I"$OUT")
 SBL=(sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c)
 CORE_ALL=(core/verify.c core/heap.c core/prim.c core/interp.c core/csexp.c
           core/learn.c core/sig.c "${SBL[@]}")

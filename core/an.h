@@ -382,12 +382,14 @@ typedef struct an_vm
 /* API                                                                   */
 /* ------------------------------------------------------------------ */
 
-/* sig.c */
+/* sig.c (compiled when AN_SIG is defined: always on boom, opt-in elsewhere) */
+#if defined(AN_SIG)
 void an_sig_key_id (const uint8_t pk[AN_SIG_PK_BYTES],
                     uint8_t out[AN_SIG_KEYID_BYTES]);
 bool an_sig_verify (const uint8_t *msg, uint32_t msg_len,
                     const uint8_t sig[AN_SIG_BYTES],
                     const uint8_t pk[AN_SIG_PK_BYTES]);
+#endif
 
 /* lef.c + verify.c */
 bool an_parse_helpers (const char *spec, uint32_t *out);

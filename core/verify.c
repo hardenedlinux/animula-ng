@@ -1819,12 +1819,21 @@ static an_status verify_lef_sig (const uint8_t *buf, uint32_t body_end,
 {
   uint32_t mend = body_end, sig_off;
   bool enforce = opts != NULL && opts->sig_enforce;
+#if defined(AN_SIG)
   const an_pubkey *keys = opts != NULL ? opts->pubkeys : NULL;
   uint32_t nkeys = opts != NULL ? opts->npubkeys : 0u;
+#endif
 
   *sig_verified = false;
   if (body_end > len)
     return AN_E_FORMAT;
+#if !defined(AN_SIG)
+  if (enforce)
+  {
+    an_set_err (err, errlen, "signatures not enabled in this build", 0);
+    return AN_E_UNSUPPORTED;
+  }
+#endif
   if (body_end < len && len - body_end >= 8u && body_end <= len - 8u
       && buf[body_end] == 'L' && buf[body_end + 1u] == 'E'
       && buf[body_end + 2u] == 'F' && buf[body_end + 3u] == 'M')
@@ -1884,7 +1893,6 @@ static an_status verify_lef_sig (const uint8_t *buf, uint32_t body_end,
     uint8_t alg = buf[sig_off + 9u];
     uint8_t rsv0 = buf[sig_off + 10u];
     uint8_t rsv1 = buf[sig_off + 11u];
-    uint32_t k, found = UINT32_MAX;
 
     if (slen != AN_SIG_TRAILER_BYTES - 8u || ver != 1u
         || alg != AN_SIG_ALG_SPX_B2S_128S || rsv0 != 0u || rsv1 != 0u)
@@ -1892,41 +1900,46 @@ static an_status verify_lef_sig (const uint8_t *buf, uint32_t body_end,
       an_set_err (err, errlen, "unsupported signature header", alg);
       return AN_E_SIG;
     }
-    if (keys == NULL || nkeys == 0u)
+#if defined(AN_SIG)
     {
-      if (enforce)
+      uint32_t k, found = UINT32_MAX;
+      if (keys == NULL || nkeys == 0u)
       {
-        an_set_err (err, errlen, "no trusted keys configured", 0);
+        if (enforce)
+        {
+          an_set_err (err, errlen, "no trusted keys configured", 0);
+          return AN_E_SIG;
+        }
+        return AN_OK;
+      }
+      /*@ loop variant nkeys - k; */
+      for (k = 0u; k < nkeys; k++)
+      {
+        uint32_t j;
+        uint8_t diff = 0u;
+        /*@ loop variant AN_SIG_KEYID_BYTES - j; */
+        for (j = 0u; j < AN_SIG_KEYID_BYTES; j++)
+          diff |= (uint8_t)(buf[sig_off + 12u + j] ^ keys[k].key_id[j]);
+        if (diff == 0u)
+        {
+          found = k;
+          break;
+        }
+      }
+      if (found == UINT32_MAX)
+      {
+        an_set_err (err, errlen, "untrusted signature key", 0);
         return AN_E_SIG;
       }
-      return AN_OK;
-    }
-    /*@ loop variant nkeys - k; */
-    for (k = 0u; k < nkeys; k++)
-    {
-      uint32_t j;
-      uint8_t diff = 0u;
-      /*@ loop variant AN_SIG_KEYID_BYTES - j; */
-      for (j = 0u; j < AN_SIG_KEYID_BYTES; j++)
-        diff |= (uint8_t)(buf[sig_off + 12u + j] ^ keys[k].key_id[j]);
-      if (diff == 0u)
+      if (!an_sig_verify (buf, sig_off, buf + sig_off + AN_SIG_TRAILER_HDR,
+                          keys[found].pk))
       {
-        found = k;
-        break;
+        an_set_err (err, errlen, "invalid lef signature", 0);
+        return AN_E_SIG;
       }
+      *sig_verified = true;
     }
-    if (found == UINT32_MAX)
-    {
-      an_set_err (err, errlen, "untrusted signature key", 0);
-      return AN_E_SIG;
-    }
-    if (!an_sig_verify (buf, sig_off, buf + sig_off + AN_SIG_TRAILER_HDR,
-                        keys[found].pk))
-    {
-      an_set_err (err, errlen, "invalid lef signature", 0);
-      return AN_E_SIG;
-    }
-    *sig_verified = true;
+#endif
   }
   return AN_OK;
 }

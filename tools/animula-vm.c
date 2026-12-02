@@ -131,8 +131,9 @@ int main (int argc, char **argv)
 {
   an_config cfg;
   an_load_opts lopts;
+#if defined(AN_SIG)
   an_pubkey pk;
-  int have_pk = 0;
+#endif
   an_prog prog;
   an_vm vm;
   const char *path = NULL;
@@ -152,7 +153,6 @@ int main (int argc, char **argv)
   cfg.tier = AN_TIER_FULL;
 #endif
   memset (&lopts, 0, sizeof (lopts));
-  (void)have_pk;
   lopts.tier = cfg.tier;
   lopts.learn_max = AN_MAX_LEARN;
   (void)an_parse_helpers ("all", &lopts.helpers);
@@ -196,9 +196,18 @@ int main (int argc, char **argv)
       }
     }
     else if (strcmp (a, "--require-sig") == 0)
+    {
+#if defined(AN_SIG)
       lopts.sig_enforce = true;
+#else
+      fprintf (stderr, "signature verification not enabled in this build "
+                       "(rebuild with ENABLE_SIG=1)\n");
+      return 3;
+#endif
+    }
     else if (strncmp (a, "--pubkey=", 9) == 0)
     {
+#if defined(AN_SIG)
       uint8_t *kbuf = NULL;
       uint32_t klen = 0;
       if (read_file (a + 9, &kbuf, &klen) != 0 || klen != AN_SIG_PK_BYTES)
@@ -211,10 +220,14 @@ int main (int argc, char **argv)
       memcpy (pk.pk, kbuf, AN_SIG_PK_BYTES);
       free (kbuf);
       an_sig_key_id (pk.pk, pk.key_id);
-      have_pk = 1;
       lopts.pubkeys = &pk;
       lopts.npubkeys = 1u;
       lopts.sig_enforce = true;
+#else
+      fprintf (stderr, "signature verification not enabled in this build "
+                       "(rebuild with ENABLE_SIG=1)\n");
+      return 3;
+#endif
     }
     else if (a[0] == '-')
     {
@@ -224,7 +237,6 @@ int main (int argc, char **argv)
     else
       path = a;
   }
-  (void)have_pk;
   lopts.tier = cfg.tier;
   if (!path)
   {

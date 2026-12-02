@@ -10,9 +10,9 @@ animula_boom-y := animula_boom_main.o vos_boom.o boom_pool.o \
 
 SBL_INC := -I$(src)/../../sonicboom-lite/include
 
-# Kernel tier, and switch dispatch: no computed-goto indirect jumps in the
-# kernel (retpoline / IBT / objtool).
-ccflags-y := -DAN_KERNEL -DAN_DISPATCH_SWITCH -I$(src)/../.. $(SBL_INC)
+# Kernel tier, signatures always compiled in, and switch dispatch (no
+# computed-goto indirect jumps in the kernel: retpoline / IBT / objtool).
+ccflags-y := -DAN_KERNEL -DAN_SIG -DAN_DISPATCH_SWITCH -I$(src)/../.. $(SBL_INC)
 ifdef BOOM_KEYS
 ccflags-y += -DBOOM_KEYS_INCLUDE=\"$(BOOM_KEYS)\"
 endif
