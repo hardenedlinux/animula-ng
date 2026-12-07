@@ -1,0 +1,20 @@
+[Unit]
+Description=animula-boom kernel VM model and policy loader
+Documentation=https://github.com/hardenedlinux/animula-ng
+After=local-fs.target
+ConditionPathExists=/etc/animula-boom/animula-boom.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/animula-boom/animula-boom.conf
+ExecStart=/usr/libexec/animula-boom/animula-boom-start.sh start
+ExecReload=/usr/libexec/animula-boom/animula-boom-start.sh reload
+ExecStop=/usr/libexec/animula-boom/animula-boom-start.sh stop
+CapabilityBoundingSet=CAP_SYS_MODULE CAP_SYS_ADMIN
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

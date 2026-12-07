@@ -6,6 +6,7 @@
 #   make ENABLE_SIG=1       enable SPHINCS+-BLAKE2s signature checks on non-boom VOS
 #   make VOS=boom-um        boom layer simulated in userland (kernel tier + signatures)
 #   make sign-tool          build offline signer (build/sign/animula-sign)
+#   make boomctl            build zero-dependency kmod loader CLI (build/boomctl/boomctl)
 #   make test               run the laco corpus on linux and boom-um
 #   make asan / ubsan       sanitizer builds + corpus
 #   make fuzz               libFuzzer target for lef loading + verifier
@@ -70,15 +71,23 @@ SIGN_BIN := build/sign$(SUFFIX)/animula-sign
 SIGN_SRC := core/sig.c core/heap.c vos/linux/vos_linux.c sonicboom-lite/src/blake2s.c tools/animula-sign.c
 SIGN_OBJS := $(patsubst %.c,build/sign$(SUFFIX)/%.o,$(SIGN_SRC))
 
+BOOMCTL_BIN := build/boomctl$(SUFFIX)/boomctl
+
 all: $(BUILD)/animula-vm
 
 sign-tool: $(SIGN_BIN)
+
+boomctl: $(BOOMCTL_BIN)
 
 $(BUILD)/animula-vm: $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(SIGN_BIN): $(SIGN_OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BOOMCTL_BIN): tools/boomctl.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
 build/sign$(SUFFIX)/sonicboom-lite/%.o: sonicboom-lite/%.c
 	@mkdir -p $(dir $@)
@@ -323,5 +332,5 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all sign-tool prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
+.PHONY: all sign-tool boomctl prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
         kmod kmod-key release release-help kmod-clean clean hooks format laco-helpers
