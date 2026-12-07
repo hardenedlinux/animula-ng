@@ -25,7 +25,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # 1. Build sbl-sign (SPHINCS+-BLAKE2s-128s) and generate signed test packages.
-cc -std=gnu11 -O2 -I"$top/sonicboom-lite/include" -I"$top/sonicboom-lite/src" \
+cc -std=c11 -O2 -I"$top/sonicboom-lite/include" -I"$top/sonicboom-lite/src" \
   "$top/sonicboom-lite/tools/sbl-sign.c" \
   "$top/sonicboom-lite/src/blake2s.c" \
   "$top/sonicboom-lite/src/spx_b2s.c" -o "$tmp/sbl-sign"

@@ -35,6 +35,9 @@ mkdir -p "$OUT"
 
 DEFS=(-DAN_KERNEL -DAN_SIG -DAN_DISPATCH_SWITCH -I. -Isonicboom-lite/include -Isonicboom-lite/src -I"$OUT")
 SBL=(sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c)
+SBL_MODEL=(sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c
+           sonicboom-lite/src/kern_scalar.c sonicboom-lite/src/blake2s.c
+           sonicboom-lite/src/spx_b2s.c)
 CORE_ALL=(core/verify.c core/heap.c core/prim.c core/interp.c core/csexp.c
           core/learn.c core/sig.c "${SBL[@]}")
 CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
@@ -42,8 +45,8 @@ CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
              --unwinding-assertions --object-bits 12)
 SMALL_CSEXP=(-DAN_CSEXP_NODES=8u -DAN_CSEXP_DEPTH=4u)
 
-ALL_JOBS=(cbmc:decode cbmc:header cbmc:csexp cbmc:meta cbmc:pool
-          eva:csexp eva:load eva:learn eva:heap eva:sig)
+ALL_JOBS=(cbmc:decode cbmc:header cbmc:csexp cbmc:meta cbmc:pool cbmc:sbl
+          eva:csexp eva:load eva:learn eva:heap eva:sig eva:model eva:kern)
 # not part of "all": the interpreter does not finish in reasonable time at
 # EVA_PRECISION=1; run it by name with a large TIMEOUT
 SLOW_JOBS=(eva:interp)
@@ -55,18 +58,21 @@ describe () {
     cbmc:csexp)  echo "canonical s-expression parser: atoms and links in bounds" ;;
     cbmc:meta)   echo "lef metadata trailer parser" ;;
     cbmc:pool)   echo "boom pool allocator under any alloc/free sequence" ;;
+    cbmc:sbl)    echo "sbm package header query and SBLP v2 plan verifier on arbitrary bytes" ;;
     eva:csexp)   echo "s-expression parser on unknown input" ;;
     eva:load)    echo "loader + verifier + IR translation on an unknown lef" ;;
     eva:learn)   echo "learning-state helpers, unknown arguments, forged handles" ;;
     eva:heap)    echo "GC heap: unknown allocations, roots and collections" ;;
     eva:sig)     echo "SPHINCS+-BLAKE2s-128s signature verifier on unknown input" ;;
+    eva:model)   echo "read-only model slot, SBLP v2 plan verifier, and model helpers (145..149)" ;;
+    eva:kern)    echo "SBLP v2 Qwen2.5-0.5B fixed-point scalar kernels on unknown inputs" ;;
     eva:interp)  echo "interpreter running the kernel-tier test programs" ;;
   esac
 }
 
 # command line for a job, in the global array CMD
 job_cmd () {
-  local eva=(frama-c -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"
+  local eva=(frama-c -c11 -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"
              -eva-warn-undefined-pointer-comparison none
              -eva-malloc-functions os_malloc -eva-split-return auto
              -eva-builtin an_memset:Frama_C_memset,an_memcpy:Frama_C_memcpy
@@ -92,6 +98,11 @@ job_cmd () {
     cbmc:pool)
       CMD=(cbmc "${DEFS[@]}" "${CBMC_CHECKS[@]}" --unwind 10
            verify/cbmc/pool.c vos/boom/boom_pool.c) ;;
+    cbmc:sbl)
+      CMD=(cbmc "${DEFS[@]}" "${CBMC_CHECKS[@]}" --unwind 8
+           verify/cbmc/sbl.c sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c
+           sonicboom-lite/src/kern_scalar.c sonicboom-lite/src/blake2s.c
+           sonicboom-lite/src/spx_b2s.c) ;;
     eva:csexp)
       CMD=("${eva[@]}" "${cpp[@]}"
            verify/eva/csexp.c core/csexp.c core/heap.c verify/vos_stub.c) ;;
@@ -112,6 +123,18 @@ job_cmd () {
       CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:140
            verify/eva/sig.c core/sig.c core/heap.c sonicboom-lite/src/blake2s.c
            verify/vos_stub.c) ;;
+    eva:model)
+      CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DAN_MODEL
+           -eva-domains-function equality:sbl_div_round
+           verify/eva/model.c core/model.c core/learn.c core/heap.c core/prim.c
+           sonicboom-lite/src/learn.c "${SBL_MODEL[@]}" verify/vos_stub.c) ;;
+    eva:kern)
+      CMD=(frama-c -c11 -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"
+           -eva-auto-loop-unroll 32
+           -eva-warn-undefined-pointer-comparison none
+           -eva-split-return auto -eva-show-progress
+           "${cpp[@]}" -eva-domains-function equality:sbl_div_round
+           verify/eva/kern.c sonicboom-lite/src/kern_scalar.c) ;;
     eva:interp)
       # shellcheck disable=SC2086
       verify/embed-programs.sh "$OUT/programs.h" \
