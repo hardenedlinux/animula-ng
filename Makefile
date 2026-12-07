@@ -58,9 +58,7 @@ ifeq ($(ENABLE_MODEL),1)
 CORE_SRC += core/model.c
 MODEL_DEF := -DAN_MODEL
 SBL_SRC  += sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c \
-            sonicboom-lite/src/kern_scalar.c \
-            sonicboom-lite/third_party/monocypher/monocypher.c \
-            sonicboom-lite/third_party/monocypher/monocypher-ed25519.c
+            sonicboom-lite/src/kern_scalar.c sonicboom-lite/src/spx_b2s.c
 endif
 SBL_INC  := -Isonicboom-lite/include -Isonicboom-lite/src
 

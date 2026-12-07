@@ -81,7 +81,8 @@ MODULE_PARM_DESC (arena_max_kb, "max per-VM tensor scratch arena size (KiB)");
 static char *model_pk_hex = "";
 module_param (model_pk_hex, charp, 0444);
 MODULE_PARM_DESC (model_pk_hex,
-                  "dev-only 64-hex Ed25519 pubkey for /dev/animula-boom-model "
+                  "dev-only 64-hex SPHINCS+-BLAKE2s pubkey for "
+                  "/dev/animula-boom-model "
                   "(ignored when built-in BOOM_MODEL_KEYS are embedded)");
 
 static bool sig_enforce = (BOOM_TRUSTED_KEY_COUNT > 0u);
@@ -164,7 +165,7 @@ static int boom_model_load_locked (const u8 *pkg, size_t len)
   {
     boom_state.model_rejects++;
     snprintf (boom_state.last_error, sizeof (boom_state.last_error),
-              "model rejected: no trusted Ed25519 pubkey configured");
+              "model rejected: no trusted SPHINCS+-BLAKE2s pubkey configured");
     return -EKEYREJECTED;
   }
 

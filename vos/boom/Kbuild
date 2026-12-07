@@ -6,7 +6,7 @@ animula_boom-y := animula_boom_main.o vos_boom.o boom_pool.o \
                   core_heap.o core_verify.o core_interp.o core_prim.o \
                   core_learn.o core_csexp.o core_sig.o core_model.o \
                   sbl_learn.o sbl_blake2s.o sbl_sbl.o sbl_plan.o sbl_kern.o \
-                  sbl_mc.o sbl_mc_ed25519.o
+                  sbl_spx.o
 
 SBL_INC := -I$(src)/../../sonicboom-lite/include
 
@@ -29,8 +29,7 @@ CFLAGS_sbl_blake2s.o := $(SBL_FLAGS)
 CFLAGS_sbl_sbl.o := $(SBL_FLAGS)
 CFLAGS_sbl_plan.o := $(SBL_FLAGS)
 CFLAGS_sbl_kern.o := $(SBL_FLAGS)
-CFLAGS_sbl_mc.o := $(SBL_FLAGS) -Wno-unused-function
-CFLAGS_sbl_mc_ed25519.o := $(SBL_FLAGS) -Wno-unused-function
+CFLAGS_sbl_spx.o := $(SBL_FLAGS)
 CFLAGS_core_learn.o := -I$(src)/shim
 CFLAGS_core_sig.o := -I$(src)/shim -I$(src)/../../sonicboom-lite/src
 CFLAGS_core_model.o := -I$(src)/shim -I$(src)/../../sonicboom-lite/src

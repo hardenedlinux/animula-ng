@@ -24,8 +24,12 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# 1. Generate signed sonicboom-lite test packages + golden vectors.
-python3 "$top/sonicboom-lite/tests/gen.py" "$tmp/data" >/dev/null
+# 1. Build sbl-sign (SPHINCS+-BLAKE2s-128s) and generate signed test packages.
+cc -std=gnu11 -O2 -I"$top/sonicboom-lite/include" -I"$top/sonicboom-lite/src" \
+  "$top/sonicboom-lite/tools/sbl-sign.c" \
+  "$top/sonicboom-lite/src/blake2s.c" \
+  "$top/sonicboom-lite/src/spx_b2s.c" -o "$tmp/sbl-sign"
+python3 "$top/sonicboom-lite/tests/gen.py" "$tmp/data" "$tmp/sbl-sign" >/dev/null
 
 # Parse the first dual-encoder test case from manifest.txt.
 python3 - "$tmp/data" "$tmp/policy.scm" "$tmp/want.txt" <<'PY'

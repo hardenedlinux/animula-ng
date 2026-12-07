@@ -52,10 +52,13 @@ static uint32_t dtype_bytes (uint8_t dt)
   switch (dt)
   {
   case SBL_I8:
+  case SBL_U8:
     return 1u;
   case SBL_U16:
+  case SBL_I16:
     return 2u;
   case SBL_I32:
+  case SBL_U32:
     return 4u;
   default:
     return 0u;
