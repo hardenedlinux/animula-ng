@@ -33,6 +33,9 @@ ENABLE_SIG ?= 1
 else
 ENABLE_SIG ?= 0
 endif
+# Read-only sonicboom-lite model inference helpers (primitives 145..149).
+# Disable with ENABLE_MODEL=0 for minimal MCU builds.
+ENABLE_MODEL ?= 1
 
 # Same semantic switches as the kernel, on every layer.
 SEMFLAGS := -fno-strict-overflow -fno-strict-aliasing
@@ -48,17 +51,26 @@ ifeq ($(ENABLE_SIG),1)
 CORE_SRC += core/sig.c
 SIG_DEF  := -DAN_SIG
 endif
+MODEL_DEF :=
 # sonicboom-lite (submodule): only what the VM calls
 SBL_SRC  := sonicboom-lite/src/learn.c sonicboom-lite/src/blake2s.c
+ifeq ($(ENABLE_MODEL),1)
+CORE_SRC += core/model.c
+MODEL_DEF := -DAN_MODEL
+SBL_SRC  += sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c \
+            sonicboom-lite/src/kern_scalar.c \
+            sonicboom-lite/third_party/monocypher/monocypher.c \
+            sonicboom-lite/third_party/monocypher/monocypher-ed25519.c
+endif
 SBL_INC  := -Isonicboom-lite/include -Isonicboom-lite/src
 
 ifeq ($(VOS),linux)
 VOS_SRC  := vos/linux/vos_linux.c
-VOS_DEF  := $(SIG_DEF)
+VOS_DEF  := $(SIG_DEF) $(MODEL_DEF)
 CORPUS    = tests/run-corpus.sh $(1) full
 else ifeq ($(VOS),boom-um)
 VOS_SRC  := vos/boom-um/vos_boom_um.c vos/boom/boom_pool.c
-VOS_DEF  := -DAN_KERNEL -DAN_VOS_BOOM_UM $(SIG_DEF)
+VOS_DEF  := -DAN_KERNEL -DAN_VOS_BOOM_UM $(SIG_DEF) $(MODEL_DEF)
 CORPUS    = true
 else
 $(error unknown VOS '$(VOS)' (linux, boom-um; the module is 'make kmod'))

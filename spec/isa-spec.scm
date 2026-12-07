@@ -449,7 +449,8 @@
   (abi-version 2)
   (base 128)
   (categories
-   (learn 0 "online-learning state over sonicboom-lite"))
+   (learn 0 "online-learning state over sonicboom-lite")
+   (model 1 "read-only inference over the loaded sonicboom-lite model slot"))
   (learning-state
    "A non-moving, pointer-free region declared per object in the lef
     metadata trailer: (learn OBJ ...), where each OBJ is one of
@@ -517,7 +518,27 @@
           (budget (per region-bytes/64 1)) (full allow) (kernel allow))
   (helper 144 learn-reference-hash (arity 0) (args) (ret bytes32)
           (category learn) (budget (per region-bytes/64 1))
-          (full allow) (kernel allow) (wraps sbl_state_hash)))
+          (full allow) (kernel allow) (wraps sbl_state_hash))
+  (helper 145 model-loaded? (arity 0) (args) (ret bool)
+          (category model) (budget (const 1))
+          (full allow) (kernel allow)
+          (note "true when a verified sonicboom-lite model is attached"))
+  (helper 146 model-cost (arity 0) (args) (ret int)
+          (category model) (budget (const 1))
+          (full allow) (kernel allow) (wraps sbl_cost)
+          (note "worst-case MACs of the attached model, clamped to int32"))
+  (helper 147 model-hash (arity 0) (args) (ret bytes32)
+          (category model) (budget (const 4))
+          (full allow) (kernel allow)
+          (note "32-byte BLAKE2s package hash of the attached model, or #f"))
+  (helper 148 model-choose (arity 1) (args (bytes ctx)) (ret int)
+          (category model) (budget (const 100))
+          (full allow) (kernel allow) (wraps sbl_choose)
+          (note "run the attached model over all outputs; return argmax index"))
+  (helper 149 model-choose-ids (arity 2) (args (bytes ctx) (obj option-ids)) (ret int)
+          (category model) (budget (const 100))
+          (full allow) (kernel allow) (wraps sbl_choose)
+          (note "run the attached model over candidate option-ids (list or vector); return argmax index")))
 
  ;; ------------------------------------------------------------------
  ;; Verifier rules (summary; each instr's verify clause is authoritative)

@@ -8,6 +8,14 @@
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
 
+struct boom_model_slot
+{
+  an_model_info info;
+  void *model_mem; /* vmalloc backing store for info.model */
+  u64 generation;
+  u32 pkg_bytes;
+};
+
 struct boom_slot
 {
   an_prog prog;
@@ -24,15 +32,22 @@ struct boom_state
   boom_pool pool;
   void *region;
   struct boom_slot __rcu *active;
+  struct boom_model_slot __rcu *model;
   u64 generation;
+  u64 model_generation;
   an_status last_status;
   an_obj last_result;
   char last_error[128];
   u64 loads;
   u64 swaps;
   u64 rejects;
+  u64 model_loads;
+  u64 model_swaps;
+  u64 model_rejects;
   atomic64_t queries;
   u32 helpers_mask; /* enabled helper categories (parsed from helpers=) */
+  u8 dev_model_pk[AN_MODEL_PK_BYTES];
+  bool has_dev_model_pk;
 };
 
 extern struct boom_state boom_state;

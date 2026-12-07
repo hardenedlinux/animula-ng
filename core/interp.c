@@ -1367,6 +1367,28 @@ void an_vm_fini (an_vm *vm)
   vm->stack = NULL;
   vm->globals = NULL;
   vm->heap = NULL;
+  vm->model = NULL;
+  vm->tensor_arena = NULL;
+  vm->tensor_arena_bytes = 0u;
+}
+
+an_status an_vm_attach_model (an_vm *vm, const an_model_info *model,
+                              uint8_t *arena, uint32_t arena_bytes)
+{
+  if (model == NULL)
+  {
+    vm->model = NULL;
+    vm->tensor_arena = NULL;
+    vm->tensor_arena_bytes = 0u;
+    return AN_OK;
+  }
+  if (model->model == NULL || arena == NULL
+      || arena_bytes < model->scratch_bytes)
+    return AN_E_RANGE;
+  vm->model = model;
+  vm->tensor_arena = arena;
+  vm->tensor_arena_bytes = arena_bytes;
+  return AN_OK;
 }
 
 static void reset_regs (an_vm *vm, uint32_t entry)

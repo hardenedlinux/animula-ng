@@ -453,7 +453,13 @@ static an_status hash_bytes (an_vm *vm, const uint8_t *p, an_obj *out)
 
 bool an_helper_implemented (uint16_t pn)
 {
-  return pn >= H_LEARN_REF && pn <= H_REF_HASH;
+  if (pn >= H_LEARN_REF && pn <= H_REF_HASH)
+    return true;
+#if defined(AN_MODEL)
+  if (an_model_implemented (pn))
+    return true;
+#endif
+  return false;
 }
 
 an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
@@ -465,6 +471,10 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
   int32_t i1 = 0;
 
   *out = an_unspec ();
+#if defined(AN_MODEL)
+  if (an_model_implemented (pn))
+    return an_model_call (vm, pn, args, out);
+#endif
   switch (pn)
   {
   case H_LEARN_REF:

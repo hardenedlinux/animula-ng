@@ -21,4 +21,11 @@ static const an_pubkey boom_trusted_keys[1] = {{{0}, {0}}};
 #define BOOM_TRUSTED_KEY_COUNT 0u
 #endif
 
+#ifdef BOOM_MODEL_KEYS_INCLUDE
+#include BOOM_MODEL_KEYS_INCLUDE
+#else
+static const uint8_t boom_model_trusted_keys[1][AN_MODEL_PK_BYTES] = {{0}};
+#define BOOM_MODEL_TRUSTED_KEY_COUNT 0u
+#endif
+
 #endif /* ANIMULA_BOOM_KEYS_H */

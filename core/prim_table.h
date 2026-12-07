@@ -7,10 +7,12 @@
 #define AN_PRIM_COUNT 206u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
-#define AN_HCAT_COUNT 1u
+#define AN_HCAT_COUNT 2u
 #define AN_HCAT_ID_LEARN 1u
 #define AN_HCAT_LEARN (1u << 0u)
-#define AN_HCAT_ALL 0x1u
+#define AN_HCAT_ID_MODEL 2u
+#define AN_HCAT_MODEL (1u << 1u)
+#define AN_HCAT_ALL 0x3u
 
 /* bit 0: accepted in the full tier, bit 1: in the kernel tier */
 static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
@@ -159,11 +161,11 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   3, /* 142 learn-snapshot! */
   3, /* 143 learn-restore! */
   3, /* 144 learn-reference-hash */
-  0, /* 145 reserved */
-  0, /* 146 reserved */
-  0, /* 147 reserved */
-  0, /* 148 reserved */
-  0, /* 149 reserved */
+  3, /* 145 model-loaded? */
+  3, /* 146 model-cost */
+  3, /* 147 model-hash */
+  3, /* 148 model-choose */
+  3, /* 149 model-choose-ids */
   0, /* 150 reserved */
   0, /* 151 reserved */
   0, /* 152 reserved */
@@ -229,13 +231,14 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
   "learn",
+  "model",
 };
 
 static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
@@ -244,7 +247,7 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1, 2, 1, 2, 3, 3, 5,
   2, 3, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
   1, 2, 1, 0, 2, 1, 1, 2, 3, 2, 3, 2, 3, 5, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2,
-  2, 1, 3, 2, 2, 1, 2, 2, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  2, 1, 3, 2, 2, 1, 2, 2, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 3, 1, 1, 1, 2, 2, 1, 1, 1, 1,
 };
@@ -395,11 +398,11 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "learn-snapshot!",
   "learn-restore!",
   "learn-reference-hash",
-  "reserved",
-  "reserved",
-  "reserved",
-  "reserved",
-  "reserved",
+  "model-loaded?",
+  "model-cost",
+  "model-hash",
+  "model-choose",
+  "model-choose-ids",
   "reserved",
   "reserved",
   "reserved",

@@ -35,7 +35,7 @@ static void usage (FILE *out)
 {
   fprintf (out, "Usage:\n"
                 "  boomctl load-policy <file.lef> [ctl-dev]\n"
-                "  boomctl load-model  <file.sbl> [model-dev]\n"
+                "  boomctl load-model  <file.sbm> [model-dev]\n"
                 "  boomctl query       <sexp>     [query-dev]\n"
                 "  boomctl status      [sysfs-dir]\n");
 }

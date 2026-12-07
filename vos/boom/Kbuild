@@ -1,27 +1,36 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # animula-boom: animula-ng kernel-tier core + the boom VOS layer
-# + the parts of sonicboom-lite the VM calls (online learning, BLAKE2s).
-# Monocypher is not linked: nothing in the module uses it yet.
+# + sonicboom-lite (online learning, BLAKE2s, verified model plan executor).
 obj-m := animula_boom.o
 animula_boom-y := animula_boom_main.o vos_boom.o boom_pool.o \
                   core_heap.o core_verify.o core_interp.o core_prim.o \
-                  core_learn.o core_csexp.o core_sig.o \
-                  sbl_learn.o sbl_blake2s.o
+                  core_learn.o core_csexp.o core_sig.o core_model.o \
+                  sbl_learn.o sbl_blake2s.o sbl_sbl.o sbl_plan.o sbl_kern.o \
+                  sbl_mc.o sbl_mc_ed25519.o
 
 SBL_INC := -I$(src)/../../sonicboom-lite/include
 
-# Kernel tier, signatures always compiled in, and switch dispatch (no
-# computed-goto indirect jumps in the kernel: retpoline / IBT / objtool).
-ccflags-y := -DAN_KERNEL -DAN_SIG -DAN_DISPATCH_SWITCH -I$(src)/../.. $(SBL_INC)
+# Kernel tier, signatures and model slot always compiled in, and switch dispatch
+# (no computed-goto indirect jumps in the kernel: retpoline / IBT / objtool).
+ccflags-y := -DAN_KERNEL -DAN_SIG -DAN_MODEL -DAN_DISPATCH_SWITCH \
+             -I$(src)/../.. $(SBL_INC)
 ifdef BOOM_KEYS
 ccflags-y += -DBOOM_KEYS_INCLUDE=\"$(BOOM_KEYS)\"
+endif
+ifdef BOOM_MODEL_KEYS
+ccflags-y += -DBOOM_MODEL_KEYS_INCLUDE=\"$(BOOM_MODEL_KEYS)\"
 endif
 
 # sonicboom-lite is freestanding C11 and includes <stdint.h>/<stddef.h>,
 # which the kernel does not provide; the shim maps them to kernel types.
-# core_learn.c and core_sig.c include sonicboom-lite headers, so they need the shim too.
 SBL_FLAGS := -I$(src)/shim -I$(src)/../../sonicboom-lite/src -ffreestanding
 CFLAGS_sbl_learn.o := $(SBL_FLAGS)
 CFLAGS_sbl_blake2s.o := $(SBL_FLAGS)
+CFLAGS_sbl_sbl.o := $(SBL_FLAGS)
+CFLAGS_sbl_plan.o := $(SBL_FLAGS)
+CFLAGS_sbl_kern.o := $(SBL_FLAGS)
+CFLAGS_sbl_mc.o := $(SBL_FLAGS) -Wno-unused-function
+CFLAGS_sbl_mc_ed25519.o := $(SBL_FLAGS) -Wno-unused-function
 CFLAGS_core_learn.o := -I$(src)/shim
 CFLAGS_core_sig.o := -I$(src)/shim -I$(src)/../../sonicboom-lite/src
+CFLAGS_core_model.o := -I$(src)/shim -I$(src)/../../sonicboom-lite/src

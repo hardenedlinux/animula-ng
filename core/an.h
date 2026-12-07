@@ -305,6 +305,25 @@ typedef struct an_load_opts
   bool sig_enforce;         /* true: reject unsigned or untrusted lef */
 } an_load_opts;
 
+#define AN_MODEL_PK_BYTES 32u
+#define AN_MODEL_HASH_BYTES 32u
+#define AN_MODEL_MAX_OPTS 64u
+
+/* Verified read-only model handle owned by the host/caller and shared across
+ * VM instances.  Scratch memory (tensor_arena) lives per-VM. */
+typedef struct an_model_info
+{
+  const void *model; /* opaque sbl_model * */
+  uint8_t input_dtype;
+  uint8_t input_rank;
+  uint32_t input_shape[4];
+  uint32_t input_bytes;
+  uint32_t n_outputs;
+  uint32_t scratch_bytes;
+  uint64_t cost;
+  uint8_t pkg_hash[AN_MODEL_HASH_BYTES];
+} an_model_info;
+
 /* ------------------------------------------------------------------ */
 /* VM                                                                    */
 /* ------------------------------------------------------------------ */
@@ -369,6 +388,11 @@ typedef struct an_vm
   uint8_t *learn_ref; /* reference snapshot, same size */
   uint32_t learn_bytes;
 
+  /* read-only model slot + per-VM tensor scratch arena (outside GC heap) */
+  const an_model_info *model;
+  uint8_t *tensor_arena;
+  uint32_t tensor_arena_bytes;
+
   an_obj eq_a[AN_EQUAL_DEPTH]; /* equal? work stack */
   an_obj eq_b[AN_EQUAL_DEPTH];
   uint32_t gc_count;
@@ -402,9 +426,21 @@ an_status an_load (const uint8_t *buf, uint32_t len, an_tier tier, an_prog *out,
                    char *err, uint32_t errlen);
 void an_unload (an_prog *p);
 
+/* model.c (compiled when AN_MODEL is defined) */
+#if defined(AN_MODEL)
+an_status an_model_query_mem (const uint8_t *pkg, size_t len, size_t *model_mem,
+                              size_t *scratch_mem);
+an_status an_model_load (const uint8_t *pkg, size_t len,
+                         const uint8_t pubkey[AN_MODEL_PK_BYTES],
+                         uint8_t *model_mem, size_t model_mem_bytes,
+                         an_model_info *out);
+#endif
+
 /* vm */
 an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg);
 void an_vm_fini (an_vm *vm);
+an_status an_vm_attach_model (an_vm *vm, const an_model_info *model,
+                              uint8_t *arena, uint32_t arena_bytes);
 an_status an_vm_run (an_vm *vm); /* global init, then main */
 
 /* disassembly / IR dump for tools (no allocation) */

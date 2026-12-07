@@ -25,7 +25,7 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
 (define (usage port)
   (display "Usage:\n" port)
   (display "  animula-boom-ctl.scm load-policy <file.lef> [ctl-dev]\n" port)
-  (display "  animula-boom-ctl.scm load-model  <file.sbl> [model-dev]\n" port)
+  (display "  animula-boom-ctl.scm load-model  <file.sbm> [model-dev]\n" port)
   (display "  animula-boom-ctl.scm query       <sexp>     [query-dev]\n" port)
   (display "  animula-boom-ctl.scm ping        [arg]      [query-dev]\n" port)
   (display "  animula-boom-ctl.scm status      [sysfs-dir]\n" port))

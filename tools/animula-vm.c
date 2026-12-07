@@ -2,18 +2,23 @@
 /*
  * animula-vm: run or verify a lef on a userland VOS (linux or boom-um).
  *
- *   animula-vm [options] file.lef
- *     --tier=full|kernel   verification tier (default: full; boom-um: kernel)
- *     --verify             verify only, do not run
- *     --dump               print the IR after verification
- *     --budget=N           instruction budget (0 = unlimited, default)
- *     --heap=BYTES         GC heap size (default 1 MiB)
- *     --stack=SLOTS        VM stack slots (default 8192)
- *     --depth=N            call depth limit (default 1024)
- *     --learn-max=BYTES    max learning-state region bytes (default 16 MiB)
- *     --helpers=LIST       enabled helper categories (learn, all, none; default
- * all)
- *     --print-result       print the value left by the program (int, bool,
+ *   animula-vm [options] [--policy=]file.lef
+ *     --tier=full|kernel      verification tier (default: full; boom-um:
+ * kernel)
+ *     --verify                verify only, do not run
+ *     --dump                  print the IR after verification
+ *     --budget=N              instruction budget (0 = unlimited, default)
+ *     --heap=BYTES            GC heap size (default 1 MiB)
+ *     --stack=SLOTS           VM stack slots (default 8192)
+ *     --depth=N               call depth limit (default 1024)
+ *     --learn-max=BYTES       max learning-state region bytes (default 16 MiB)
+ *     --helpers=LIST          enabled helper categories (learn, model, all,
+ * none; default all)
+ *     --policy=FILE.lef       policy bytecode file (alternative to positional
+ * arg)
+ *     --model=FILE.sbm        verified sonicboom-lite model package (read-only)
+ *     --model-pubkey=FILE.pub 32-byte public key for --model
+ *     --print-result          print the value left by the program (int, bool,
  *                          rational, char, null, unspecified)
  *
  * Exit status: 0 ok, 1 runtime error, 2 rejected or malformed lef,
@@ -84,14 +89,15 @@ static unsigned long num_opt (const char *arg, const char *name, int *matched)
   return 0;
 }
 
-static int read_file (const char *path, uint8_t **buf, uint32_t *len)
+static int read_file_max (const char *path, uint8_t **buf, size_t *len,
+                          size_t max_bytes)
 {
   FILE *f = fopen (path, "rb");
   long sz;
   if (!f)
     return -1;
-  if (fseek (f, 0, SEEK_END) != 0 || (sz = ftell (f)) < 0 || sz > 0x1000000L
-      || fseek (f, 0, SEEK_SET) != 0)
+  if (fseek (f, 0, SEEK_END) != 0 || (sz = ftell (f)) < 0
+      || (size_t)sz > max_bytes || fseek (f, 0, SEEK_SET) != 0)
   {
     fclose (f);
     return -1;
@@ -99,11 +105,22 @@ static int read_file (const char *path, uint8_t **buf, uint32_t *len)
   *buf = malloc ((size_t)sz + 1u);
   if (!*buf || fread (*buf, 1, (size_t)sz, f) != (size_t)sz)
   {
+    free (*buf);
+    *buf = NULL;
     fclose (f);
     return -1;
   }
   fclose (f);
-  *len = (uint32_t)sz;
+  *len = (size_t)sz;
+  return 0;
+}
+
+static int read_file (const char *path, uint8_t **buf, uint32_t *len)
+{
+  size_t n = 0;
+  if (read_file_max (path, buf, &n, 0x1000000u) != 0)
+    return -1;
+  *len = (uint32_t)n;
   return 0;
 }
 
@@ -137,6 +154,12 @@ int main (int argc, char **argv)
   an_prog prog;
   an_vm vm;
   const char *path = NULL;
+  const char *model_path = NULL;
+  const char *model_pk_path = NULL;
+  an_model_info model_info;
+  uint8_t *model_mem = NULL;
+  uint8_t *tensor_arena = NULL;
+  int has_model = 0;
   int verify_only = 0, do_dump = 0, print_res = 0, i;
   uint8_t *buf = NULL;
   uint32_t len = 0;
@@ -229,6 +252,12 @@ int main (int argc, char **argv)
       return 3;
 #endif
     }
+    else if (strncmp (a, "--policy=", 9) == 0)
+      path = a + 9;
+    else if (strncmp (a, "--model=", 8) == 0)
+      model_path = a + 8;
+    else if (strncmp (a, "--model-pubkey=", 15) == 0)
+      model_pk_path = a + 15;
     else if (a[0] == '-')
     {
       fprintf (stderr, "unknown option %s\n", a);
@@ -240,7 +269,7 @@ int main (int argc, char **argv)
   lopts.tier = cfg.tier;
   if (!path)
   {
-    fprintf (stderr, "usage: animula-vm [options] file.lef\n");
+    fprintf (stderr, "usage: animula-vm [options] [--policy=]file.lef\n");
     return 3;
   }
   if (read_file (path, &buf, &len) != 0)
@@ -266,13 +295,91 @@ int main (int argc, char **argv)
     return 0;
   }
 
+  if (model_path != NULL)
+  {
+#if defined(AN_MODEL)
+    uint8_t *mpkg = NULL;
+    size_t mpkg_len = 0;
+    uint8_t *mpk_buf = NULL;
+    uint32_t mpk_len = 0;
+    size_t m_bytes = 0, sc_bytes = 0;
+    if (model_pk_path == NULL)
+    {
+      fprintf (stderr, "animula: --model requires --model-pubkey=FILE\n");
+      an_unload (&prog);
+      return 3;
+    }
+    if (read_file (model_pk_path, &mpk_buf, &mpk_len) != 0
+        || mpk_len != AN_MODEL_PK_BYTES)
+    {
+      free (mpk_buf);
+      fprintf (stderr, "animula: bad model pubkey %s (need %u bytes)\n",
+               model_pk_path, AN_MODEL_PK_BYTES);
+      an_unload (&prog);
+      return 3;
+    }
+    if (read_file_max (model_path, &mpkg, &mpkg_len, 512u * 1024u * 1024u) != 0)
+    {
+      free (mpk_buf);
+      fprintf (stderr, "animula: cannot read model %s\n", model_path);
+      an_unload (&prog);
+      return 3;
+    }
+    st = an_model_query_mem (mpkg, mpkg_len, &m_bytes, &sc_bytes);
+    if (st == AN_OK)
+    {
+      model_mem = malloc (m_bytes);
+      tensor_arena = malloc (sc_bytes);
+      if (model_mem == NULL || tensor_arena == NULL)
+        st = AN_E_NOMEM;
+      else
+        st = an_model_load (mpkg, mpkg_len, mpk_buf, model_mem, m_bytes,
+                            &model_info);
+    }
+    free (mpkg);
+    free (mpk_buf);
+    if (st != AN_OK)
+    {
+      fprintf (stderr, "animula: model %s rejected (%s)\n", model_path,
+               an_status_name (st));
+      free (model_mem);
+      free (tensor_arena);
+      an_unload (&prog);
+      return 2;
+    }
+    has_model = 1;
+#else
+    fprintf (stderr, "model inference not enabled in this build "
+                     "(rebuild with ENABLE_MODEL=1)\n");
+    an_unload (&prog);
+    return 3;
+#endif
+  }
+
   st = an_vm_init (&vm, &prog, &cfg);
   if (st != AN_OK)
   {
     fprintf (stderr, "animula: cannot initialise VM (%s)\n",
              an_status_name (st));
+    free (model_mem);
+    free (tensor_arena);
     an_unload (&prog);
     return 3;
+  }
+  if (has_model)
+  {
+    st = an_vm_attach_model (&vm, &model_info, tensor_arena,
+                             model_info.scratch_bytes);
+    if (st != AN_OK)
+    {
+      fprintf (stderr, "animula: cannot attach model (%s)\n",
+               an_status_name (st));
+      an_vm_fini (&vm);
+      free (model_mem);
+      free (tensor_arena);
+      an_unload (&prog);
+      return 3;
+    }
   }
   st = an_vm_run (&vm);
   if (st == AN_OK && print_res)
@@ -282,6 +389,8 @@ int main (int argc, char **argv)
     fprintf (stderr, "animula: %s: runtime error (%s): %s\n", path,
              an_status_name (st), vm.errmsg);
   an_vm_fini (&vm);
+  free (model_mem);
+  free (tensor_arena);
   an_unload (&prog);
 #if defined(AN_VOS_BOOM_UM)
   if (boom_um_pool_check () != 0 || boom_um_pool_used () != 0u)

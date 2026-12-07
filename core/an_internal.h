@@ -32,6 +32,13 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
 an_status an_learn_init (an_vm *vm);
 void an_learn_fini (an_vm *vm);
 
+/* model.c: inference helpers (primitives 145..149, compiled under AN_MODEL) */
+#if defined(AN_MODEL)
+bool an_model_implemented (uint16_t pn);
+an_status an_model_call (an_vm *vm, uint16_t pn, const an_obj *args,
+                         an_obj *out);
+#endif
+
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);
 

@@ -8,10 +8,14 @@
  *                           run once in process context, then published via
  *                           RCU hot swap; a rejected lef leaves the active
  *                           program untouched.
+ *   /dev/animula-boom-model stream a signed sonicboom-lite model package via
+ *                           open/write/close (no ioctl).  CAP_SYS_ADMIN.
+ *                           close() triggers flush(), verification, and RCU
+ *                           hot swap of the read-only model slot.
  *   /dev/animula-boom       query session: write one s-expression command,
  *                           read the answer.  Parsed by an_sexp_parse:
  *                           (status), (version), (params), (helpers),
- *                           (learn-info), (ping [atom|string]).
+ *                           (learn-info), (model-info), (ping [atom|string]).
  *   /sys/kernel/animula-boom/  status attributes.
  *
  * Not yet: signatures (scheme undecided), the event entry point for VED/LSM,
@@ -59,11 +63,26 @@ MODULE_PARM_DESC (learn_max,
                   "max learning-state region per lef in bytes (writable at "
                   "run time; applies to subsequent loads)");
 
-static char *helpers = "learn";
+static char *helpers = "learn,model";
 module_param (helpers, charp, 0444);
 MODULE_PARM_DESC (helpers,
                   "comma-separated helper categories enabled in kernel tier "
-                  "(e.g. learn, all, none)");
+                  "(e.g. learn,model, all, none)");
+
+static unsigned int model_max_mb = 64;
+module_param (model_max_mb, uint, 0444);
+MODULE_PARM_DESC (
+  model_max_mb, "max resident/staged sonicboom-lite model package size (MiB)");
+
+static unsigned int arena_max_kb = 4096;
+module_param (arena_max_kb, uint, 0444);
+MODULE_PARM_DESC (arena_max_kb, "max per-VM tensor scratch arena size (KiB)");
+
+static char *model_pk_hex = "";
+module_param (model_pk_hex, charp, 0444);
+MODULE_PARM_DESC (model_pk_hex,
+                  "dev-only 64-hex Ed25519 pubkey for /dev/animula-boom-model "
+                  "(ignored when built-in BOOM_MODEL_KEYS are embedded)");
 
 static bool sig_enforce = (BOOM_TRUSTED_KEY_COUNT > 0u);
 module_param (sig_enforce, bool, 0444);
@@ -76,6 +95,162 @@ MODULE_PARM_DESC (sig_enforce,
 struct boom_state boom_state;
 
 /* ------------------------------------------------------------ load / swap */
+
+static void boom_model_slot_free_locked (struct boom_model_slot *mslot)
+{
+  if (!mslot)
+    return;
+  vfree (mslot->model_mem);
+  kfree (mslot);
+}
+
+static void boom_model_unload_locked (void)
+{
+  struct boom_model_slot *old = rcu_dereference_protected (
+    boom_state.model, lockdep_is_held (&boom_state.lock));
+
+  if (!old)
+    return;
+  RCU_INIT_POINTER (boom_state.model, NULL);
+  synchronize_rcu ();
+  boom_model_slot_free_locked (old);
+}
+
+static int hex_nibble (char c)
+{
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return 10 + (c - 'a');
+  if (c >= 'A' && c <= 'F')
+    return 10 + (c - 'A');
+  return -1;
+}
+
+static int parse_hex_pubkey (const char *hex, u8 out[AN_MODEL_PK_BYTES])
+{
+  size_t i;
+
+  if (!hex || strlen (hex) != AN_MODEL_PK_BYTES * 2u)
+    return -EINVAL;
+  for (i = 0; i < AN_MODEL_PK_BYTES; i++)
+  {
+    int hi = hex_nibble (hex[2u * i]);
+    int lo = hex_nibble (hex[2u * i + 1u]);
+    if (hi < 0 || lo < 0)
+      return -EINVAL;
+    out[i] = (u8)((hi << 4) | lo);
+  }
+  return 0;
+}
+
+static int boom_model_load_locked (const u8 *pkg, size_t len)
+{
+  struct boom_model_slot *mslot, *old;
+  size_t model_mem_bytes = 0, scratch_bytes = 0;
+  size_t max_model_bytes = (size_t)model_max_mb * 1024u * 1024u;
+  size_t max_arena_bytes = (size_t)arena_max_kb * 1024u;
+  an_status st = AN_E_SIG;
+  u32 i;
+
+  if (len == 0 || len > max_model_bytes)
+  {
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model size %zu out of range (max %u MiB)", len, model_max_mb);
+    return -EFBIG;
+  }
+  if (BOOM_MODEL_TRUSTED_KEY_COUNT == 0u && !boom_state.has_dev_model_pk)
+  {
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model rejected: no trusted Ed25519 pubkey configured");
+    return -EKEYREJECTED;
+  }
+
+  st = an_model_query_mem (pkg, len, &model_mem_bytes, &scratch_bytes);
+  if (st != AN_OK)
+  {
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model header rejected (%s)", an_status_name (st));
+    return -EINVAL;
+  }
+  if (scratch_bytes > max_arena_bytes)
+  {
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model scratch %zu exceeds arena_max_kb (%u KiB)", scratch_bytes,
+              arena_max_kb);
+    return -ENOMEM;
+  }
+  if (model_mem_bytes > max_model_bytes + (64u * 1024u))
+  {
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model memory %zu exceeds model_max_mb (%u MiB)", model_mem_bytes,
+              model_max_mb);
+    return -ENOMEM;
+  }
+
+  mslot = kzalloc (sizeof (*mslot), GFP_KERNEL);
+  if (!mslot)
+    return -ENOMEM;
+  mslot->model_mem = vmalloc (model_mem_bytes);
+  if (!mslot->model_mem)
+  {
+    kfree (mslot);
+    return -ENOMEM;
+  }
+
+  st = AN_E_SIG;
+  if (BOOM_MODEL_TRUSTED_KEY_COUNT > 0u)
+  {
+    for (i = 0; i < BOOM_MODEL_TRUSTED_KEY_COUNT; i++)
+    {
+      st = an_model_load (pkg, len, boom_model_trusted_keys[i],
+                          mslot->model_mem, model_mem_bytes, &mslot->info);
+      if (st == AN_OK)
+        break;
+    }
+  }
+  else if (boom_state.has_dev_model_pk)
+  {
+    st = an_model_load (pkg, len, boom_state.dev_model_pk, mslot->model_mem,
+                        model_mem_bytes, &mslot->info);
+  }
+
+  if (st != AN_OK)
+  {
+    boom_model_slot_free_locked (mslot);
+    boom_state.model_rejects++;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "model rejected (%s)", an_status_name (st));
+    pr_warn ("animula-boom: %s\n", boom_state.last_error);
+    return st == AN_E_SIG ? -EACCES : -EINVAL;
+  }
+
+  mslot->generation = ++boom_state.model_generation;
+  mslot->pkg_bytes = (u32)len;
+  old = rcu_dereference_protected (boom_state.model,
+                                   lockdep_is_held (&boom_state.lock));
+  rcu_assign_pointer (boom_state.model, mslot);
+  boom_state.model_loads++;
+  if (old)
+    boom_state.model_swaps++;
+  boom_state.last_error[0] = '\0';
+
+  if (old)
+  {
+    synchronize_rcu ();
+    boom_model_slot_free_locked (old);
+  }
+  pr_info (
+    "animula-boom: model loaded gen=%llu bytes=%u scratch=%u cost=%llu\n",
+    mslot->generation, mslot->pkg_bytes, mslot->info.scratch_bytes,
+    (unsigned long long)mslot->info.cost);
+  return 0;
+}
 
 static void boom_slot_free_locked (struct boom_slot *slot)
 {
@@ -153,7 +328,36 @@ static int boom_load_locked (const u8 *buf, u32 len)
               "vm init: %s", an_status_name (st));
     return -ENOMEM;
   }
-  st = an_vm_run (&slot->vm);
+  {
+    struct boom_model_slot *mslot = rcu_dereference_protected (
+      boom_state.model, lockdep_is_held (&boom_state.lock));
+    u8 *arena = NULL;
+
+    if (mslot)
+    {
+      arena = vzalloc (mslot->info.scratch_bytes);
+      if (!arena)
+      {
+        an_vm_fini (&slot->vm);
+        an_unload (&slot->prog);
+        kfree (slot);
+        boom_state.last_status = AN_E_NOMEM;
+        snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+                  "model arena alloc (%u bytes)", mslot->info.scratch_bytes);
+        return -ENOMEM;
+      }
+      an_vm_attach_model (&slot->vm, &mslot->info, arena,
+                          mslot->info.scratch_bytes);
+    }
+    st = an_vm_run (&slot->vm);
+    /* Detach immediately after init so independent model RCU swaps never
+     * leave a dangling pointer inside the stored policy slot. */
+    if (arena)
+    {
+      an_vm_attach_model (&slot->vm, NULL, NULL, 0u);
+      vfree (arena);
+    }
+  }
   slot->init_status = st;
   slot->init_result = slot->vm.result;
   if (st == AN_OK)
@@ -217,6 +421,131 @@ static struct miscdevice ctl_dev = {
   .minor = MISC_DYNAMIC_MINOR,
   .name = "animula-boom-ctl",
   .fops = &ctl_fops,
+  .mode = 0600,
+};
+
+/* ------------------------------------------------------------ model dev */
+
+struct model_upload
+{
+  u8 *buf;
+  size_t len;
+  size_t cap;
+  bool dirty;
+  bool failed;
+};
+
+static int model_open (struct inode *ino, struct file *f)
+{
+  struct model_upload *u;
+
+  if (!capable (CAP_SYS_ADMIN))
+    return -EPERM;
+  u = kzalloc (sizeof (*u), GFP_KERNEL);
+  if (!u)
+    return -ENOMEM;
+  f->private_data = u;
+  return 0;
+}
+
+static ssize_t model_write (struct file *f, const char __user *ubuf, size_t len,
+                            loff_t *off)
+{
+  struct model_upload *u = f->private_data;
+  size_t max_bytes = (size_t)model_max_mb * 1024u * 1024u;
+  size_t need;
+
+  if (!u)
+    return -EINVAL;
+  if (u->failed)
+    return -EIO;
+  if (len == 0)
+    return 0;
+  if (len > max_bytes || u->len > max_bytes - len)
+  {
+    u->failed = true;
+    return -EFBIG;
+  }
+  need = u->len + len;
+  if (need > u->cap)
+  {
+    size_t ncap = u->cap ? u->cap : (64u * 1024u);
+    u8 *nbuf;
+
+    while (ncap < need)
+    {
+      if (ncap >= max_bytes / 2u)
+      {
+        ncap = max_bytes;
+        break;
+      }
+      ncap *= 2u;
+    }
+    if (ncap > max_bytes)
+      ncap = max_bytes;
+    nbuf = vmalloc (ncap);
+    if (!nbuf)
+    {
+      u->failed = true;
+      return -ENOMEM;
+    }
+    if (u->buf)
+    {
+      memcpy (nbuf, u->buf, u->len);
+      vfree (u->buf);
+    }
+    u->buf = nbuf;
+    u->cap = ncap;
+  }
+  if (copy_from_user (u->buf + u->len, ubuf, len))
+  {
+    u->failed = true;
+    return -EFAULT;
+  }
+  u->len += len;
+  u->dirty = true;
+  return (ssize_t)len;
+}
+
+static int model_flush (struct file *f, fl_owner_t id)
+{
+  struct model_upload *u = f->private_data;
+  int ret;
+
+  if (!u || !u->dirty || u->failed)
+    return 0;
+  u->dirty = false;
+  mutex_lock (&boom_state.lock);
+  ret = boom_model_load_locked (u->buf, u->len);
+  mutex_unlock (&boom_state.lock);
+  return ret;
+}
+
+static int model_release (struct inode *ino, struct file *f)
+{
+  struct model_upload *u = f->private_data;
+
+  if (u)
+  {
+    vfree (u->buf);
+    kfree (u);
+  }
+  return 0;
+}
+
+static const struct file_operations model_fops = {
+  .owner = THIS_MODULE,
+  .open = model_open,
+  .write = model_write,
+  .flush = model_flush,
+  .release = model_release,
+  .llseek = noop_llseek,
+};
+
+static struct miscdevice model_dev = {
+  .minor = MISC_DYNAMIC_MINOR,
+  .name = "animula-boom-model",
+  .fops = &model_fops,
   .mode = 0600,
 };
 
@@ -289,9 +618,11 @@ static size_t answer_params (char *buf, size_t cap)
   return scnprintf (buf, cap,
                     "(params (pool-kb %u) (heap-kb %u) (stack-slots %u)"
                     " (depth-limit %u) (budget %lu) (learn-max %u)"
+                    " (model-max-mb %u) (arena-max-kb %u)"
                     " (sig-enforce %s) (trusted-keys %u))\n",
                     pool_kb, heap_kb, stack_slots, depth_limit, budget,
-                    READ_ONCE (learn_max), sig_enforce ? "#t" : "#f",
+                    READ_ONCE (learn_max), model_max_mb, arena_max_kb,
+                    sig_enforce ? "#t" : "#f",
                     (unsigned int)BOOM_TRUSTED_KEY_COUNT);
 }
 
@@ -357,6 +688,50 @@ static size_t answer_learn_info (char *buf, size_t cap)
   pos += scnprintf (buf + pos, cap - pos, ")))\n");
   rcu_read_unlock ();
   return pos;
+}
+
+static size_t answer_model_info (char *buf, size_t cap)
+{
+  const struct boom_model_slot *mslot;
+  bool loaded;
+  u64 gen, cost;
+  u32 pkg_bytes, in_bytes, n_out, scratch;
+  u8 hash[AN_MODEL_HASH_BYTES];
+  char hex[AN_MODEL_HASH_BYTES * 2u + 1u];
+  u32 i;
+
+  rcu_read_lock ();
+  mslot = rcu_dereference (boom_state.model);
+  loaded = mslot != NULL;
+  gen = mslot ? mslot->generation : 0;
+  pkg_bytes = mslot ? mslot->pkg_bytes : 0;
+  in_bytes = mslot ? mslot->info.input_bytes : 0;
+  n_out = mslot ? mslot->info.n_outputs : 0;
+  scratch = mslot ? mslot->info.scratch_bytes : 0;
+  cost = mslot ? mslot->info.cost : 0;
+  if (mslot)
+    memcpy (hash, mslot->info.pkg_hash, AN_MODEL_HASH_BYTES);
+  rcu_read_unlock ();
+
+  if (!loaded)
+    return scnprintf (
+      buf, cap,
+      "(model-info (loaded #f) (loads %llu) (swaps %llu) (rejects %llu))\n",
+      READ_ONCE (boom_state.model_loads), READ_ONCE (boom_state.model_swaps),
+      READ_ONCE (boom_state.model_rejects));
+
+  for (i = 0; i < AN_MODEL_HASH_BYTES; i++)
+    scnprintf (hex + 2u * i, 3u, "%02x", hash[i]);
+  hex[AN_MODEL_HASH_BYTES * 2u] = '\0';
+
+  return scnprintf (
+    buf, cap,
+    "(model-info (loaded #t) (gen %llu) (loads %llu) (swaps %llu)"
+    " (rejects %llu) (pkg-bytes %u) (input-bytes %u) (outputs %u)"
+    " (scratch-bytes %u) (cost %llu) (hash \"%s\"))\n",
+    gen, READ_ONCE (boom_state.model_loads), READ_ONCE (boom_state.model_swaps),
+    READ_ONCE (boom_state.model_rejects), pkg_bytes, in_bytes, n_out, scratch,
+    (unsigned long long)cost, hex);
 }
 
 static size_t answer_ping (char *buf, size_t cap, const an_csexp *sp,
@@ -440,6 +815,10 @@ static ssize_t q_write (struct file *f, const char __user *ubuf, size_t len,
                                      "(error bad-arity)\n");
   else if (an_csexp_atom_is (&s->sexp, s->req, head, "learn-info"))
     s->len = argc == 0u ? answer_learn_info (s->answer, sizeof (s->answer))
+                        : scnprintf (s->answer, sizeof (s->answer),
+                                     "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "model-info"))
+    s->len = argc == 0u ? answer_model_info (s->answer, sizeof (s->answer))
                         : scnprintf (s->answer, sizeof (s->answer),
                                      "(error bad-arity)\n");
   else if (an_csexp_atom_is (&s->sexp, s->req, head, "ping"))
@@ -534,7 +913,18 @@ static int __init animula_boom_init (void)
 
   mutex_init (&boom_state.lock);
   RCU_INIT_POINTER (boom_state.active, NULL);
+  RCU_INIT_POINTER (boom_state.model, NULL);
   atomic64_set (&boom_state.queries, 0);
+  if (BOOM_MODEL_TRUSTED_KEY_COUNT == 0u && model_pk_hex
+      && model_pk_hex[0] != '\0')
+  {
+    if (parse_hex_pubkey (model_pk_hex, boom_state.dev_model_pk) != 0)
+    {
+      pr_err ("animula-boom: invalid model_pk_hex (need 64 hex chars)\n");
+      return -EINVAL;
+    }
+    boom_state.has_dev_model_pk = true;
+  }
   if (!an_parse_helpers (helpers, &boom_state.helpers_mask))
   {
     pr_err ("animula-boom: unknown helper category in helpers='%s'\n",
@@ -558,13 +948,20 @@ static int __init animula_boom_init (void)
   ret = misc_register (&ctl_dev);
   if (ret)
     goto err_kobj;
-  ret = misc_register (&q_dev);
+  ret = misc_register (&model_dev);
   if (ret)
     goto err_ctl;
-  pr_info ("animula-boom %s: pool %u KiB, heap %u KiB, stack %u slots\n",
-           AN_VERSION, pool_kb, heap_kb, stack_slots);
+  ret = misc_register (&q_dev);
+  if (ret)
+    goto err_model;
+  pr_info ("animula-boom %s: pool %u KiB, heap %u KiB, stack %u slots, "
+           "model_max %u MiB, arena_max %u KiB\n",
+           AN_VERSION, pool_kb, heap_kb, stack_slots, model_max_mb,
+           arena_max_kb);
   return 0;
 
+err_model:
+  misc_deregister (&model_dev);
 err_ctl:
   misc_deregister (&ctl_dev);
 err_kobj:
@@ -577,10 +974,12 @@ err_pool:
 static void __exit animula_boom_exit (void)
 {
   misc_deregister (&q_dev);
+  misc_deregister (&model_dev);
   misc_deregister (&ctl_dev);
   kobject_put (boom_kobj);
   mutex_lock (&boom_state.lock);
   boom_unload_locked ();
+  boom_model_unload_locked ();
   mutex_unlock (&boom_state.lock);
   vfree (boom_state.region);
 }
