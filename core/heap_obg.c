@@ -170,9 +170,13 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->gc_phase = AN_GC_IDLE;
   vm->gc_major = false;
   vm->sweep_cur = 1u;
+  vm->sweep_end = 1u;
+  vm->gen1_min = long_words;
+  vm->gen1_max = 1u;
   vm->alloc_since_gc = 0u;
   vm->minor_since_major = 0u;
   vm->live_objs = 0u;
+  vm->live_words = 0u;
   vm->gc_count = 0u;
   vm->gc_minor_count = 0u;
   vm->gc_major_count = 0u;
@@ -244,11 +248,15 @@ void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
   if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
     return;
 
-  /* Write barrier when mutating a LONG heap object. */
+  /* Write barrier when mutating a LONG heap object. Fast-path skips loading
+   * child header when storing a LONG ref into a GEN1 parent outside MARK. */
   if ((h & HDR_SCRATCH) == 0u && ref < vm->long_end)
   {
     bool is_ref = an_is_heap_type (o.t) || (o.t == AN_T_FRAME2 && o.v != 0u);
-    if (is_ref && valid_ref (vm, o.v))
+    if (is_ref
+        && (o.v >= vm->long_end || vm->gc_phase == AN_GC_MARK
+            || HDR_GEN (h) >= AN_GEN2)
+        && valid_ref (vm, o.v))
     {
       /* Escape promotion: LONG parent storing a SCRATCH child. */
       if (o.v >= vm->long_end)
@@ -588,6 +596,32 @@ static void drain_mark_all (an_vm *vm)
   }
 }
 
+static void begin_sweep (an_vm *vm)
+{
+  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  vm->gc_phase = AN_GC_SWEEP;
+  if (vm->gc_major)
+  {
+    vm->sweep_cur = 1u;
+    vm->sweep_end = lim;
+    vm->gen1_min = vm->long_end;
+    vm->gen1_max = 1u;
+  }
+  else
+  {
+    uint32_t lo = (vm->gen1_min < lim) ? vm->gen1_min : lim;
+    uint32_t hi = (vm->gen1_max <= lim) ? vm->gen1_max : lim;
+    if (lo < 1u)
+      lo = 1u;
+    if (hi < lo)
+      hi = lo;
+    vm->sweep_cur = lo;
+    vm->sweep_end = hi;
+    vm->gen1_min = vm->long_end;
+    vm->gen1_max = 1u;
+  }
+}
+
 static void gc_mark_step (an_vm *vm, uint32_t budget)
 {
   uint32_t done = 0u;
@@ -629,15 +663,14 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
     if (!vm->gc_major && vm->rem_count > 0u)
       shade_rem_set (vm);
     drain_mark_all (vm);
-    vm->gc_phase = AN_GC_SWEEP;
-    vm->sweep_cur = 1u;
+    begin_sweep (vm);
   }
 }
 
 static void gc_sweep_step (an_vm *vm, uint32_t budget)
 {
   uint32_t r = vm->sweep_cur;
-  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  uint32_t lim = (vm->sweep_end <= vm->long_end) ? vm->sweep_end : vm->long_end;
   uint32_t done = 0u;
 
   /*@ loop variant lim - r; */
@@ -685,6 +718,10 @@ static void gc_sweep_step (an_vm *vm, uint32_t budget)
       }
       if (vm->live_objs > 0u)
         vm->live_objs--;
+      if (vm->live_words >= sz + 1u)
+        vm->live_words -= sz + 1u;
+      else
+        vm->live_words = 0u;
     }
     r = next;
   }
@@ -732,8 +769,7 @@ static void gc_finish (an_vm *vm)
       if (!vm->gc_major && vm->rem_count > 0u)
         shade_rem_set (vm);
       drain_mark_all (vm);
-      vm->gc_phase = AN_GC_SWEEP;
-      vm->sweep_cur = 1u;
+      begin_sweep (vm);
     }
     else if (vm->gc_phase == AN_GC_SWEEP)
     {
@@ -908,13 +944,41 @@ static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
                                 uint32_t cls, uint32_t kind)
 {
   uint32_t col = AN_COL_WHITE;
+  uint32_t end = r + sz + 1u;
   if (vm->gc_phase == AN_GC_MARK)
+  {
     col = AN_COL_BLACK;
-  else if (vm->gc_phase == AN_GC_SWEEP && r >= vm->sweep_cur)
+    if (r < vm->gen1_min)
+      vm->gen1_min = r;
+    if (end > vm->gen1_max && end <= vm->long_end)
+      vm->gen1_max = end;
+  }
+  else if (vm->gc_phase == AN_GC_SWEEP && r >= vm->sweep_cur
+           && r < vm->sweep_end)
+  {
     col = AN_COL_BLACK;
+  }
+  else
+  {
+    if (r < vm->gen1_min)
+      vm->gen1_min = r;
+    if (end > vm->gen1_max && end <= vm->long_end)
+      vm->gen1_max = end;
+  }
   vm->heap[r] = MK_HDR (sz, cls, kind, AN_GEN1, col, 0u, 0u);
-  zero_payload (vm, r, sz);
+  if (sz == 4u && r + 4u < vm->heap_words)
+  {
+    vm->heap[r + 1u] = 0u;
+    vm->heap[r + 2u] = 0u;
+    vm->heap[r + 3u] = 0u;
+    vm->heap[r + 4u] = 0u;
+  }
+  else
+  {
+    zero_payload (vm, r, sz);
+  }
   vm->live_objs++;
+  vm->live_words += sz + 1u;
   return r;
 }
 
@@ -996,25 +1060,29 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
   if (payload_words > AN_MAX_OBJ_WORDS || payload_words >= vm->long_end)
     return 0u;
 
-  /* Incremental GC pacing: advance active cycle by a bounded step, or
-   * start a new incremental cycle when allocation budget threshold hits. */
-  vm->alloc_since_gc++;
-  if (vm->gc_phase != AN_GC_IDLE)
+  /* OBG fast path first: pop directly from cache_free[] without triggering GC
+   * while total free words (cached free slots + bump tail) stay above the
+   * low-water mark (~33% of long heap).  Once an incremental cycle is active,
+   * pace work so it finishes cleanly before the runway runs out. */
   {
-    an_gc_step (vm, AN_GC_STEP_WORK);
-  }
-  else if (vm->alloc_since_gc >= AN_GC_TRIG_ALLOCS)
-  {
-    uint32_t rem_words
-      = (vm->long_end > vm->bump_cur) ? (vm->long_end - vm->bump_cur) : 0u;
-    if (rem_words < vm->long_end / 2u)
+    uint32_t free_words = (vm->long_end > vm->live_words + 1u)
+                            ? (vm->long_end - 1u - vm->live_words)
+                            : 0u;
+    if (vm->gc_phase != AN_GC_IDLE)
+    {
+      uint32_t work = AN_GC_STEP_WORK;
+      if (vm->gc_major || free_words < vm->long_end / 8u)
+      {
+        work = 16u + (vm->live_objs >> 8);
+        if (work > 64u)
+          work = 64u;
+      }
+      an_gc_step (vm, work);
+    }
+    else if (free_words < vm->long_end / 5u)
     {
       gc_start (vm, false);
       an_gc_step (vm, AN_GC_STEP_WORK);
-    }
-    else
-    {
-      vm->alloc_since_gc = 0u;
     }
   }
 

@@ -414,9 +414,13 @@ typedef struct an_vm
   uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
   bool gc_major;
   uint32_t sweep_cur;
+  uint32_t sweep_end;
+  uint32_t gen1_min;
+  uint32_t gen1_max;
   uint32_t alloc_since_gc;
   uint32_t minor_since_major;
   uint32_t live_objs;
+  uint32_t live_words;
   uint32_t gc_minor_count;
   uint32_t gc_major_count;
   /* invocation scratch region telemetry & cursor */

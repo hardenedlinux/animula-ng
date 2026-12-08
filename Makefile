@@ -124,6 +124,14 @@ $(BUILD)/test-boom: $(CORE_OBJS) $(BUILD)/tests/test_boom.o
 $(BUILD)/test-gc: $(CORE_OBJS) $(BUILD)/tests/test_gc_obg.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
+$(BUILD)/bench-gc: $(CORE_OBJS) $(BUILD)/tests/bench_gc.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+bench-gc:
+	$(MAKE) build/linux/animula-vm build/linux/bench-gc
+	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/animula-vm build/linux-obg/bench-gc
+	sh tests/bench-gc.sh
+
 $(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h core/heap_ms.c core/heap_obg.c vos/vos.h vos/vos_types.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(VOS_DEF) $(SBL_INC) -c -o $@ $<
