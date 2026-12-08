@@ -52,6 +52,30 @@
 #define AN_MAX_LEARN (16u << 20) /* learning-state region bytes */
 #define AN_MAX_LEARN_OBJS 256u   /* max declared learning objects per lef */
 
+/* GC backend limits. Default GC is classic non-moving mark-sweep; opt in to
+ * experimental OBG-NG real-time GC with -DAN_GC_OBG (make GC=obg). */
+#if defined(AN_GC_OBG)
+/* 16..20 payload-size bits (256 KB .. 4 MB max single object), configurable
+ * 1 bit at a time by borrowing from the 4 reserved header bits. */
+#ifndef AN_HDR_SIZE_BITS
+#define AN_HDR_SIZE_BITS 16u
+#endif
+_Static_assert (AN_HDR_SIZE_BITS >= 16u && AN_HDR_SIZE_BITS <= 20u,
+                "AN_HDR_SIZE_BITS must be in 16..20");
+#define AN_HDR_RSV_BITS (20u - AN_HDR_SIZE_BITS)
+#define AN_OBG_CLASSES 8u
+#define AN_MAX_OBJ_WORDS ((1u << AN_HDR_SIZE_BITS) - 1u)
+#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS * 4u)
+#define AN_GC_REM_CAP 128u
+#define AN_GC_STEP_WORK 8u
+#define AN_GC_MAJOR_EVERY 8u
+#define AN_GC_TRIG_ALLOCS 64u
+#define AN_SCRATCH_PROMOTE_CAP 48u
+#else
+#define AN_MAX_OBJ_WORDS 0x00FFFFFFu
+#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS * 4u)
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Status codes.  The core never aborts: every failure is a status.      */
 /* ------------------------------------------------------------------ */
@@ -330,10 +354,11 @@ typedef struct an_model_info
 
 typedef struct an_config
 {
-  uint32_t stack_slots; /* VM stack size in slots */
-  uint32_t heap_bytes;  /* GC heap size */
-  uint32_t depth_limit; /* call depth */
-  uint64_t budget;      /* instruction budget per run; 0 = unlimited */
+  uint32_t stack_slots;   /* VM stack size in slots */
+  uint32_t heap_bytes;    /* OBG long-lived GC heap size */
+  uint32_t scratch_bytes; /* optional per-invocation scratch region (0 = off) */
+  uint32_t depth_limit;   /* call depth */
+  uint64_t budget;        /* instruction budget per run; 0 = unlimited */
   an_tier tier;
 } an_config;
 
@@ -377,7 +402,31 @@ typedef struct an_vm
   /* heap */
   uint32_t *heap;
   uint32_t heap_words;
+#if defined(AN_GC_OBG)
+  /* Experimental OBG-NG: [1 .. long_end) = OBG caches + bump reservoir;
+   * [long_end .. heap_words) = optional per-invocation scratch region. */
+  uint32_t long_end;
+  uint32_t bump_cur;
+  uint32_t cache_free[AN_OBG_CLASSES];
+  uint32_t rem_set[AN_GC_REM_CAP];
+  uint32_t rem_count;
+  bool rem_overflow;
+  uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
+  bool gc_major;
+  uint32_t sweep_cur;
+  uint32_t alloc_since_gc;
+  uint32_t minor_since_major;
+  uint32_t live_objs;
+  uint32_t gc_minor_count;
+  uint32_t gc_major_count;
+  /* invocation scratch region telemetry & cursor */
+  uint32_t scratch_top;
+  uint32_t scratch_peak_words;
+  uint32_t scratch_oom_count;
+  bool scratch_active;
+#else
   uint32_t free_head;
+#endif
   uint32_t mark_stack[AN_MARK_STACK];
   uint32_t mark_sp;
   bool mark_overflow;
@@ -572,8 +621,19 @@ void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num);
 #define AN_HK_FLOAT2 5u /* inexact complex */
 
 an_status an_heap_init (an_vm *vm, uint32_t bytes);
+an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
+                           uint32_t scratch_bytes);
 uint32_t an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words);
 void an_gc (an_vm *vm);
+#if defined(AN_GC_OBG)
+void an_gc_minor (an_vm *vm);
+void an_gc_major (an_vm *vm);
+void an_gc_step (an_vm *vm, uint32_t work_budget);
+void an_heap_mark_perm (an_vm *vm, uint32_t ref);
+uint32_t an_heap_live_objs (const an_vm *vm);
+void an_scratch_begin (an_vm *vm);
+an_status an_scratch_end (an_vm *vm, an_obj *ret);
+#endif
 uint32_t an_heap_size (const an_vm *vm, uint32_t ref);
 an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t slot);
 void an_heap_set (an_vm *vm, uint32_t ref, uint32_t slot, an_obj o);

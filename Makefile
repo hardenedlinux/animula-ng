@@ -62,13 +62,23 @@ SBL_SRC  += sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c \
 endif
 SBL_INC  := -Isonicboom-lite/include -Isonicboom-lite/src
 
+# GC backend: ms (default classic mark-sweep) or obg (experimental OBG-NG).
+GC ?= ms
+GC_DEF :=
+ifeq ($(GC),obg)
+GC_DEF += -DAN_GC_OBG
+endif
+ifdef AN_HDR_SIZE_BITS
+GC_DEF += -DAN_HDR_SIZE_BITS=$(AN_HDR_SIZE_BITS)u
+endif
+
 ifeq ($(VOS),linux)
 VOS_SRC  := vos/linux/vos_linux.c
-VOS_DEF  := $(SIG_DEF) $(MODEL_DEF)
+VOS_DEF  := $(SIG_DEF) $(MODEL_DEF) $(GC_DEF)
 CORPUS    = tests/run-corpus.sh $(1) full
 else ifeq ($(VOS),boom-um)
 VOS_SRC  := vos/boom-um/vos_boom_um.c vos/boom/boom_pool.c
-VOS_DEF  := -DAN_KERNEL -DAN_VOS_BOOM_UM $(SIG_DEF) $(MODEL_DEF)
+VOS_DEF  := -DAN_KERNEL -DAN_VOS_BOOM_UM $(SIG_DEF) $(MODEL_DEF) $(GC_DEF)
 CORPUS    = true
 else
 $(error unknown VOS '$(VOS)' (linux, boom-um; the module is 'make kmod'))
@@ -91,6 +101,7 @@ boomctl: $(BOOMCTL_BIN)
 
 $(BUILD)/animula-vm: $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	@if [ -x "$@" ]; then ./"$@" --info || true; fi
 
 $(SIGN_BIN): $(SIGN_OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
@@ -110,7 +121,10 @@ build/sign$(SUFFIX)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h vos/
 $(BUILD)/test-boom: $(CORE_OBJS) $(BUILD)/tests/test_boom.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
-$(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h vos/vos.h vos/vos_types.h
+$(BUILD)/test-gc: $(CORE_OBJS) $(BUILD)/tests/test_gc_obg.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h core/heap_ms.c core/heap_obg.c vos/vos.h vos/vos_types.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(VOS_DEF) $(SBL_INC) -c -o $@ $<
 
@@ -144,6 +158,10 @@ test: all sign-tool
 	tests/run-sig.sh build/boom-um/animula-vm $(SIGN_BIN)
 	$(MAKE) VOS=boom-um build/boom-um/test-boom
 	build/boom-um/test-boom
+	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/animula-vm build/linux-obg/test-gc
+	$(call CORPUS,build/linux-obg/animula-vm)
+	tests/run-kernel.sh build/linux-obg/animula-vm
+	build/linux-obg/test-gc
 
 test-switch:
 	$(MAKE) SUFFIX=-switch DISPATCH=-DAN_DISPATCH_SWITCH
@@ -157,6 +175,10 @@ asan:
 	$(call CORPUS,build/$(VOS)-asan/animula-vm)
 	tests/run-kernel.sh build/$(VOS)-asan/animula-vm
 	tests/run-sig.sh build/$(VOS)-asan/animula-vm build/sign-asan/animula-sign
+	$(MAKE) GC=obg SUFFIX=-obg-asan ENABLE_SIG=1 CC=clang \
+	  CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
+	  build/$(VOS)-obg-asan/test-gc
+	build/$(VOS)-obg-asan/test-gc
 
 ubsan:
 	$(MAKE) SUFFIX=-ubsan ENABLE_SIG=1 CC=clang \
@@ -165,6 +187,10 @@ ubsan:
 	$(call CORPUS,build/$(VOS)-ubsan/animula-vm)
 	tests/run-kernel.sh build/$(VOS)-ubsan/animula-vm
 	tests/run-sig.sh build/$(VOS)-ubsan/animula-vm build/sign-ubsan/animula-sign
+	$(MAKE) GC=obg SUFFIX=-obg-ubsan ENABLE_SIG=1 CC=clang \
+	  CFLAGS="-O1 -g -fsanitize=undefined,integer -fno-sanitize-recover=all" \
+	  build/$(VOS)-obg-ubsan/test-gc
+	build/$(VOS)-obg-ubsan/test-gc
 
 # ---------------------------------------------------------------- fuzz
 FUZZ_FLAGS := -O1 -g -fsanitize=fuzzer,address,undefined -std=gnu11 $(SEMFLAGS)
@@ -200,7 +226,8 @@ cbmc:
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build
 kmod:
-	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom ANIMULA_ROOT=$(CURDIR) \
+	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom ANIMULA_ROOT=$(CURDIR) GC=$(GC) \
+	  $(if $(AN_HDR_SIZE_BITS),AN_HDR_SIZE_BITS=$(AN_HDR_SIZE_BITS)) \
 	  $(if $(BOOM_KEYS),BOOM_KEYS=$(BOOM_KEYS)) modules
 	@if [ -z "$(BOOM_KEYS)" ]; then \
 	  echo ""; \

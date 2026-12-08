@@ -14,6 +14,12 @@ SBL_INC := -I$(src)/../../sonicboom-lite/include
 # (no computed-goto indirect jumps in the kernel: retpoline / IBT / objtool).
 ccflags-y := -DAN_KERNEL -DAN_SIG -DAN_MODEL -DAN_DISPATCH_SWITCH \
              -I$(src)/../.. $(SBL_INC)
+ifeq ($(GC),obg)
+ccflags-y += -DAN_GC_OBG
+endif
+ifdef AN_HDR_SIZE_BITS
+ccflags-y += -DAN_HDR_SIZE_BITS=$(AN_HDR_SIZE_BITS)u
+endif
 ifdef BOOM_KEYS
 ccflags-y += -DBOOM_KEYS_INCLUDE=\"$(BOOM_KEYS)\"
 endif

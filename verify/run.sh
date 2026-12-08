@@ -46,7 +46,7 @@ CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
 SMALL_CSEXP=(-DAN_CSEXP_NODES=8u -DAN_CSEXP_DEPTH=4u)
 
 ALL_JOBS=(cbmc:decode cbmc:header cbmc:csexp cbmc:meta cbmc:pool cbmc:sbl
-          eva:csexp eva:load eva:learn eva:heap eva:sig eva:model eva:kern)
+          eva:csexp eva:load eva:learn eva:heap eva:heap-obg eva:sig eva:model eva:kern)
 # not part of "all": the interpreter does not finish in reasonable time at
 # EVA_PRECISION=1; run it by name with a large TIMEOUT
 SLOW_JOBS=(eva:interp)
@@ -62,7 +62,8 @@ describe () {
     eva:csexp)   echo "s-expression parser on unknown input" ;;
     eva:load)    echo "loader + verifier + IR translation on an unknown lef" ;;
     eva:learn)   echo "learning-state helpers, unknown arguments, forged handles" ;;
-    eva:heap)    echo "GC heap: unknown allocations, roots and collections" ;;
+    eva:heap)    echo "GC heap (default mark-sweep): unknown allocations, roots and collections" ;;
+    eva:heap-obg) echo "GC heap (experimental OBG-NG): caches, write barriers, incremental GC, scratch" ;;
     eva:sig)     echo "SPHINCS+-BLAKE2s-128s signature verifier on unknown input" ;;
     eva:model)   echo "read-only model slot, SBLP v2 plan verifier, and model helpers (145..149)" ;;
     eva:kern)    echo "SBLP v2 Qwen2.5-0.5B fixed-point scalar kernels on unknown inputs" ;;
@@ -119,6 +120,9 @@ job_cmd () {
     eva:heap)
       CMD=("${eva[@]}" "${cpp[@]}"
            verify/eva/heap.c core/heap.c verify/vos_stub.c) ;;
+    eva:heap-obg)
+      CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DAN_GC_OBG
+           verify/eva/heap_obg.c core/heap.c verify/vos_stub.c) ;;
     eva:sig)
       CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:140
            verify/eva/sig.c core/sig.c core/heap.c sonicboom-lite/src/blake2s.c

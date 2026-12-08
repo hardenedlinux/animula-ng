@@ -1,0 +1,1316 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Experimental OBG-NG GC backend (opt-in via -DAN_GC_OBG / make GC=obg).
+ * Included by core/heap.c when AN_GC_OBG is defined.
+ *
+ * One fixed uint32_t arena partitioned into:
+ *   [1 .. long_end)         : Object-Based Generational (OBG) long-lived heap
+ *                             with intrusive per-class cache free-lists,
+ *                             two-level safe generations (GEN1 / GEN2 / PERM),
+ *                             and incremental bounded-step tri-color GC.
+ *   [long_end .. heap_words): optional per-invocation scratch region (bump
+ *                             pointer, O(1) reset, fail-closed on full,
+ *                             iterative escape promotion to long heap).
+ *
+ * 32-bit block header layout (configurable AN_HDR_SIZE_BITS in 16..20):
+ *   bits 0..(S-1)    : size     (payload words, default 16b = 65535 = ~256 KB)
+ *   bits S..(S+2)    : cls      (cache class 0..7)
+ *   bits (S+3)..(S+5): kind     (AN_HK_*, 0..7)
+ *   bits (S+6)..(S+7): gen      (0=FREE, 1=GEN1, 2=GEN2, 3=PERM)
+ *   bits (S+8)..(S+9): color    (0=WHITE, 1=GRAY, 2=BLACK)
+ *   bit  (S+10)      : rem      (1 if recorded in old->young remembered set)
+ *   bit  (S+11)      : region   (0=LONG, 1=SCRATCH)
+ *   bits (S+12)..31  : reserved (20 - S bits, always 0)
+ *
+ * Zero runtime os_malloc/os_free, zero recursion, zero C generics.
+ */
+
+#define HDR_SIZE_MASK AN_MAX_OBJ_WORDS
+#define HDR_CLS_SHIFT AN_HDR_SIZE_BITS
+#define HDR_KIND_SHIFT (AN_HDR_SIZE_BITS + 3u)
+#define HDR_GEN_SHIFT (AN_HDR_SIZE_BITS + 6u)
+#define HDR_COL_SHIFT (AN_HDR_SIZE_BITS + 8u)
+#define HDR_REM (1u << (AN_HDR_SIZE_BITS + 10u))
+#define HDR_SCRATCH (1u << (AN_HDR_SIZE_BITS + 11u))
+#define HDR_GEN_MASK (0x3u << HDR_GEN_SHIFT)
+#define HDR_COL_MASK (0x3u << HDR_COL_SHIFT)
+
+#define HDR_SIZE(h) ((h) & HDR_SIZE_MASK)
+#define HDR_CLS(h) (((h) >> HDR_CLS_SHIFT) & 0x7u)
+#define HDR_KIND(h) (((h) >> HDR_KIND_SHIFT) & 0x7u)
+#define HDR_GEN(h) (((h) >> HDR_GEN_SHIFT) & 0x3u)
+#define HDR_COLOR(h) (((h) >> HDR_COL_SHIFT) & 0x3u)
+
+#define AN_GEN_FREE 0u
+#define AN_GEN1 1u
+#define AN_GEN2 2u
+#define AN_GEN_PERM 3u
+
+#define AN_COL_WHITE 0u
+#define AN_COL_GRAY 1u
+#define AN_COL_BLACK 2u
+
+#define AN_GC_IDLE 0u
+#define AN_GC_MARK 1u
+#define AN_GC_SWEEP 2u
+
+#define MK_HDR(size, cls, kind, gen, col, rem, scr)                       \
+  (((uint32_t)(size) & HDR_SIZE_MASK)                                     \
+   | (((uint32_t)(cls) & 0x7u) << HDR_CLS_SHIFT)                          \
+   | (((uint32_t)(kind) & 0x7u) << HDR_KIND_SHIFT)                        \
+   | (((uint32_t)(gen) & 0x3u) << HDR_GEN_SHIFT)                          \
+   | (((uint32_t)(col) & 0x3u) << HDR_COL_SHIFT) | ((rem) ? HDR_REM : 0u) \
+   | ((scr) ? HDR_SCRATCH : 0u))
+
+#define SET_COLOR(h, col) \
+  (((h) & ~HDR_COL_MASK) | (((uint32_t)(col) & 0x3u) << HDR_COL_SHIFT))
+#define SET_GEN(h, gen) \
+  (((h) & ~HDR_GEN_MASK) | (((uint32_t)(gen) & 0x3u) << HDR_GEN_SHIFT))
+
+/* Payload word capacity for fixed classes 0..6 (cls 7 = large variable). */
+static const uint32_t cls_words_tab[AN_OBG_CLASSES]
+  = {4u, 8u, 16u, 32u, 64u, 128u, 256u, 0u};
+
+static const uint32_t cls_batch_tab[AN_OBG_CLASSES]
+  = {16u, 8u, 8u, 4u, 2u, 2u, 1u, 1u};
+
+static uint32_t class_for_words (uint32_t payload_words)
+{
+  if (payload_words <= 4u)
+    return 0u;
+  if (payload_words <= 8u)
+    return 1u;
+  if (payload_words <= 16u)
+    return 2u;
+  if (payload_words <= 32u)
+    return 3u;
+  if (payload_words <= 64u)
+    return 4u;
+  if (payload_words <= 128u)
+    return 5u;
+  if (payload_words <= 256u)
+    return 6u;
+  return 7u;
+}
+
+static bool valid_ref (const an_vm *vm, uint32_t ref)
+{
+  uint32_t h;
+  if (vm->heap == NULL || ref == 0u || ref >= vm->heap_words)
+    return false;
+  h = vm->heap[ref];
+  return HDR_SIZE (h) < vm->heap_words - ref;
+}
+
+/* Forward declarations for write barrier and promotion. */
+static void shade_ref (an_vm *vm, uint32_t ref);
+static void rem_record (an_vm *vm, uint32_t parent);
+static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words);
+static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st);
+
+/* ---------------------------------------------------------------- */
+/* Initialization & Accessors                                        */
+/* ---------------------------------------------------------------- */
+
+static void refill_cache (an_vm *vm, uint32_t cls)
+{
+  uint32_t sw, stride, batch, k;
+  if (cls >= 7u)
+    return;
+  sw = cls_words_tab[cls];
+  stride = sw + 1u;
+  batch = cls_batch_tab[cls];
+  /*@ loop variant batch - k; */
+  for (k = 0u; k < batch; k++)
+  {
+    uint32_t r = vm->bump_cur;
+    if (r >= vm->long_end || vm->long_end - r < stride)
+      break;
+    vm->bump_cur = r + stride;
+    vm->heap[r]
+      = MK_HDR (sw, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
+    if (r + 1u < vm->heap_words)
+      vm->heap[r + 1u] = vm->cache_free[cls];
+    vm->cache_free[cls] = r;
+  }
+}
+
+an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
+                           uint32_t scratch_bytes)
+{
+  uint32_t long_words = long_bytes / 4u;
+  uint32_t scratch_words = scratch_bytes / 4u;
+  uint32_t total_words;
+  uint32_t i;
+
+  if (long_words < 16u)
+    return AN_E_NOMEM;
+  if (long_words > (1u << 26))
+    long_words = (1u << 26);
+  if (scratch_words > (1u << 24))
+    scratch_words = (1u << 24);
+  total_words = long_words + scratch_words;
+
+  vm->heap = (uint32_t *)os_malloc ((size_t)total_words * 4u);
+  if (vm->heap == NULL)
+    return AN_E_NOMEM;
+  an_memset (vm->heap, 0, (size_t)total_words * 4u);
+
+  vm->heap_words = total_words;
+  vm->long_end = long_words;
+  vm->bump_cur = 1u;
+  /*@ loop variant AN_OBG_CLASSES - i; */
+  for (i = 0u; i < AN_OBG_CLASSES; i++)
+    vm->cache_free[i] = 0u;
+
+  vm->mark_sp = 0u;
+  vm->mark_overflow = false;
+  vm->rem_count = 0u;
+  vm->rem_overflow = false;
+  vm->gc_phase = AN_GC_IDLE;
+  vm->gc_major = false;
+  vm->sweep_cur = 1u;
+  vm->alloc_since_gc = 0u;
+  vm->minor_since_major = 0u;
+  vm->live_objs = 0u;
+  vm->gc_count = 0u;
+  vm->gc_minor_count = 0u;
+  vm->gc_major_count = 0u;
+
+  vm->scratch_top = long_words;
+  vm->scratch_peak_words = 0u;
+  vm->scratch_oom_count = 0u;
+  vm->scratch_active = false;
+  vm->nroots = 0u;
+
+  /* Pre-warm cls 0 (Pair cache) with one small batch if arena has room. */
+  if (long_words >= 64u)
+    refill_cache (vm, 0u);
+  return AN_OK;
+}
+
+an_status an_heap_init (an_vm *vm, uint32_t bytes)
+{
+  return an_heap_init_ex (vm, bytes, 0u);
+}
+
+uint32_t an_heap_size (const an_vm *vm, uint32_t ref)
+{
+  if (!valid_ref (vm, ref))
+    return 0u;
+  return HDR_SIZE (vm->heap[ref]);
+}
+
+uint32_t an_heap_live_objs (const an_vm *vm)
+{
+  return vm->live_objs;
+}
+
+void an_heap_mark_perm (an_vm *vm, uint32_t ref)
+{
+  uint32_t h;
+  if (!valid_ref (vm, ref) || ref >= vm->long_end)
+    return;
+  h = vm->heap[ref];
+  if (HDR_GEN (h) == AN_GEN_FREE)
+    return;
+  vm->heap[ref] = SET_GEN (h, AN_GEN_PERM);
+}
+
+an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
+{
+  uint32_t sz, idx;
+  if (!valid_ref (vm, ref))
+    return an_unspec ();
+  sz = HDR_SIZE (vm->heap[ref]);
+  if (w > sz || sz - w < 2u || ref >= vm->heap_words - 1u)
+    return an_unspec ();
+  idx = ref + 1u + w;
+  if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+    return an_unspec ();
+  return load_obj (&vm->heap[idx]);
+}
+
+void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
+{
+  uint32_t h, sz, idx;
+  if (!valid_ref (vm, ref))
+    return;
+  h = vm->heap[ref];
+  sz = HDR_SIZE (h);
+  if (w > sz || sz - w < 2u || ref >= vm->heap_words - 1u)
+    return;
+  idx = ref + 1u + w;
+  if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+    return;
+
+  /* Write barrier when mutating a LONG heap object. */
+  if ((h & HDR_SCRATCH) == 0u && ref < vm->long_end)
+  {
+    bool is_ref = an_is_heap_type (o.t) || (o.t == AN_T_FRAME2 && o.v != 0u);
+    if (is_ref && valid_ref (vm, o.v))
+    {
+      /* Escape promotion: LONG parent storing a SCRATCH child. */
+      if (o.v >= vm->long_end)
+      {
+        an_status pst = AN_OK;
+        o = promote_obj (vm, o, &pst);
+        if (pst != AN_OK)
+        {
+          vm->status = pst;
+          return;
+        }
+        /* Re-read parent header after potential GC during promotion. */
+        h = vm->heap[ref];
+      }
+      if (o.v != 0u && o.v < vm->long_end)
+      {
+        uint32_t pgen = HDR_GEN (h);
+        uint32_t ch = vm->heap[o.v];
+        uint32_t cgen = HDR_GEN (ch);
+        /* Generational barrier: GEN2/PERM parent -> GEN1 child. */
+        if ((pgen == AN_GEN2 || pgen == AN_GEN_PERM) && cgen == AN_GEN1)
+          rem_record (vm, ref);
+        /* Incremental tri-color barrier during MARK phase. */
+        if (vm->gc_phase == AN_GC_MARK)
+        {
+          if (vm->gc_major)
+          {
+            if (HDR_COLOR (h) == AN_COL_BLACK && HDR_COLOR (ch) == AN_COL_WHITE)
+              shade_ref (vm, o.v);
+          }
+          else
+          {
+            /* In Minor GC, GEN2/PERM parents act as BLACK. */
+            if ((pgen == AN_GEN2 || pgen == AN_GEN_PERM
+                 || HDR_COLOR (h) == AN_COL_BLACK)
+                && cgen == AN_GEN1 && HDR_COLOR (ch) == AN_COL_WHITE)
+              shade_ref (vm, o.v);
+          }
+        }
+      }
+    }
+  }
+  store_obj (&vm->heap[idx], o);
+}
+
+uint32_t an_heap_word (const an_vm *vm, uint32_t ref, uint32_t w)
+{
+  uint32_t sz, idx;
+  if (!valid_ref (vm, ref))
+    return 0u;
+  sz = HDR_SIZE (vm->heap[ref]);
+  if (w >= sz || ref >= vm->heap_words - 1u)
+    return 0u;
+  idx = ref + 1u + w;
+  if (idx >= vm->heap_words)
+    return 0u;
+  return vm->heap[idx];
+}
+
+void an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
+{
+  uint32_t sz, idx;
+  if (!valid_ref (vm, ref))
+    return;
+  sz = HDR_SIZE (vm->heap[ref]);
+  if (w >= sz || ref >= vm->heap_words - 1u)
+    return;
+  idx = ref + 1u + w;
+  if (idx >= vm->heap_words)
+    return;
+  vm->heap[idx] = val;
+}
+
+uint8_t an_heap_byte (const an_vm *vm, uint32_t ref, uint32_t i)
+{
+  uint32_t w = 1u + i / 4u;
+  uint32_t word = an_heap_word (vm, ref, w);
+  return (uint8_t)((word >> ((i % 4u) * 8u)) & 0xFFu);
+}
+
+void an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t i, uint8_t b)
+{
+  uint32_t w = 1u + i / 4u;
+  uint32_t shift = (i % 4u) * 8u;
+  uint32_t word = an_heap_word (vm, ref, w);
+  word = (word & ~(0xFFu << shift)) | ((uint32_t)b << shift);
+  an_heap_set_word (vm, ref, w, word);
+}
+
+bool an_push_root (an_vm *vm, an_obj o)
+{
+  if (vm->nroots >= AN_TMP_ROOTS)
+    return false;
+  vm->roots[vm->nroots++] = o;
+  return true;
+}
+
+void an_pop_roots (an_vm *vm, uint32_t n)
+{
+  vm->nroots = (n > vm->nroots) ? 0u : vm->nroots - n;
+}
+
+/* ---------------------------------------------------------------- */
+/* Incremental Generational Tri-Color Mark & OBG Cache Sweep         */
+/* ---------------------------------------------------------------- */
+
+static void rem_record (an_vm *vm, uint32_t parent)
+{
+  uint32_t h;
+  if (parent == 0u || parent >= vm->long_end)
+    return;
+  h = vm->heap[parent];
+  if ((h & HDR_REM) != 0u)
+    return;
+  if (vm->rem_count < AN_GC_REM_CAP)
+  {
+    vm->heap[parent] = h | HDR_REM;
+    vm->rem_set[vm->rem_count++] = parent;
+  }
+  else
+  {
+    vm->rem_overflow = true;
+  }
+}
+
+static void shade_ref (an_vm *vm, uint32_t ref)
+{
+  uint32_t h, gen;
+  if (ref == 0u || ref >= vm->long_end || !valid_ref (vm, ref))
+    return;
+  h = vm->heap[ref];
+  gen = HDR_GEN (h);
+  if (gen == AN_GEN_FREE)
+    return;
+  if (!vm->gc_major && gen != AN_GEN1)
+    return;
+  if (HDR_COLOR (h) != AN_COL_WHITE)
+    return;
+  vm->heap[ref] = SET_COLOR (h, AN_COL_GRAY);
+  if (vm->mark_sp < AN_MARK_STACK)
+    vm->mark_stack[vm->mark_sp++] = ref;
+  else
+    vm->mark_overflow = true;
+}
+
+static void shade_obj (an_vm *vm, an_obj o)
+{
+  if (an_is_heap_type (o.t))
+    shade_ref (vm, o.v);
+  else if (o.t == AN_T_FRAME2 && o.v != 0u)
+    shade_ref (vm, o.v);
+}
+
+static void scan_children (an_vm *vm, uint32_t ref)
+{
+  uint32_t h, size, kind, avail, w;
+  if (ref == 0u || ref >= vm->heap_words)
+    return;
+  h = vm->heap[ref];
+  size = HDR_SIZE (h);
+  kind = HDR_KIND (h);
+  avail = vm->heap_words - ref - 1u;
+  if (size > avail)
+    size = avail;
+
+  switch (kind)
+  {
+  case AN_HK_PAIR:
+  case AN_HK_VECTOR:
+    /*@ loop variant size - w; */
+    for (w = 0u; w + 2u <= size; w += 2u)
+    {
+      uint32_t idx = ref + 1u + w;
+      if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+        break;
+      shade_obj (vm, load_obj (&vm->heap[idx]));
+    }
+    break;
+  case AN_HK_CLOSURE:
+  {
+    uint32_t info = (size > AN_CLO_W_INFO && ref + 1u < vm->heap_words)
+                      ? vm->heap[ref + 1u]
+                      : 0u;
+    uint32_t env = info & 0xFFu;
+    uint32_t i;
+    if (size > AN_CLO_W_SCLO && ref + 1u + AN_CLO_W_SCLO < vm->heap_words)
+      shade_ref (vm, vm->heap[ref + 1u + AN_CLO_W_SCLO]);
+    /*@ loop variant env - i; */
+    for (i = 0u; i < env; i++)
+    {
+      uint32_t at = AN_CLO_W_ENV + 2u * i;
+      uint32_t idx;
+      if (at + 2u > size)
+        break;
+      idx = ref + 1u + at;
+      if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+        break;
+      shade_obj (vm, load_obj (&vm->heap[idx]));
+    }
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+static void shade_roots (an_vm *vm)
+{
+  uint32_t i;
+  if (vm->stack != NULL)
+  {
+    uint32_t lim = (vm->sp < vm->stack_cap) ? vm->sp : vm->stack_cap;
+    /*@ loop variant lim - i; */
+    for (i = 0u; i < lim; i++)
+      shade_obj (vm, vm->stack[i]);
+  }
+  if (vm->globals != NULL && vm->prog != NULL)
+  {
+    /*@ loop variant vm->prog->nglobals - i; */
+    for (i = 0u; i < vm->prog->nglobals; i++)
+      shade_obj (vm, vm->globals[i]);
+  }
+  /*@ loop variant vm->nroots - i; */
+  for (i = 0u; i < vm->nroots && i < AN_TMP_ROOTS; i++)
+    shade_obj (vm, vm->roots[i]);
+  if (vm->clo != 0u)
+    shade_ref (vm, vm->clo);
+}
+
+static void shade_rem_set (an_vm *vm)
+{
+  uint32_t n = vm->rem_count;
+  uint32_t i;
+  vm->rem_count = 0u;
+  if (n > AN_GC_REM_CAP)
+    n = AN_GC_REM_CAP;
+  /*@ loop variant n - i; */
+  for (i = 0u; i < n; i++)
+  {
+    uint32_t p = vm->rem_set[i];
+    if (p != 0u && p < vm->long_end && valid_ref (vm, p))
+    {
+      uint32_t h = vm->heap[p];
+      vm->heap[p] = h & ~HDR_REM;
+      if (HDR_GEN (h) == AN_GEN2 || HDR_GEN (h) == AN_GEN_PERM)
+        scan_children (vm, p);
+    }
+  }
+}
+
+static void gc_start (an_vm *vm, bool major)
+{
+  if (vm->rem_overflow || vm->minor_since_major >= AN_GC_MAJOR_EVERY)
+    major = true;
+  vm->gc_major = major;
+  vm->gc_phase = AN_GC_MARK;
+  vm->mark_sp = 0u;
+  vm->mark_overflow = false;
+  vm->sweep_cur = 1u;
+  vm->alloc_since_gc = 0u;
+
+  shade_roots (vm);
+  if (!major)
+    shade_rem_set (vm);
+  else
+  {
+    /* Major GC scans everything from roots, so clear remembered set. */
+    uint32_t n
+      = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
+    uint32_t i;
+    /*@ loop variant n - i; */
+    for (i = 0u; i < n; i++)
+    {
+      uint32_t p = vm->rem_set[i];
+      if (p != 0u && p < vm->long_end)
+        vm->heap[p] &= ~HDR_REM;
+    }
+    vm->rem_count = 0u;
+  }
+}
+
+static void rescan_gray (an_vm *vm)
+{
+  uint32_t r = 1u;
+  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  /*@ loop variant lim - r; */
+  while (r < lim)
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t sz = HDR_SIZE (h);
+    if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
+    {
+      vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
+      scan_children (vm, r);
+    }
+    if (sz >= lim - r)
+      break;
+    r += sz + 1u;
+  }
+}
+
+static void drain_mark_all (an_vm *vm)
+{
+  uint32_t passes = 0u;
+  /*@ loop variant vm->long_end - passes; */
+  while (passes < vm->long_end)
+  {
+    uint32_t guard = vm->long_end;
+    /*@ loop variant guard; */
+    while (vm->mark_sp > 0u && guard > 0u)
+    {
+      uint32_t top = vm->mark_sp - 1u;
+      uint32_t r;
+      guard--;
+      if (top >= AN_MARK_STACK)
+      {
+        vm->mark_sp = 0u;
+        break;
+      }
+      vm->mark_sp = top;
+      r = vm->mark_stack[top];
+      if (r != 0u && r < vm->long_end)
+      {
+        uint32_t h = vm->heap[r];
+        if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
+        {
+          vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
+          scan_children (vm, r);
+        }
+      }
+    }
+    if (!vm->mark_overflow)
+      break;
+    vm->mark_overflow = false;
+    passes++;
+    rescan_gray (vm);
+  }
+}
+
+static void gc_mark_step (an_vm *vm, uint32_t budget)
+{
+  uint32_t done = 0u;
+  /*@ loop variant budget - done; */
+  while (done < budget && vm->mark_sp > 0u)
+  {
+    uint32_t top = vm->mark_sp - 1u;
+    uint32_t r;
+    done++;
+    if (top >= AN_MARK_STACK)
+    {
+      vm->mark_sp = 0u;
+      break;
+    }
+    vm->mark_sp = top;
+    r = vm->mark_stack[top];
+    if (r != 0u && r < vm->long_end)
+    {
+      uint32_t h = vm->heap[r];
+      if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
+      {
+        vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
+        scan_children (vm, r);
+      }
+    }
+  }
+
+  if (vm->mark_sp == 0u)
+  {
+    if (vm->mark_overflow)
+    {
+      vm->mark_overflow = false;
+      rescan_gray (vm);
+      if (vm->mark_sp > 0u || vm->mark_overflow)
+        return;
+    }
+    /* Atomic root re-check closes the stack-mutation window before sweep. */
+    shade_roots (vm);
+    if (!vm->gc_major && vm->rem_count > 0u)
+      shade_rem_set (vm);
+    drain_mark_all (vm);
+    vm->gc_phase = AN_GC_SWEEP;
+    vm->sweep_cur = 1u;
+  }
+}
+
+static void gc_sweep_step (an_vm *vm, uint32_t budget)
+{
+  uint32_t r = vm->sweep_cur;
+  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  uint32_t done = 0u;
+
+  /*@ loop variant lim - r; */
+  while (r < lim && done < budget)
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t sz = HDR_SIZE (h);
+    uint32_t cls = HDR_CLS (h);
+    uint32_t gen = HDR_GEN (h);
+    uint32_t col = HDR_COLOR (h);
+    uint32_t next = (sz < lim - r) ? (r + sz + 1u) : lim;
+
+    done++;
+    if (gen == AN_GEN_FREE)
+    {
+      /* Already on cache_free[cls]; skip. */
+    }
+    else if (gen == AN_GEN_PERM)
+    {
+      if (col != AN_COL_WHITE)
+        vm->heap[r] = SET_COLOR (h, AN_COL_WHITE);
+    }
+    else if (!vm->gc_major && gen == AN_GEN2)
+    {
+      if (col != AN_COL_WHITE)
+        vm->heap[r] = SET_COLOR (h, AN_COL_WHITE);
+    }
+    else if (col == AN_COL_BLACK)
+    {
+      /* Survived: promote GEN1 -> GEN2 and reset color to WHITE. */
+      uint32_t nh = SET_GEN (h, AN_GEN2);
+      nh = SET_COLOR (nh, AN_COL_WHITE);
+      vm->heap[r] = nh;
+    }
+    else
+    {
+      /* Dead: return directly to OBG class cache in O(1). */
+      if (cls < AN_OBG_CLASSES)
+      {
+        vm->heap[r]
+          = MK_HDR (sz, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
+        if (r + 1u < vm->heap_words)
+          vm->heap[r + 1u] = vm->cache_free[cls];
+        vm->cache_free[cls] = r;
+      }
+      if (vm->live_objs > 0u)
+        vm->live_objs--;
+    }
+    r = next;
+  }
+
+  vm->sweep_cur = r;
+  if (r >= lim)
+  {
+    vm->gc_phase = AN_GC_IDLE;
+    vm->gc_count++;
+    if (vm->gc_major)
+    {
+      vm->gc_major_count++;
+      vm->minor_since_major = 0u;
+      vm->rem_overflow = false;
+    }
+    else
+    {
+      vm->gc_minor_count++;
+      vm->minor_since_major++;
+    }
+  }
+}
+
+void an_gc_step (an_vm *vm, uint32_t work_budget)
+{
+  if (vm->heap == NULL || work_budget == 0u)
+    return;
+  if (vm->gc_phase == AN_GC_MARK)
+    gc_mark_step (vm, work_budget);
+  else if (vm->gc_phase == AN_GC_SWEEP)
+    gc_sweep_step (vm, work_budget);
+}
+
+static void gc_finish (an_vm *vm)
+{
+  uint32_t guard = vm->long_end + 8u;
+  /*@ loop variant guard; */
+  while (vm->gc_phase != AN_GC_IDLE && guard > 0u)
+  {
+    guard--;
+    if (vm->gc_phase == AN_GC_MARK)
+    {
+      drain_mark_all (vm);
+      shade_roots (vm);
+      if (!vm->gc_major && vm->rem_count > 0u)
+        shade_rem_set (vm);
+      drain_mark_all (vm);
+      vm->gc_phase = AN_GC_SWEEP;
+      vm->sweep_cur = 1u;
+    }
+    else if (vm->gc_phase == AN_GC_SWEEP)
+    {
+      gc_sweep_step (vm, vm->long_end);
+    }
+    else
+    {
+      vm->gc_phase = AN_GC_IDLE;
+    }
+  }
+}
+
+void an_gc_minor (an_vm *vm)
+{
+  if (vm->heap == NULL)
+    return;
+  if (vm->gc_phase != AN_GC_IDLE)
+    gc_finish (vm);
+  gc_start (vm, false);
+  gc_finish (vm);
+}
+
+void an_gc_major (an_vm *vm)
+{
+  if (vm->heap == NULL)
+    return;
+  if (vm->gc_phase != AN_GC_IDLE)
+    gc_finish (vm);
+  gc_start (vm, true);
+  gc_finish (vm);
+}
+
+void an_gc (an_vm *vm)
+{
+  an_gc_major (vm);
+}
+
+/* Emergency cross-class free-run coalescing (only invoked when bump_cur hits
+ * long_end AND Major GC still cannot satisfy a different size class).
+ * Non-moving: only merges contiguous FREE slots into larger FREE spans or
+ * pulls bump_cur back when the tail of the heap is free. */
+static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
+{
+  uint32_t i, r = 1u;
+  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  uint32_t last_live_end = 1u;
+
+  /* Rebuild all cache_free lists cleanly while coalescing adjacent FREE runs.
+   */
+  /*@ loop variant AN_OBG_CLASSES - i; */
+  for (i = 0u; i < AN_OBG_CLASSES; i++)
+    vm->cache_free[i] = 0u;
+
+  /*@ loop variant lim - r; */
+  while (r < lim)
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t sz = HDR_SIZE (h);
+    uint32_t next = (sz < lim - r) ? (r + sz + 1u) : lim;
+
+    if (HDR_GEN (h) != AN_GEN_FREE)
+    {
+      last_live_end = next;
+      r = next;
+      continue;
+    }
+    /* Absorb consecutive FREE blocks into [r .. run_end). */
+    {
+      uint32_t run_end = next;
+      /*@ loop variant lim - run_end; */
+      while (run_end < lim)
+      {
+        uint32_t nh = vm->heap[run_end];
+        uint32_t nsz = HDR_SIZE (nh);
+        if (HDR_GEN (nh) != AN_GEN_FREE)
+          break;
+        run_end = (nsz < lim - run_end) ? (run_end + nsz + 1u) : lim;
+      }
+      if (run_end >= lim)
+      {
+        /* Free run reaches the bump frontier: reclaim into bump reservoir. */
+        vm->bump_cur = r;
+        break;
+      }
+      /* Carve run [r .. run_end) starting with a slot for need_words if it
+       * fits, then re-bin the remainder by largest fitting cache class. */
+      {
+        uint32_t pos = r;
+        if (need_words > 0u && run_end - pos >= need_words + 1u)
+        {
+          uint32_t cls = class_for_words (need_words);
+          uint32_t sw = (cls < 7u) ? cls_words_tab[cls] : need_words;
+          if (sw <= AN_MAX_OBJ_WORDS && run_end - pos >= sw + 1u)
+          {
+            vm->heap[pos]
+              = MK_HDR (sw, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
+            if (pos + 1u < vm->heap_words)
+              vm->heap[pos + 1u] = vm->cache_free[cls];
+            vm->cache_free[cls] = pos;
+            pos += sw + 1u;
+            need_words = 0u;
+          }
+        }
+        /*@ loop variant run_end - pos; */
+        while (pos < run_end)
+        {
+          uint32_t rem = run_end - pos;
+          uint32_t sw, cls;
+          if (rem == 1u)
+          {
+            /* 1-word spacer: mark 0-payload FREE (unlinked, skipped by walk).
+             */
+            vm->heap[pos]
+              = MK_HDR (0u, 7u, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
+            pos++;
+            break;
+          }
+          sw = rem - 1u;
+          if (sw > AN_MAX_OBJ_WORDS)
+            sw = AN_MAX_OBJ_WORDS;
+          cls = class_for_words (sw);
+          if (cls < 7u && cls_words_tab[cls] > sw)
+          {
+            /* Pick the largest fixed class that fits <= sw, or cls 7 if < 4. */
+            if (cls > 0u)
+            {
+              cls--;
+              sw = cls_words_tab[cls];
+            }
+            else
+            {
+              cls = 7u;
+            }
+          }
+          else if (cls < 7u)
+          {
+            sw = cls_words_tab[cls];
+          }
+          vm->heap[pos]
+            = MK_HDR (sw, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
+          if (pos + 1u < vm->heap_words)
+            vm->heap[pos + 1u] = vm->cache_free[cls];
+          vm->cache_free[cls] = pos;
+          pos += sw + 1u;
+        }
+      }
+      r = run_end;
+    }
+  }
+  if (last_live_end < vm->bump_cur && r >= lim)
+    vm->bump_cur = last_live_end;
+}
+
+/* ---------------------------------------------------------------- */
+/* Allocation (OBG Fast Path + Large Overflow + Scratch Region)      */
+/* ---------------------------------------------------------------- */
+
+static void zero_payload (an_vm *vm, uint32_t ref, uint32_t n)
+{
+  uint32_t i;
+  /*@ loop variant n - i; */
+  for (i = 0u; i < n; i++)
+  {
+    uint32_t idx = ref + 1u + i;
+    if (idx >= vm->heap_words)
+      break;
+    vm->heap[idx] = 0u;
+  }
+}
+
+static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
+                                uint32_t cls, uint32_t kind)
+{
+  uint32_t col = AN_COL_WHITE;
+  if (vm->gc_phase == AN_GC_MARK)
+    col = AN_COL_BLACK;
+  else if (vm->gc_phase == AN_GC_SWEEP && r >= vm->sweep_cur)
+    col = AN_COL_BLACK;
+  vm->heap[r] = MK_HDR (sz, cls, kind, AN_GEN1, col, 0u, 0u);
+  zero_payload (vm, r, sz);
+  vm->live_objs++;
+  return r;
+}
+
+static uint32_t try_alloc_long (an_vm *vm, uint32_t kind, uint32_t req_words)
+{
+  uint32_t cls = class_for_words (req_words);
+
+  /* O(1) OBG cache fast path for classes 0..6. */
+  if (cls < 7u)
+  {
+    uint32_t r = vm->cache_free[cls];
+    if (r == 0u)
+    {
+      refill_cache (vm, cls);
+      r = vm->cache_free[cls];
+    }
+    if (r == 0u || r >= vm->long_end)
+      return 0u;
+    vm->cache_free[cls] = (r + 1u < vm->heap_words) ? vm->heap[r + 1u] : 0u;
+    return init_long_slot (vm, r, cls_words_tab[cls], cls, kind);
+  }
+
+  /* Large overflow class (cls 7): search free list, else carve from bump. */
+  {
+    uint32_t prev = 0u, cur = vm->cache_free[7];
+    uint32_t guard = vm->long_end;
+    /*@ loop variant guard; */
+    while (cur != 0u && guard > 0u)
+    {
+      uint32_t h, sz, next;
+      guard--;
+      if (cur >= vm->long_end)
+        break;
+      h = vm->heap[cur];
+      sz = HDR_SIZE (h);
+      next = (cur + 1u < vm->heap_words) ? vm->heap[cur + 1u] : 0u;
+      if (sz >= req_words)
+      {
+        uint32_t taken = req_words;
+        uint32_t repl = next;
+        if (sz >= req_words + 2u && cur + 1u + req_words < vm->long_end - 1u)
+        {
+          uint32_t rem = cur + 1u + req_words;
+          uint32_t rem_sz = sz - req_words - 1u;
+          vm->heap[rem] = MK_HDR (rem_sz, 7u, AN_HK_FREE, AN_GEN_FREE,
+                                  AN_COL_WHITE, 0u, 0u);
+          vm->heap[rem + 1u] = next;
+          repl = rem;
+        }
+        else
+        {
+          taken = sz;
+        }
+        if (prev == 0u)
+          vm->cache_free[7] = repl;
+        else if (prev + 1u < vm->heap_words)
+          vm->heap[prev + 1u] = repl;
+        return init_long_slot (vm, cur, taken, 7u, kind);
+      }
+      prev = cur;
+      cur = next;
+    }
+    if (vm->bump_cur < vm->long_end
+        && vm->long_end - vm->bump_cur >= req_words + 1u)
+    {
+      uint32_t r = vm->bump_cur;
+      vm->bump_cur = r + req_words + 1u;
+      return init_long_slot (vm, r, req_words, 7u, kind);
+    }
+  }
+  return 0u;
+}
+
+static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
+{
+  uint32_t r;
+  if (payload_words == 0u)
+    payload_words = 1u;
+  if (payload_words > AN_MAX_OBJ_WORDS || payload_words >= vm->long_end)
+    return 0u;
+
+  /* Incremental GC pacing: advance active cycle by a bounded step, or
+   * start a new incremental cycle when allocation budget threshold hits. */
+  vm->alloc_since_gc++;
+  if (vm->gc_phase != AN_GC_IDLE)
+  {
+    an_gc_step (vm, AN_GC_STEP_WORK);
+  }
+  else if (vm->alloc_since_gc >= AN_GC_TRIG_ALLOCS)
+  {
+    uint32_t rem_words
+      = (vm->long_end > vm->bump_cur) ? (vm->long_end - vm->bump_cur) : 0u;
+    if (rem_words < vm->long_end / 2u)
+    {
+      gc_start (vm, false);
+      an_gc_step (vm, AN_GC_STEP_WORK);
+    }
+    else
+    {
+      vm->alloc_since_gc = 0u;
+    }
+  }
+
+  r = try_alloc_long (vm, kind, payload_words);
+  if (r != 0u)
+    return r;
+
+  /* Slow path 1: finish any active cycle and retry. */
+  if (vm->gc_phase != AN_GC_IDLE)
+  {
+    bool was_major = vm->gc_major;
+    gc_finish (vm);
+    r = try_alloc_long (vm, kind, payload_words);
+    if (r != 0u)
+      return r;
+    if (was_major)
+    {
+      rebalance_free_runs (vm, payload_words);
+      return try_alloc_long (vm, kind, payload_words);
+    }
+  }
+
+  /* Slow path 2: run a full Major GC to guarantee dead GEN2 reclamation. */
+  an_gc_major (vm);
+  r = try_alloc_long (vm, kind, payload_words);
+  if (r != 0u)
+    return r;
+
+  /* Slow path 3: coalesce cross-class idle free runs (non-moving). */
+  rebalance_free_runs (vm, payload_words);
+  return try_alloc_long (vm, kind, payload_words);
+}
+
+static uint32_t alloc_scratch (an_vm *vm, uint32_t kind, uint32_t payload_words)
+{
+  uint32_t stride, r, used;
+  if (payload_words == 0u)
+    payload_words = 1u;
+  if (payload_words > AN_MAX_OBJ_WORDS)
+  {
+    vm->scratch_oom_count++;
+    return 0u;
+  }
+  stride = payload_words + 1u;
+  if (vm->scratch_top < vm->long_end || vm->scratch_top >= vm->heap_words
+      || vm->heap_words - vm->scratch_top < stride)
+  {
+    vm->scratch_oom_count++;
+    return 0u;
+  }
+  r = vm->scratch_top;
+  vm->scratch_top = r + stride;
+  used = vm->scratch_top - vm->long_end;
+  if (used > vm->scratch_peak_words)
+    vm->scratch_peak_words = used;
+  vm->heap[r] = MK_HDR (payload_words, 7u, kind, AN_GEN1, AN_COL_WHITE, 0u, 1u);
+  zero_payload (vm, r, payload_words);
+  return r;
+}
+
+uint32_t an_alloc (an_vm *vm, uint32_t kind, uint32_t payload_words)
+{
+  if (vm->heap == NULL)
+    return 0u;
+  if (vm->scratch_active)
+    return alloc_scratch (vm, kind, payload_words);
+  return alloc_long (vm, kind, payload_words);
+}
+
+/* ---------------------------------------------------------------- */
+/* Invocation Scratch Region & Iterative Escape Promotion (Route B)  */
+/* ---------------------------------------------------------------- */
+
+static uint32_t copy_scratch_node (an_vm *vm, uint32_t src,
+                                   uint32_t map_src[AN_SCRATCH_PROMOTE_CAP],
+                                   uint32_t map_dst[AN_SCRATCH_PROMOTE_CAP],
+                                   uint32_t *nmap,
+                                   uint32_t q[AN_SCRATCH_PROMOTE_CAP],
+                                   uint32_t *qtail, an_status *st)
+{
+  uint32_t mi, n = *nmap;
+  uint32_t ch, csz, ckind, ndst, lim, k;
+
+  if (src == 0u || src < vm->long_end || src >= vm->heap_words)
+    return src;
+  if (n > AN_SCRATCH_PROMOTE_CAP)
+    n = AN_SCRATCH_PROMOTE_CAP;
+  /*@ loop variant n - mi; */
+  for (mi = 0u; mi < n; mi++)
+  {
+    if (map_src[mi] == src)
+      return map_dst[mi];
+  }
+  if (*nmap >= AN_SCRATCH_PROMOTE_CAP || *qtail >= AN_SCRATCH_PROMOTE_CAP)
+  {
+    *st = AN_E_HEAP;
+    return 0u;
+  }
+  ch = vm->heap[src];
+  csz = HDR_SIZE (ch);
+  ckind = HDR_KIND (ch);
+  ndst = alloc_long (vm, ckind, csz);
+  if (ndst == 0u || ndst >= vm->long_end)
+  {
+    *st = AN_E_HEAP;
+    return 0u;
+  }
+  lim = csz;
+  if (lim > vm->heap_words - src - 1u)
+    lim = vm->heap_words - src - 1u;
+  if (lim > vm->long_end - ndst - 1u)
+    lim = vm->long_end - ndst - 1u;
+  /*@ loop variant lim - k; */
+  for (k = 0u; k < lim; k++)
+  {
+    uint32_t sidx = src + 1u + k;
+    uint32_t didx = ndst + 1u + k;
+    if (sidx >= vm->heap_words || didx >= vm->long_end)
+      break;
+    vm->heap[didx] = vm->heap[sidx];
+  }
+
+  map_src[*nmap] = src;
+  map_dst[*nmap] = ndst;
+  (*nmap)++;
+  q[(*qtail)++] = ndst;
+  return ndst;
+}
+
+static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
+{
+  uint32_t map_src[AN_SCRATCH_PROMOTE_CAP];
+  uint32_t map_dst[AN_SCRATCH_PROMOTE_CAP];
+  uint32_t q[AN_SCRATCH_PROMOTE_CAP];
+  uint32_t nmap = 0u, qhead = 0u, qtail = 0u;
+  bool saved_active = vm->scratch_active;
+  uint32_t root_dst = 0u;
+  uint32_t step = 0u;
+
+  *st = AN_OK;
+  if (root_ref == 0u || root_ref < vm->long_end || root_ref >= vm->heap_words
+      || !valid_ref (vm, root_ref))
+    return root_ref;
+
+  an_memset (map_src, 0, sizeof (map_src));
+  an_memset (map_dst, 0, sizeof (map_dst));
+  an_memset (q, 0, sizeof (q));
+  vm->scratch_active = false;
+
+  root_dst
+    = copy_scratch_node (vm, root_ref, map_src, map_dst, &nmap, q, &qtail, st);
+  if (*st != AN_OK || root_dst == 0u)
+  {
+    vm->scratch_active = saved_active;
+    return 0u;
+  }
+
+  /* Protect promoted root across any GC triggered while promoting children. */
+  if (!an_push_root (vm, an_mk (AN_T_VECTOR, 0u, root_dst)))
+  {
+    vm->scratch_active = saved_active;
+    *st = AN_E_HEAP;
+    return 0u;
+  }
+
+  /* Iteratively promote reachable SCRATCH children, preserving sharing/cycles.
+   */
+  /*@ loop variant AN_SCRATCH_PROMOTE_CAP - step; */
+  while (qhead < qtail && qhead < AN_SCRATCH_PROMOTE_CAP
+         && step < AN_SCRATCH_PROMOTE_CAP)
+  {
+    uint32_t cur = q[qhead++];
+    uint32_t h, sz, kind;
+    step++;
+    if (cur == 0u || cur >= vm->long_end || !valid_ref (vm, cur))
+      continue;
+    h = vm->heap[cur];
+    sz = HDR_SIZE (h);
+    kind = HDR_KIND (h);
+
+    if (kind == AN_HK_PAIR || kind == AN_HK_VECTOR)
+    {
+      uint32_t w;
+      /*@ loop variant sz - w; */
+      for (w = 0u; w + 2u <= sz; w += 2u)
+      {
+        uint32_t idx = cur + 1u + w;
+        an_obj child;
+        uint32_t ndst;
+        if (idx >= vm->long_end || vm->long_end - idx < 2u)
+          break;
+        child = load_obj (&vm->heap[idx]);
+        if (!(an_is_heap_type (child.t)
+              || (child.t == AN_T_FRAME2 && child.v != 0u)))
+          continue;
+        if (child.v < vm->long_end || child.v >= vm->heap_words)
+          continue;
+        ndst = copy_scratch_node (vm, child.v, map_src, map_dst, &nmap, q,
+                                  &qtail, st);
+        if (*st != AN_OK)
+        {
+          an_pop_roots (vm, 1u);
+          vm->scratch_active = saved_active;
+          return 0u;
+        }
+        child.v = ndst;
+        store_obj (&vm->heap[idx], child);
+      }
+    }
+    else if (kind == AN_HK_CLOSURE)
+    {
+      uint32_t info = (sz > AN_CLO_W_INFO && cur + 1u < vm->long_end)
+                        ? vm->heap[cur + 1u]
+                        : 0u;
+      uint32_t env = info & 0xFFu;
+      uint32_t i;
+      if (sz > AN_CLO_W_SCLO && cur + 1u + AN_CLO_W_SCLO < vm->long_end)
+      {
+        uint32_t sref = vm->heap[cur + 1u + AN_CLO_W_SCLO];
+        if (sref >= vm->long_end && sref < vm->heap_words)
+        {
+          uint32_t ndst = copy_scratch_node (vm, sref, map_src, map_dst, &nmap,
+                                             q, &qtail, st);
+          if (*st != AN_OK)
+          {
+            an_pop_roots (vm, 1u);
+            vm->scratch_active = saved_active;
+            return 0u;
+          }
+          vm->heap[cur + 1u + AN_CLO_W_SCLO] = ndst;
+        }
+      }
+      /*@ loop variant env - i; */
+      for (i = 0u; i < env; i++)
+      {
+        uint32_t at = AN_CLO_W_ENV + 2u * i;
+        uint32_t idx;
+        an_obj child;
+        uint32_t ndst;
+        if (at + 2u > sz)
+          break;
+        idx = cur + 1u + at;
+        if (idx >= vm->long_end || vm->long_end - idx < 2u)
+          break;
+        child = load_obj (&vm->heap[idx]);
+        if (!(an_is_heap_type (child.t)
+              || (child.t == AN_T_FRAME2 && child.v != 0u)))
+          continue;
+        if (child.v < vm->long_end || child.v >= vm->heap_words)
+          continue;
+        ndst = copy_scratch_node (vm, child.v, map_src, map_dst, &nmap, q,
+                                  &qtail, st);
+        if (*st != AN_OK)
+        {
+          an_pop_roots (vm, 1u);
+          vm->scratch_active = saved_active;
+          return 0u;
+        }
+        child.v = ndst;
+        store_obj (&vm->heap[idx], child);
+      }
+    }
+  }
+
+  an_pop_roots (vm, 1u);
+  vm->scratch_active = saved_active;
+  return root_dst;
+}
+
+static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st)
+{
+  *st = AN_OK;
+  if (!(an_is_heap_type (o.t) || (o.t == AN_T_FRAME2 && o.v != 0u)))
+    return o;
+  if (o.v < vm->long_end || o.v >= vm->heap_words)
+    return o;
+  o.v = promote_ref (vm, o.v, st);
+  return o;
+}
+
+void an_scratch_begin (an_vm *vm)
+{
+  if (vm->heap == NULL || vm->long_end >= vm->heap_words)
+    return;
+  vm->scratch_top = vm->long_end;
+  vm->scratch_active = true;
+}
+
+an_status an_scratch_end (an_vm *vm, an_obj *ret)
+{
+  an_status st = AN_OK;
+  if (!vm->scratch_active)
+    return AN_OK;
+  if (ret != NULL)
+    *ret = promote_obj (vm, *ret, &st);
+  vm->scratch_top = vm->long_end;
+  vm->scratch_active = false;
+  return st;
+}

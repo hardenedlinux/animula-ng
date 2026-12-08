@@ -78,6 +78,68 @@ static void print_result (const an_vm *vm, an_obj o)
   }
 }
 
+static void print_info_row (const char *k, const char *v)
+{
+  printf ("| %-23s | %-36s |\n", k, v);
+}
+
+static void print_build_info (void)
+{
+  char buf[64];
+  printf (
+    "+----------------------------------------------------------------+\n");
+  snprintf (buf, sizeof (buf), "animula-ng %s  (%s)", AN_VERSION,
+            os_platform ());
+  printf ("| %-62s |\n", buf);
+  printf (
+    "+-------------------------+--------------------------------------+\n");
+#if defined(AN_KERNEL)
+  print_info_row ("Default tier", "kernel (no-float)");
+#else
+  print_info_row ("Default tier", "full");
+#endif
+#if defined(AN_SIG)
+  print_info_row ("Signatures (SPHINCS+)", "enabled (SPHINCS+-BLAKE2s-128s)");
+#else
+  print_info_row ("Signatures (SPHINCS+)", "disabled (rebuild ENABLE_SIG=1)");
+#endif
+#if defined(AN_MODEL)
+  print_info_row ("Model inference (.sbm)", "enabled (SBLP v2 fixed-point)");
+#else
+  print_info_row ("Model inference (.sbm)",
+                  "disabled (rebuild ENABLE_MODEL=1)");
+#endif
+#if defined(AN_GC_OBG)
+  print_info_row ("GC allocator", "obg-ng (experimental, -DAN_GC_OBG)");
+  snprintf (buf, sizeof (buf), "%u words (%u KB, %ub + %ub rsv)",
+            AN_MAX_OBJ_WORDS, (AN_MAX_OBJ_BYTES + 1023u) / 1024u,
+            AN_HDR_SIZE_BITS, AN_HDR_RSV_BITS);
+  print_info_row ("Max single object", buf);
+  print_info_row ("OBG cache classes (0-6)",
+                  "4, 8, 16, 32, 64, 128, 256w + large");
+  snprintf (buf, sizeof (buf), "%u objs/alloc, 1 major / %u minors",
+            AN_GC_STEP_WORK, AN_GC_MAJOR_EVERY);
+  print_info_row ("GC step / Major cadence", buf);
+#else
+  print_info_row ("GC allocator", "mark-sweep (default; opt-in GC=obg)");
+  snprintf (buf, sizeof (buf), "%u words (%u MiB, 24b size)", AN_MAX_OBJ_WORDS,
+            (AN_MAX_OBJ_BYTES + (1u << 20) - 1u) >> 20);
+  print_info_row ("Max single object", buf);
+#endif
+  snprintf (buf, sizeof (buf), "%u slots / %u roots", AN_MAX_STACK,
+            AN_TMP_ROOTS);
+  print_info_row ("Max stack / tmp roots", buf);
+  snprintf (buf, sizeof (buf), "%u B / %u insns", AN_MAX_CODE, AN_MAX_INSNS);
+  print_info_row ("Max code / IR insns", buf);
+  snprintf (buf, sizeof (buf), "%u B / %u MiB", AN_MAX_STR, AN_MAX_LEARN >> 20);
+  print_info_row ("Max string / learn reg", buf);
+  snprintf (buf, sizeof (buf), "%u nodes / %u depth", AN_CSEXP_NODES,
+            AN_CSEXP_DEPTH);
+  print_info_row ("CSExp nodes / depth", buf);
+  printf (
+    "+-------------------------+--------------------------------------+\n");
+}
+
 static unsigned long num_opt (const char *arg, const char *name, int *matched)
 {
   size_t n = strlen (name);
@@ -168,6 +230,7 @@ int main (int argc, char **argv)
 
   cfg.stack_slots = 8192;
   cfg.heap_bytes = 1u << 20;
+  cfg.scratch_bytes = 0u;
   cfg.depth_limit = 1024;
   cfg.budget = 0;
 #if defined(AN_KERNEL)
@@ -200,10 +263,17 @@ int main (int argc, char **argv)
       printf ("animula-ng %s (%s)\n", AN_VERSION, os_platform ());
       return 0;
     }
+    else if (strcmp (a, "--info") == 0)
+    {
+      print_build_info ();
+      return 0;
+    }
     else if (v = num_opt (a, "--budget", &m), m)
       cfg.budget = v;
     else if (v = num_opt (a, "--heap", &m), m)
       cfg.heap_bytes = (uint32_t)v;
+    else if (v = num_opt (a, "--scratch", &m), m)
+      cfg.scratch_bytes = (uint32_t)v;
     else if (v = num_opt (a, "--stack", &m), m)
       cfg.stack_slots = (uint32_t)v;
     else if (v = num_opt (a, "--depth", &m), m)
