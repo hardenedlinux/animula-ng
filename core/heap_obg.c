@@ -33,6 +33,7 @@
 #define HDR_REM (1u << (AN_HDR_SIZE_BITS + 10u))
 #define HDR_SCRATCH (1u << (AN_HDR_SIZE_BITS + 11u))
 #define HDR_GEN_MASK (0x3u << HDR_GEN_SHIFT)
+#define HDR_GEN_OLD_BIT (2u << HDR_GEN_SHIFT)
 #define HDR_COL_MASK (0x3u << HDR_COL_SHIFT)
 
 #define HDR_SIZE(h) ((h) & HDR_SIZE_MASK)
@@ -67,30 +68,41 @@
 #define SET_GEN(h, gen) \
   (((h) & ~HDR_GEN_MASK) | (((uint32_t)(gen) & 0x3u) << HDR_GEN_SHIFT))
 
-/* Payload word capacity for fixed classes 0..6 (cls 7 = large variable). */
-static const uint32_t cls_words_tab[AN_OBG_CLASSES]
-  = {4u, 8u, 16u, 32u, 64u, 128u, 256u, 0u};
+/* Fixed classes 0..6 hold 4 << cls payload words (4, 8, 16, 32, 64, 128, 256);
+ * cls 7 is the variable-size large overflow class. */
+#define CLS_WORDS(cls) (4u << (cls))
 
 static const uint32_t cls_batch_tab[AN_OBG_CLASSES]
   = {16u, 8u, 8u, 4u, 2u, 2u, 1u, 1u};
 
 static uint32_t class_for_words (uint32_t payload_words)
 {
+  uint32_t x, c;
   if (payload_words <= 4u)
     return 0u;
-  if (payload_words <= 8u)
-    return 1u;
-  if (payload_words <= 16u)
-    return 2u;
-  if (payload_words <= 32u)
-    return 3u;
-  if (payload_words <= 64u)
-    return 4u;
-  if (payload_words <= 128u)
-    return 5u;
-  if (payload_words <= 256u)
-    return 6u;
-  return 7u;
+  if (payload_words > 256u)
+    return 7u;
+  x = (payload_words - 1u) >> 2; /* 1..63 */
+  c = 1u;
+  if (x >= 16u)
+  {
+    x >>= 4;
+    c += 4u;
+  }
+  if (x >= 4u)
+  {
+    x >>= 2;
+    c += 2u;
+  }
+  if (x >= 2u)
+    c += 1u;
+  return c;
+}
+
+static bool is_ref_obj (an_obj o)
+{
+  return o.v != 0u && o.t < 64u
+         && ((AN_REF_TYPE_MASK64 >> o.t) & (uint64_t)1u) != 0u;
 }
 
 static bool valid_ref (const an_vm *vm, uint32_t ref)
@@ -117,7 +129,7 @@ static void refill_cache (an_vm *vm, uint32_t cls)
   uint32_t sw, stride, batch, k;
   if (cls >= 7u)
     return;
-  sw = cls_words_tab[cls];
+  sw = CLS_WORDS (cls);
   stride = sw + 1u;
   batch = cls_batch_tab[cls];
   /*@ loop variant batch - k; */
@@ -138,8 +150,8 @@ static void refill_cache (an_vm *vm, uint32_t cls)
 an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
                            uint32_t scratch_bytes)
 {
-  uint32_t long_words = long_bytes / 4u;
-  uint32_t scratch_words = scratch_bytes / 4u;
+  uint32_t long_words = long_bytes >> 2;
+  uint32_t scratch_words = scratch_bytes >> 2;
   uint32_t total_words;
   uint32_t i;
 
@@ -151,14 +163,18 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
     scratch_words = (1u << 24);
   total_words = long_words + scratch_words;
 
-  vm->heap = (uint32_t *)os_malloc ((size_t)total_words * 4u);
+  vm->heap = (uint32_t *)os_malloc (((size_t)total_words) << 2);
   if (vm->heap == NULL)
     return AN_E_NOMEM;
-  an_memset (vm->heap, 0, (size_t)total_words * 4u);
+  an_memset (vm->heap, 0, ((size_t)total_words) << 2);
 
   vm->heap_words = total_words;
   vm->long_end = long_words;
   vm->bump_cur = 1u;
+  /* Pure bitwise pacing thresholds (no division on hot path):
+   * trigger incremental GC at 1/8 free (87.5% full), boost at 1/16 free. */
+  vm->gc_trigger_live = (long_words - 1u) - (long_words >> 3);
+  vm->gc_urgent_live = (long_words - 1u) - (long_words >> 4);
   /*@ loop variant AN_OBG_CLASSES - i; */
   for (i = 0u; i < AN_OBG_CLASSES; i++)
     vm->cache_free[i] = 0u;
@@ -180,6 +196,10 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->gc_count = 0u;
   vm->gc_minor_count = 0u;
   vm->gc_major_count = 0u;
+  vm->gc_rebalance_count = 0u;
+  vm->alloc_cache_hits = 0u;
+  vm->alloc_heap_carves = 0u;
+  vm->alloc_scratch_hits = 0u;
 
   vm->scratch_top = long_words;
   vm->scratch_peak_words = 0u;
@@ -238,65 +258,62 @@ an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
 void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
 {
   uint32_t h, sz, idx;
-  if (!valid_ref (vm, ref))
+  if (vm->heap == NULL || ref == 0u || ref >= vm->heap_words)
     return;
   h = vm->heap[ref];
   sz = HDR_SIZE (h);
-  if (w > sz || sz - w < 2u || ref >= vm->heap_words - 1u)
+  if (sz >= vm->heap_words - ref || w > sz || sz - w < 2u
+      || ref >= vm->heap_words - 1u)
     return;
   idx = ref + 1u + w;
   if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
     return;
 
-  /* Write barrier when mutating a LONG heap object. Fast-path skips loading
-   * child header when storing a LONG ref into a GEN1 parent outside MARK. */
-  if ((h & HDR_SCRATCH) == 0u && ref < vm->long_end)
+  /* Bitwise fast-path write barrier: skips immediately for non-ref values and
+   * for LONG refs stored into GEN1 parents outside incremental MARK. */
+  if ((h & HDR_SCRATCH) == 0u && ref < vm->long_end && is_ref_obj (o)
+      && ((h & HDR_GEN_OLD_BIT) != 0u || vm->gc_phase == AN_GC_MARK
+          || o.v >= vm->long_end)
+      && valid_ref (vm, o.v))
   {
-    bool is_ref = an_is_heap_type (o.t) || (o.t == AN_T_FRAME2 && o.v != 0u);
-    if (is_ref
-        && (o.v >= vm->long_end || vm->gc_phase == AN_GC_MARK
-            || HDR_GEN (h) >= AN_GEN2)
-        && valid_ref (vm, o.v))
+    /* Escape promotion: LONG parent storing a SCRATCH child. */
+    if (o.v >= vm->long_end)
     {
-      /* Escape promotion: LONG parent storing a SCRATCH child. */
-      if (o.v >= vm->long_end)
+      an_status pst = AN_OK;
+      o = promote_obj (vm, o, &pst);
+      if (pst != AN_OK)
       {
-        an_status pst = AN_OK;
-        o = promote_obj (vm, o, &pst);
-        if (pst != AN_OK)
-        {
-          vm->status = pst;
-          return;
-        }
-        /* Re-read parent header after potential GC during promotion. */
-        h = vm->heap[ref];
+        vm->status = pst;
+        return;
       }
-      if (o.v != 0u && o.v < vm->long_end)
+      /* Re-read parent header after potential GC during promotion. */
+      h = vm->heap[ref];
+    }
+    if (o.v != 0u && o.v < vm->long_end)
+    {
+      uint32_t pgen = HDR_GEN (h);
+      uint32_t ch = vm->heap[o.v];
+      uint32_t cgen = HDR_GEN (ch);
+      /* Generational barrier: GEN2/PERM parent -> GEN1 child. */
+      if ((h & HDR_GEN_OLD_BIT) != 0u && cgen == AN_GEN1)
+        rem_record (vm, ref);
+      /* Incremental tri-color barrier during MARK phase. */
+      if (vm->gc_phase == AN_GC_MARK)
       {
-        uint32_t pgen = HDR_GEN (h);
-        uint32_t ch = vm->heap[o.v];
-        uint32_t cgen = HDR_GEN (ch);
-        /* Generational barrier: GEN2/PERM parent -> GEN1 child. */
-        if ((pgen == AN_GEN2 || pgen == AN_GEN_PERM) && cgen == AN_GEN1)
-          rem_record (vm, ref);
-        /* Incremental tri-color barrier during MARK phase. */
-        if (vm->gc_phase == AN_GC_MARK)
+        if (vm->gc_major)
         {
-          if (vm->gc_major)
-          {
-            if (HDR_COLOR (h) == AN_COL_BLACK && HDR_COLOR (ch) == AN_COL_WHITE)
-              shade_ref (vm, o.v);
-          }
-          else
-          {
-            /* In Minor GC, GEN2/PERM parents act as BLACK. */
-            if ((pgen == AN_GEN2 || pgen == AN_GEN_PERM
-                 || HDR_COLOR (h) == AN_COL_BLACK)
-                && cgen == AN_GEN1 && HDR_COLOR (ch) == AN_COL_WHITE)
-              shade_ref (vm, o.v);
-          }
+          if (HDR_COLOR (h) == AN_COL_BLACK && HDR_COLOR (ch) == AN_COL_WHITE)
+            shade_ref (vm, o.v);
+        }
+        else
+        {
+          /* In Minor GC, GEN2/PERM parents act as BLACK. */
+          if (((h & HDR_GEN_OLD_BIT) != 0u || HDR_COLOR (h) == AN_COL_BLACK)
+              && cgen == AN_GEN1 && HDR_COLOR (ch) == AN_COL_WHITE)
+            shade_ref (vm, o.v);
         }
       }
+      (void)pgen;
     }
   }
   store_obj (&vm->heap[idx], o);
@@ -332,15 +349,15 @@ void an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
 
 uint8_t an_heap_byte (const an_vm *vm, uint32_t ref, uint32_t i)
 {
-  uint32_t w = 1u + i / 4u;
+  uint32_t w = 1u + (i >> 2);
   uint32_t word = an_heap_word (vm, ref, w);
-  return (uint8_t)((word >> ((i % 4u) * 8u)) & 0xFFu);
+  return (uint8_t)((word >> ((i & 3u) << 3)) & 0xFFu);
 }
 
 void an_heap_set_byte (an_vm *vm, uint32_t ref, uint32_t i, uint8_t b)
 {
-  uint32_t w = 1u + i / 4u;
-  uint32_t shift = (i % 4u) * 8u;
+  uint32_t w = 1u + (i >> 2);
+  uint32_t shift = (i & 3u) << 3;
   uint32_t word = an_heap_word (vm, ref, w);
   word = (word & ~(0xFFu << shift)) | ((uint32_t)b << shift);
   an_heap_set_word (vm, ref, w, word);
@@ -404,9 +421,7 @@ static void shade_ref (an_vm *vm, uint32_t ref)
 
 static void shade_obj (an_vm *vm, an_obj o)
 {
-  if (an_is_heap_type (o.t))
-    shade_ref (vm, o.v);
-  else if (o.t == AN_T_FRAME2 && o.v != 0u)
+  if (is_ref_obj (o))
     shade_ref (vm, o.v);
 }
 
@@ -447,7 +462,7 @@ static void scan_children (an_vm *vm, uint32_t ref)
     /*@ loop variant env - i; */
     for (i = 0u; i < env; i++)
     {
-      uint32_t at = AN_CLO_W_ENV + 2u * i;
+      uint32_t at = AN_CLO_W_ENV + (i << 1);
       uint32_t idx;
       if (at + 2u > size)
         break;
@@ -809,16 +824,29 @@ void an_gc (an_vm *vm)
 
 /* Emergency cross-class free-run coalescing (only invoked when bump_cur hits
  * long_end AND Major GC still cannot satisfy a different size class).
- * Non-moving: only merges contiguous FREE slots into larger FREE spans or
- * pulls bump_cur back when the tail of the heap is free. */
+ * Non-moving: merges contiguous FREE slots into bump_cur if they reach the
+ * frontier, carves up to 1/4 of the heap for the starving class, and preserves
+ * remaining FREE blocks in their original class caches to avoid class
+ * ping-pong. */
 static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
 {
   uint32_t i, r = 1u;
   uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
   uint32_t last_live_end = 1u;
+  uint32_t need_cls = (need_words > 0u) ? class_for_words (need_words) : 8u;
+  uint32_t need_sw = (need_cls < 7u) ? CLS_WORDS (need_cls) : need_words;
+  uint32_t need_budget
+    = (need_words == 0u)
+        ? 0u
+        : ((need_cls < 7u)
+             ? ((vm->long_end >> 2) > (need_sw + 1u) ? (vm->long_end >> 2)
+                                                     : (need_sw + 1u))
+             : (need_sw + 1u));
 
-  /* Rebuild all cache_free lists cleanly while coalescing adjacent FREE runs.
-   */
+  vm->gc_rebalance_count++;
+
+  /* Rebuild all cache_free lists cleanly while selectively coalescing FREE
+   * runs for need_cls and preserving untouched FREE slots in other classes. */
   /*@ loop variant AN_OBG_CLASSES - i; */
   for (i = 0u; i < AN_OBG_CLASSES; i++)
     vm->cache_free[i] = 0u;
@@ -836,6 +864,7 @@ static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
       r = next;
       continue;
     }
+
     /* Absorb consecutive FREE blocks into [r .. run_end). */
     {
       uint32_t run_end = next;
@@ -854,24 +883,46 @@ static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
         vm->bump_cur = r;
         break;
       }
-      /* Carve run [r .. run_end) starting with a slot for need_words if it
-       * fits, then re-bin the remainder by largest fitting cache class. */
+      if (need_budget == 0u)
+      {
+        /* Budget satisfied: relink each existing FREE block in [r .. run_end)
+         * to its own size class without destroying other caches. */
+        uint32_t pos = r;
+        /*@ loop variant run_end - pos; */
+        while (pos < run_end && pos < vm->heap_words)
+        {
+          uint32_t ph = vm->heap[pos];
+          uint32_t psz = HDR_SIZE (ph);
+          uint32_t pcls = HDR_CLS (ph);
+          uint32_t pnext = (psz < run_end - pos) ? (pos + psz + 1u) : run_end;
+          if (psz > 0u && pcls < AN_OBG_CLASSES)
+          {
+            if (pos + 1u < vm->heap_words)
+              vm->heap[pos + 1u] = vm->cache_free[pcls];
+            vm->cache_free[pcls] = pos;
+          }
+          pos = pnext;
+        }
+        r = run_end;
+        continue;
+      }
+      /* Carve run [r .. run_end) starting with need_cls slots up to
+       * need_budget words, then bin any remainder by largest fitting class. */
       {
         uint32_t pos = r;
-        if (need_words > 0u && run_end - pos >= need_words + 1u)
+        /*@ loop variant run_end - pos; */
+        while (need_budget > 0u && need_sw > 0u && need_sw <= AN_MAX_OBJ_WORDS
+               && need_cls < AN_OBG_CLASSES && pos < run_end
+               && pos < vm->heap_words && run_end - pos >= need_sw + 1u)
         {
-          uint32_t cls = class_for_words (need_words);
-          uint32_t sw = (cls < 7u) ? cls_words_tab[cls] : need_words;
-          if (sw <= AN_MAX_OBJ_WORDS && run_end - pos >= sw + 1u)
-          {
-            vm->heap[pos]
-              = MK_HDR (sw, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
-            if (pos + 1u < vm->heap_words)
-              vm->heap[pos + 1u] = vm->cache_free[cls];
-            vm->cache_free[cls] = pos;
-            pos += sw + 1u;
-            need_words = 0u;
-          }
+          uint32_t stride = need_sw + 1u;
+          vm->heap[pos] = MK_HDR (need_sw, need_cls, AN_HK_FREE, AN_GEN_FREE,
+                                  AN_COL_WHITE, 0u, 0u);
+          if (pos + 1u < vm->heap_words)
+            vm->heap[pos + 1u] = vm->cache_free[need_cls];
+          vm->cache_free[need_cls] = pos;
+          pos += stride;
+          need_budget = (need_budget > stride) ? (need_budget - stride) : 0u;
         }
         /*@ loop variant run_end - pos; */
         while (pos < run_end)
@@ -891,13 +942,13 @@ static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
           if (sw > AN_MAX_OBJ_WORDS)
             sw = AN_MAX_OBJ_WORDS;
           cls = class_for_words (sw);
-          if (cls < 7u && cls_words_tab[cls] > sw)
+          if (cls < 7u && CLS_WORDS (cls) > sw)
           {
             /* Pick the largest fixed class that fits <= sw, or cls 7 if < 4. */
             if (cls > 0u)
             {
               cls--;
-              sw = cls_words_tab[cls];
+              sw = CLS_WORDS (cls);
             }
             else
             {
@@ -906,7 +957,7 @@ static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
           }
           else if (cls < 7u)
           {
-            sw = cls_words_tab[cls];
+            sw = CLS_WORDS (cls);
           }
           vm->heap[pos]
             = MK_HDR (sw, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
@@ -929,15 +980,14 @@ static void rebalance_free_runs (an_vm *vm, uint32_t need_words)
 
 static void zero_payload (an_vm *vm, uint32_t ref, uint32_t n)
 {
-  uint32_t i;
-  /*@ loop variant n - i; */
-  for (i = 0u; i < n; i++)
-  {
-    uint32_t idx = ref + 1u + i;
-    if (idx >= vm->heap_words)
-      break;
-    vm->heap[idx] = 0u;
-  }
+  uint32_t p, end;
+  if (ref >= vm->heap_words || vm->heap_words - ref <= 1u)
+    return;
+  p = ref + 1u;
+  end = (n <= vm->heap_words - p) ? (p + n) : vm->heap_words;
+  /*@ loop variant end - p; */
+  for (; p < end && p < vm->heap_words; p++)
+    vm->heap[p] = 0u;
 }
 
 static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
@@ -945,7 +995,14 @@ static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
 {
   uint32_t col = AN_COL_WHITE;
   uint32_t end = r + sz + 1u;
-  if (vm->gc_phase == AN_GC_MARK)
+  if (vm->gc_phase == AN_GC_IDLE)
+  {
+    if (r < vm->gen1_min)
+      vm->gen1_min = r;
+    if (end > vm->gen1_max && end <= vm->long_end)
+      vm->gen1_max = end;
+  }
+  else if (vm->gc_phase == AN_GC_MARK)
   {
     col = AN_COL_BLACK;
     if (r < vm->gen1_min)
@@ -953,8 +1010,7 @@ static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
     if (end > vm->gen1_max && end <= vm->long_end)
       vm->gen1_max = end;
   }
-  else if (vm->gc_phase == AN_GC_SWEEP && r >= vm->sweep_cur
-           && r < vm->sweep_end)
+  else if (r >= vm->sweep_cur && r < vm->sweep_end)
   {
     col = AN_COL_BLACK;
   }
@@ -990,15 +1046,21 @@ static uint32_t try_alloc_long (an_vm *vm, uint32_t kind, uint32_t req_words)
   if (cls < 7u)
   {
     uint32_t r = vm->cache_free[cls];
+    bool from_heap = false;
     if (r == 0u)
     {
       refill_cache (vm, cls);
       r = vm->cache_free[cls];
+      from_heap = true;
     }
     if (r == 0u || r >= vm->long_end)
       return 0u;
     vm->cache_free[cls] = (r + 1u < vm->heap_words) ? vm->heap[r + 1u] : 0u;
-    return init_long_slot (vm, r, cls_words_tab[cls], cls, kind);
+    if (from_heap)
+      vm->alloc_heap_carves++;
+    else
+      vm->alloc_cache_hits++;
+    return init_long_slot (vm, r, CLS_WORDS (cls), cls, kind);
   }
 
   /* Large overflow class (cls 7): search free list, else carve from bump. */
@@ -1036,6 +1098,7 @@ static uint32_t try_alloc_long (an_vm *vm, uint32_t kind, uint32_t req_words)
           vm->cache_free[7] = repl;
         else if (prev + 1u < vm->heap_words)
           vm->heap[prev + 1u] = repl;
+        vm->alloc_cache_hits++;
         return init_long_slot (vm, cur, taken, 7u, kind);
       }
       prev = cur;
@@ -1046,6 +1109,7 @@ static uint32_t try_alloc_long (an_vm *vm, uint32_t kind, uint32_t req_words)
     {
       uint32_t r = vm->bump_cur;
       vm->bump_cur = r + req_words + 1u;
+      vm->alloc_heap_carves++;
       return init_long_slot (vm, r, req_words, 7u, kind);
     }
   }
@@ -1057,33 +1121,62 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
   uint32_t r;
   if (payload_words == 0u)
     payload_words = 1u;
+
+  /* Straight-line O(1) OBG cache fast path: IDLE, below bitwise live
+   * threshold, fixed class 0..6, and cache slot ready. Zero division, zero
+   * GC-phase branches, single-line header + payload init. */
+  if (vm->gc_phase == AN_GC_IDLE && vm->live_words < vm->gc_trigger_live
+      && payload_words <= 256u)
+  {
+    uint32_t cls = class_for_words (payload_words);
+    r = vm->cache_free[cls];
+    if (r != 0u && r < vm->long_end)
+    {
+      uint32_t sz = CLS_WORDS (cls);
+      uint32_t end = r + sz + 1u;
+      vm->cache_free[cls] = (r + 1u < vm->heap_words) ? vm->heap[r + 1u] : 0u;
+      vm->heap[r] = MK_HDR (sz, cls, kind, AN_GEN1, AN_COL_WHITE, 0u, 0u);
+      if (sz == 4u && r + 4u < vm->heap_words)
+      {
+        vm->heap[r + 1u] = 0u;
+        vm->heap[r + 2u] = 0u;
+        vm->heap[r + 3u] = 0u;
+        vm->heap[r + 4u] = 0u;
+      }
+      else
+      {
+        zero_payload (vm, r, sz);
+      }
+      if (r < vm->gen1_min)
+        vm->gen1_min = r;
+      if (end > vm->gen1_max && end <= vm->long_end)
+        vm->gen1_max = end;
+      vm->live_objs++;
+      vm->live_words += sz + 1u;
+      vm->alloc_cache_hits++;
+      return r;
+    }
+  }
+
   if (payload_words > AN_MAX_OBJ_WORDS || payload_words >= vm->long_end)
     return 0u;
 
-  /* OBG fast path first: pop directly from cache_free[] without triggering GC
-   * while total free words (cached free slots + bump tail) stay above the
-   * low-water mark (~33% of long heap).  Once an incremental cycle is active,
-   * pace work so it finishes cleanly before the runway runs out. */
+  /* Incremental GC pacing using precomputed bitwise thresholds. */
+  if (vm->gc_phase != AN_GC_IDLE)
   {
-    uint32_t free_words = (vm->long_end > vm->live_words + 1u)
-                            ? (vm->long_end - 1u - vm->live_words)
-                            : 0u;
-    if (vm->gc_phase != AN_GC_IDLE)
+    uint32_t work = AN_GC_STEP_WORK;
+    if (vm->gc_major || vm->live_words >= vm->gc_urgent_live)
     {
-      uint32_t work = AN_GC_STEP_WORK;
-      if (vm->gc_major || free_words < vm->long_end / 8u)
-      {
-        work = 16u + (vm->live_objs >> 8);
-        if (work > 64u)
-          work = 64u;
-      }
-      an_gc_step (vm, work);
+      work = 16u + (vm->live_objs >> 8);
+      if (work > 64u)
+        work = 64u;
     }
-    else if (free_words < vm->long_end / 5u)
-    {
-      gc_start (vm, false);
-      an_gc_step (vm, AN_GC_STEP_WORK);
-    }
+    an_gc_step (vm, work);
+  }
+  else if (vm->live_words >= vm->gc_trigger_live)
+  {
+    gc_start (vm, false);
+    an_gc_step (vm, AN_GC_STEP_WORK);
   }
 
   r = try_alloc_long (vm, kind, payload_words);
@@ -1105,8 +1198,19 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
     }
   }
 
-  /* Slow path 2: run a full Major GC to guarantee dead GEN2 reclamation. */
-  an_gc_major (vm);
+  /* Slow path 2: run a full Major GC to guarantee dead GEN2 reclamation.
+   * If Major GC reclaimed less than 1/4 of the heap while the bump frontier
+   * is near long_end and >50% of the heap is idle (stranded in other
+   * size-class caches after a phase shift), coalesce free runs once. */
+  {
+    uint32_t live_before = vm->live_words;
+    an_gc_major (vm);
+    if (vm->bump_cur >= vm->gc_trigger_live
+        && vm->live_words < (vm->long_end >> 1)
+        && (live_before <= vm->live_words
+            || live_before - vm->live_words < (vm->long_end >> 2)))
+      rebalance_free_runs (vm, payload_words);
+  }
   r = try_alloc_long (vm, kind, payload_words);
   if (r != 0u)
     return r;
@@ -1140,6 +1244,7 @@ static uint32_t alloc_scratch (an_vm *vm, uint32_t kind, uint32_t payload_words)
     vm->scratch_peak_words = used;
   vm->heap[r] = MK_HDR (payload_words, 7u, kind, AN_GEN1, AN_COL_WHITE, 0u, 1u);
   zero_payload (vm, r, payload_words);
+  vm->alloc_scratch_hits++;
   return r;
 }
 
@@ -1318,7 +1423,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
       /*@ loop variant env - i; */
       for (i = 0u; i < env; i++)
       {
-        uint32_t at = AN_CLO_W_ENV + 2u * i;
+        uint32_t at = AN_CLO_W_ENV + (i << 1);
         uint32_t idx;
         an_obj child;
         uint32_t ndst;

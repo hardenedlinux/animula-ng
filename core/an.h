@@ -65,7 +65,7 @@ _Static_assert (AN_HDR_SIZE_BITS >= 16u && AN_HDR_SIZE_BITS <= 20u,
 #define AN_HDR_RSV_BITS (20u - AN_HDR_SIZE_BITS)
 #define AN_OBG_CLASSES 8u
 #define AN_MAX_OBJ_WORDS ((1u << AN_HDR_SIZE_BITS) - 1u)
-#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS * 4u)
+#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS << 2)
 #define AN_GC_REM_CAP 128u
 #define AN_GC_STEP_WORK 8u
 #define AN_GC_MAJOR_EVERY 8u
@@ -73,7 +73,7 @@ _Static_assert (AN_HDR_SIZE_BITS >= 16u && AN_HDR_SIZE_BITS <= 20u,
 #define AN_SCRATCH_PROMOTE_CAP 48u
 #else
 #define AN_MAX_OBJ_WORDS 0x00FFFFFFu
-#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS * 4u)
+#define AN_MAX_OBJ_BYTES (AN_MAX_OBJ_WORDS << 2)
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -404,30 +404,37 @@ typedef struct an_vm
   uint32_t heap_words;
 #if defined(AN_GC_OBG)
   /* Experimental OBG-NG: [1 .. long_end) = OBG caches + bump reservoir;
-   * [long_end .. heap_words) = optional per-invocation scratch region. */
+   * [long_end .. heap_words) = optional per-invocation scratch region.
+   * Hot allocation fields are packed together ahead of rem_set[] to stay
+   * within 1-2 cache lines on the O(1) cache fast path. */
   uint32_t long_end;
   uint32_t bump_cur;
-  uint32_t cache_free[AN_OBG_CLASSES];
-  uint32_t rem_set[AN_GC_REM_CAP];
-  uint32_t rem_count;
-  bool rem_overflow;
-  uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
-  bool gc_major;
-  uint32_t sweep_cur;
-  uint32_t sweep_end;
+  uint32_t gc_trigger_live;
+  uint32_t gc_urgent_live;
+  uint32_t live_words;
+  uint32_t live_objs;
   uint32_t gen1_min;
   uint32_t gen1_max;
+  uint32_t cache_free[AN_OBG_CLASSES];
+  uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
+  bool gc_major;
+  bool scratch_active;
+  bool rem_overflow;
+  uint32_t scratch_top;
+  uint32_t alloc_cache_hits;
+  uint32_t alloc_heap_carves;
+  uint32_t alloc_scratch_hits;
+  uint32_t sweep_cur;
+  uint32_t sweep_end;
   uint32_t alloc_since_gc;
   uint32_t minor_since_major;
-  uint32_t live_objs;
-  uint32_t live_words;
   uint32_t gc_minor_count;
   uint32_t gc_major_count;
-  /* invocation scratch region telemetry & cursor */
-  uint32_t scratch_top;
+  uint32_t gc_rebalance_count;
   uint32_t scratch_peak_words;
   uint32_t scratch_oom_count;
-  bool scratch_active;
+  uint32_t rem_count;
+  uint32_t rem_set[AN_GC_REM_CAP];
 #else
   uint32_t free_head;
 #endif
