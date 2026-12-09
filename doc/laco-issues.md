@@ -10,29 +10,31 @@
   R7RS series; unused statement values are now popped, including `if`s with
   call arms.  `tests/corpus/raise.lef` recompiled with current laco passes
   the verifier and matches `tests/corpus/raise.expected`.
+- **Variadic arithmetic and comparisons in legacy mode** (was open #1):
+  `laco/parser.scm` now expands 0-, 1-, and 3+-argument calls to `+`, `*`,
+  `-`, `/`, `=`, `<`, `>`, `<=`, `>=` into nested binary calls (and
+  single-evaluation chained comparisons), matching library-mode `laco-inline`.
+- **Constant-folding overflow** (was open #4): `laco/pass/delta-reduction.scm`
+  guards folding with `representable-number-constant?` (signed 32-bit
+  integers, signed 16-bit rationals) and `div-by-zero?`, leaving overflowing
+  expressions such as `(* 2147483647 2)` unfolded for runtime handling.
+- **Compile-time kernel-tier primitive and float checks** (was open #5):
+  under `--tier=kernel`, `laco/sasm-opt.scm` validates emitted primitives and
+  numeric literals against `core/prim_table.h`'s kernel-tier allowlist after
+  dead-code and unreachable-global pruning, rejecting disallowed primitives
+  (e.g. `display`, `sqrt`) and inexact floats at compile time.
+- **Deterministic output layout** (was open #7): `laco/env.scm` iterates
+  `top-level-for-each` and `top-level->body-list` in sorted symbol-name order
+  so CPS lowering, LIR optimization, and SASM codegen (global and program
+  segments) produce byte-identical `.lef` files across runs.
 
 ## Open
-1. **Variadic `+` with three non-constant arguments** (legacy mode only):
-   fixed in library mode (`(import (scheme base))` expands n-ary `+` via
-   `laco-inline`).  In legacy mode (no imports), `(+ a b c)` still emits a
-   three-argument call against a binary prelude and is rejected by the
-   verifier.
-2. **Non-escaping closures read parent locals through the static link**
+1. **Non-escaping closures read parent locals through the static link**
    instead of capturing them; ng keeps the parent region alive on tail calls
    into such closures.  Capturing would allow real tail calls there.
-3. `set!` leaves NONE only for globals (`GLOBAL_VAR_ASSIGN` pushes, local
-   and free assignment do not).
-4. Constant folding of an overflowing expression (`(* 2147483647 2)`) makes
-   compilation fail (`integer-obj-encode` rejects values outside 32 bits).
-5. Kernel tier: laco still compiles disallowed primitives (e.g. `display`)
-   under `--tier=kernel` and leaves rejection to the VM verifier instead of
-   checking `core/prim_table.h`'s tier bits at compile time.
-6. lef metadata trailer: laco now emits `(learn ...)` (per-object
+2. `set!` leaves NONE only for globals (`GLOBAL_VAR_ASSIGN` pushes, local
+   and free assignment do not); tracked for a coordinated VM/LEF ABI change.
+3. lef metadata trailer: laco now emits `(learn ...)` (per-object
    declarations) and `(rest ...)` (closures with rest parameters); the
    function table and max stack are not emitted yet (the verifier recomputes
    them, so that is an optimisation only).
-7. **Output layout still depends on hash-table order in codegen.**
-   `laco/compile.scm` now sorts globals by name for the CPS `optimize` pass,
-   but `laco/codegen.scm` (`gen-sasm`, global and program segments) and
-   `laco/compile.scm` (`lir-optimize`) still iterate `top-level-for-each`
-   in Guile hash-table order; bad for reproducible builds and for signing.
