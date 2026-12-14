@@ -12,3 +12,5 @@ vos/boom/.module-common.o
 *.sk
 *.pk
 vos/boom/boom_keys_local.h
+policy.lef
+policy.scm
