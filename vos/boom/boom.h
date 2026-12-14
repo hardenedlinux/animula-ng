@@ -4,6 +4,7 @@
 
 #include "../../core/an.h"
 #include "boom_pool.h"
+#include "boom_react.h"
 #include <linux/atomic.h>
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
@@ -12,6 +13,8 @@ struct boom_model_slot
 {
   an_model_info info;
   void *model_mem; /* vmalloc backing store for info.model */
+  void
+    *scratch; /* persistent tensor scratch arena, guarded by boom_state.lock */
   u64 generation;
   u32 pkg_bytes;
 };
@@ -28,11 +31,13 @@ struct boom_slot
 
 struct boom_state
 {
-  struct mutex lock; /* serialises load/swap/unload and boom_pool */
+  struct mutex lock; /* serialises load/swap/unload, events, and boom_pool */
   boom_pool pool;
   void *region;
   struct boom_slot __rcu *active;
   struct boom_model_slot __rcu *model;
+  an_csexp *event_sexp; /* vzalloc workspace, guarded by lock */
+  an_react event_react; /* scratch react buffer, guarded by lock */
   u64 generation;
   u64 model_generation;
   an_status last_status;
@@ -45,6 +50,7 @@ struct boom_state
   u64 model_swaps;
   u64 model_rejects;
   atomic64_t queries;
+  atomic64_t events;
   u32 helpers_mask; /* enabled helper categories (parsed from helpers=) */
   u8 dev_model_pk[AN_MODEL_PK_BYTES];
   bool has_dev_model_pk;

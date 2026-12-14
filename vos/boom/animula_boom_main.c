@@ -15,18 +15,21 @@
  *   /dev/animula-boom       query session: write one s-expression command,
  *                           read the answer.  Parsed by an_sexp_parse:
  *                           (status), (version), (params), (helpers),
- *                           (learn-info), (model-info), (ping [atom|string]).
+ *                           (learn-info), (model-info), (ping [atom|string]),
+ *                           (evaluate <sexpr>).
  *   /sys/kernel/animula-boom/  status attributes.
  *
- * Not yet: signatures (scheme undecided), the event entry point for VED/LSM,
- * audit log, and cross-swap migration of learning/cross-event state.
+ * Exported kernel event API (process context, may sleep):
+ *   boom_react_assess() / boom_react_render() (see boom_react.h).
  */
 #include <linux/capability.h>
 #include <linux/fs.h>
+#include <linux/irqflags.h>
 #include <linux/kobject.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/preempt.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/sysfs.h>
@@ -35,6 +38,16 @@
 
 #include "boom.h"
 #include "boom_keys.h"
+
+_Static_assert (sizeof (struct boom_react) == sizeof (an_react),
+                "boom_react size mismatch");
+_Static_assert (sizeof (struct boom_react_act) == sizeof (an_react_act),
+                "boom_react_act size mismatch");
+_Static_assert (offsetof (struct boom_react, act) == offsetof (an_react, act),
+                "boom_react act offset mismatch");
+_Static_assert (offsetof (struct boom_react, strbuf)
+                  == offsetof (an_react, strbuf),
+                "boom_react strbuf offset mismatch");
 
 static unsigned int pool_kb = 4096;
 module_param (pool_kb, uint, 0444);
@@ -63,13 +76,13 @@ MODULE_PARM_DESC (learn_max,
                   "max learning-state region per lef in bytes (writable at "
                   "run time; applies to subsequent loads)");
 
-static char *helpers = "learn,model";
+static char *helpers = "learn,event";
 module_param (helpers, charp, 0444);
 MODULE_PARM_DESC (helpers,
                   "comma-separated helper categories enabled in kernel tier "
-                  "(e.g. learn,model, all, none)");
+                  "(e.g. learn,event, all, none)");
 
-static unsigned int model_max_mb = 64;
+static unsigned int model_max_mb = 512;
 module_param (model_max_mb, uint, 0444);
 MODULE_PARM_DESC (
   model_max_mb, "max resident/staged sonicboom-lite model package size (MiB)");
@@ -101,6 +114,7 @@ static void boom_model_slot_free_locked (struct boom_model_slot *mslot)
 {
   if (!mslot)
     return;
+  vfree (mslot->scratch);
   vfree (mslot->model_mem);
   kfree (mslot);
 }
@@ -231,6 +245,16 @@ static int boom_model_load_locked (const u8 *pkg, size_t len)
     return st == AN_E_SIG ? -EACCES : -EINVAL;
   }
 
+  {
+    size_t ssz = mslot->info.scratch_bytes ? mslot->info.scratch_bytes : 8u;
+    mslot->scratch = vzalloc (ssz);
+    if (!mslot->scratch)
+    {
+      boom_model_slot_free_locked (mslot);
+      return -ENOMEM;
+    }
+  }
+
   mslot->generation = ++boom_state.model_generation;
   mslot->pkg_bytes = (u32)len;
   old = rcu_dereference_protected (boom_state.model,
@@ -329,35 +353,21 @@ static int boom_load_locked (const u8 *buf, u32 len)
               "vm init: %s", an_status_name (st));
     return -ENOMEM;
   }
+  st = an_vm_boot (&slot->vm);
+  if (st == AN_OK)
   {
     struct boom_model_slot *mslot = rcu_dereference_protected (
       boom_state.model, lockdep_is_held (&boom_state.lock));
-    u8 *arena = NULL;
+    bool attach = (mslot != NULL)
+                  && an_helper_cat_enabled (boom_state.helpers_mask, "model");
 
-    if (mslot)
-    {
-      arena = vzalloc (mslot->info.scratch_bytes);
-      if (!arena)
-      {
-        an_vm_fini (&slot->vm);
-        an_unload (&slot->prog);
-        kfree (slot);
-        boom_state.last_status = AN_E_NOMEM;
-        snprintf (boom_state.last_error, sizeof (boom_state.last_error),
-                  "model arena alloc (%u bytes)", mslot->info.scratch_bytes);
-        return -ENOMEM;
-      }
-      an_vm_attach_model (&slot->vm, &mslot->info, arena,
+    if (attach)
+      an_vm_attach_model (&slot->vm, &mslot->info, mslot->scratch,
                           mslot->info.scratch_bytes);
-    }
-    st = an_vm_run (&slot->vm);
-    /* Detach immediately after init so independent model RCU swaps never
-     * leave a dangling pointer inside the stored policy slot. */
-    if (arena)
-    {
+    st = an_vm_event (&slot->vm, NULL, 0u, NULL);
+    /* Detach immediately after init so model RCU swaps stay decoupled. */
+    if (attach)
       an_vm_attach_model (&slot->vm, NULL, NULL, 0u);
-      vfree (arena);
-    }
   }
   slot->init_status = st;
   slot->init_result = slot->vm.result;
@@ -550,14 +560,126 @@ static struct miscdevice model_dev = {
   .mode = 0600,
 };
 
+/* ------------------------------------------------------------ event path */
+
+int boom_react_assess (const u8 *prompt, u32 len, struct boom_react *out)
+{
+  struct boom_slot *slot;
+  struct boom_model_slot *mslot;
+  an_csexp *sp;
+  u16 head;
+  an_status st;
+  int ret = 0;
+
+  if (in_atomic () || irqs_disabled ())
+  {
+    WARN_ON_ONCE (1);
+    return -EWOULDBLOCK;
+  }
+  if (!prompt || len == 0u || len > AN_CSEXP_MAX_LEN || !out)
+    return -EINVAL;
+
+  mutex_lock (&boom_state.lock);
+  slot = rcu_dereference_protected (boom_state.active,
+                                    lockdep_is_held (&boom_state.lock));
+  mslot = rcu_dereference_protected (boom_state.model,
+                                     lockdep_is_held (&boom_state.lock));
+  sp = boom_state.event_sexp;
+  if (!slot)
+  {
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "event rejected: no active policy");
+    ret = -ENOENT;
+    goto out_unlock;
+  }
+  if (!sp)
+  {
+    ret = -ENOMEM;
+    goto out_unlock;
+  }
+  if (an_sexp_parse (prompt, len, sp) != AN_OK || sp->n == 0u
+      || sp->node[0].atom != AN_CS_LIST || sp->node[0].count == 0u)
+  {
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "event rejected: malformed prompt s-expr");
+    ret = -EINVAL;
+    goto out_unlock;
+  }
+
+  head = sp->node[0].first;
+  if (an_csexp_atom_is (sp, prompt, head, "verdict"))
+  {
+    st = an_vm_event (&slot->vm, prompt, len, sp);
+  }
+  else
+  {
+    if (!mslot)
+    {
+      snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+                "event rejected: no loaded SBM model");
+      ret = -ENODEV;
+      goto out_unlock;
+    }
+#ifdef SBL_HAS_EVAL_TEXT
+    st = AN_E_UNSUPPORTED;
+#else
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "SBM text inference pending (sbl_eval_text not yet in sbl.h)");
+    ret = -EOPNOTSUPP;
+    goto out_unlock;
+#endif
+  }
+
+  if (st != AN_OK)
+  {
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "policy run failed (%s): %s", an_status_name (st),
+              slot->vm.errmsg);
+    ret = -EPROTO;
+    goto out_unlock;
+  }
+
+  st = an_react_from_obj (&slot->vm, slot->vm.result, &boom_state.event_react);
+  if (st != AN_OK)
+  {
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "invalid policy react (%s)", an_status_name (st));
+    ret = -EPROTO;
+    goto out_unlock;
+  }
+
+  memcpy (out, &boom_state.event_react, sizeof (*out));
+  boom_state.last_error[0] = '\0';
+  atomic64_inc (&boom_state.events);
+
+out_unlock:
+  mutex_unlock (&boom_state.lock);
+  return ret;
+}
+EXPORT_SYMBOL_GPL (boom_react_assess);
+
+int boom_react_render (const struct boom_react *r, char *buf, u32 cap)
+{
+  u32 n;
+
+  if (!r || !buf || cap == 0u)
+    return -EINVAL;
+  n = an_react_render ((const an_react *)(const void *)r, buf, cap);
+  if (n >= cap)
+    return -ENOSPC;
+  return (int)n;
+}
+EXPORT_SYMBOL_GPL (boom_react_render);
+
 /* ------------------------------------------------------------ query */
 
-#define QUERY_MAX 512u
-#define ANSWER_MAX 1024u
+#define QUERY_MAX AN_CSEXP_MAX_LEN
+#define ANSWER_MAX 8192u
 
 struct session
 {
   an_csexp sexp;
+  struct boom_react react;
   u8 req[QUERY_MAX];
   char answer[ANSWER_MAX];
   size_t len;
@@ -603,12 +725,13 @@ static size_t answer_status (char *buf, size_t cap)
   n = scnprintf (
     buf, cap,
     "(status (loaded %s) (signed %s) (gen %llu) (loads %llu) (swaps %llu)"
-    " (rejects %llu) (queries %lld) (last %s) (result %s) (pool-used %zu)"
-    " (pool-peak %zu) (pool-size %zu) (gc %u))\n",
+    " (rejects %llu) (queries %lld) (events %lld) (last %s) (result %s)"
+    " (pool-used %zu) (pool-peak %zu) (pool-size %zu) (gc %u))\n",
     loaded ? "#t" : "#f", is_signed ? "#t" : "#f", gen,
     READ_ONCE (boom_state.loads), READ_ONCE (boom_state.swaps),
     READ_ONCE (boom_state.rejects),
-    (long long)atomic64_read (&boom_state.queries), an_status_name (st), res,
+    (long long)atomic64_read (&boom_state.queries),
+    (long long)atomic64_read (&boom_state.events), an_status_name (st), res,
     READ_ONCE (boom_state.pool.used), READ_ONCE (boom_state.pool.peak),
     READ_ONCE (boom_state.pool.size), gc);
   return n;
@@ -717,7 +840,8 @@ static size_t answer_model_info (char *buf, size_t cap)
   if (!loaded)
     return scnprintf (
       buf, cap,
-      "(model-info (loaded #f) (loads %llu) (swaps %llu) (rejects %llu))\n",
+      "(model-info (loaded #f) (loads %llu) (swaps %llu) (rejects %llu)"
+      " (tokenizer #f))\n",
       READ_ONCE (boom_state.model_loads), READ_ONCE (boom_state.model_swaps),
       READ_ONCE (boom_state.model_rejects));
 
@@ -729,10 +853,16 @@ static size_t answer_model_info (char *buf, size_t cap)
     buf, cap,
     "(model-info (loaded #t) (gen %llu) (loads %llu) (swaps %llu)"
     " (rejects %llu) (pkg-bytes %u) (input-bytes %u) (outputs %u)"
-    " (scratch-bytes %u) (cost %llu) (hash \"%s\"))\n",
+    " (scratch-bytes %u) (cost %llu) (tokenizer %s) (hash \"%s\"))\n",
     gen, READ_ONCE (boom_state.model_loads), READ_ONCE (boom_state.model_swaps),
     READ_ONCE (boom_state.model_rejects), pkg_bytes, in_bytes, n_out, scratch,
-    (unsigned long long)cost, hex);
+    (unsigned long long)cost,
+#ifdef SBL_HAS_EVAL_TEXT
+    "#t",
+#else
+    "#f",
+#endif
+    hex);
 }
 
 static size_t answer_ping (char *buf, size_t cap, const an_csexp *sp,
@@ -827,6 +957,42 @@ static ssize_t q_write (struct file *f, const char __user *ubuf, size_t len,
                                        s->req, argc, arg1)
                         : scnprintf (s->answer, sizeof (s->answer),
                                      "(error bad-arity)\n");
+  else if (an_csexp_atom_is (&s->sexp, s->req, head, "evaluate"))
+  {
+    if (argc != 1u || arg1 >= s->sexp.n || arg1 >= AN_CSEXP_NODES)
+    {
+      s->len = scnprintf (s->answer, sizeof (s->answer), "(error bad-arity)\n");
+    }
+    else
+    {
+      const an_csnode *nd = &s->sexp.node[arg1];
+      if (nd->atom != AN_CS_LIST || nd->off > s->sexp.buflen || nd->len == 0u
+          || nd->len > s->sexp.buflen - nd->off)
+      {
+        s->len
+          = scnprintf (s->answer, sizeof (s->answer), "(error bad-argument)\n");
+      }
+      else
+      {
+        int rc = boom_react_assess (s->req + nd->off, nd->len, &s->react);
+        if (rc < 0)
+        {
+          s->len = scnprintf (s->answer, sizeof (s->answer),
+                              "(error assess %d)\n", rc);
+        }
+        else
+        {
+          int rn
+            = boom_react_render (&s->react, s->answer, (u32)sizeof (s->answer));
+          if (rn < 0)
+            s->len = scnprintf (s->answer, sizeof (s->answer),
+                                "(error render %d)\n", rn);
+          else
+            s->len = (size_t)rn;
+        }
+      }
+    }
+  }
   else
     s->len
       = scnprintf (s->answer, sizeof (s->answer), "(error unknown-command)\n");
@@ -916,6 +1082,7 @@ static int __init animula_boom_init (void)
   RCU_INIT_POINTER (boom_state.active, NULL);
   RCU_INIT_POINTER (boom_state.model, NULL);
   atomic64_set (&boom_state.queries, 0);
+  atomic64_set (&boom_state.events, 0);
   if (BOOM_MODEL_TRUSTED_KEY_COUNT == 0u && model_pk_hex
       && model_pk_hex[0] != '\0')
   {
@@ -932,9 +1099,16 @@ static int __init animula_boom_init (void)
             helpers ? helpers : "");
     return -EINVAL;
   }
+  boom_state.event_sexp = vzalloc (sizeof (*boom_state.event_sexp));
+  if (!boom_state.event_sexp)
+    return -ENOMEM;
   boom_state.region = vzalloc (size);
   if (!boom_state.region)
+  {
+    vfree (boom_state.event_sexp);
+    boom_state.event_sexp = NULL;
     return -ENOMEM;
+  }
   boom_pool_init (&boom_state.pool, boom_state.region, size);
 
   boom_kobj = kobject_create_and_add ("animula-boom", kernel_kobj);
@@ -969,6 +1143,8 @@ err_kobj:
   kobject_put (boom_kobj);
 err_pool:
   vfree (boom_state.region);
+  vfree (boom_state.event_sexp);
+  boom_state.event_sexp = NULL;
   return ret;
 }
 
@@ -983,6 +1159,8 @@ static void __exit animula_boom_exit (void)
   boom_model_unload_locked ();
   mutex_unlock (&boom_state.lock);
   vfree (boom_state.region);
+  vfree (boom_state.event_sexp);
+  boom_state.event_sexp = NULL;
 }
 
 module_init (animula_boom_init);

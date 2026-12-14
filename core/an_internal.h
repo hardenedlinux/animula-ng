@@ -32,6 +32,11 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
 an_status an_learn_init (an_vm *vm);
 void an_learn_fini (an_vm *vm);
 
+/* event.c: event input helpers (primitives 150..151) */
+bool an_event_implemented (uint16_t pn);
+an_status an_event_call (an_vm *vm, uint16_t pn, const an_obj *args,
+                         an_obj *out);
+
 /* model.c: inference helpers (primitives 145..149, compiled under AN_MODEL) */
 #if defined(AN_MODEL)
 bool an_model_implemented (uint16_t pn);

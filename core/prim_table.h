@@ -7,12 +7,14 @@
 #define AN_PRIM_COUNT 206u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
-#define AN_HCAT_COUNT 2u
+#define AN_HCAT_COUNT 3u
 #define AN_HCAT_ID_LEARN 1u
 #define AN_HCAT_LEARN (1u << 0u)
 #define AN_HCAT_ID_MODEL 2u
 #define AN_HCAT_MODEL (1u << 1u)
-#define AN_HCAT_ALL 0x3u
+#define AN_HCAT_ID_EVENT 3u
+#define AN_HCAT_EVENT (1u << 2u)
+#define AN_HCAT_ALL 0x7u
 
 /* bit 0: accepted in the full tier, bit 1: in the kernel tier */
 static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
@@ -166,8 +168,8 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   3, /* 147 model-hash */
   3, /* 148 model-choose */
   3, /* 149 model-choose-ids */
-  0, /* 150 reserved */
-  0, /* 151 reserved */
+  3, /* 150 event-input */
+  3, /* 151 event-input-text */
   0, /* 152 reserved */
   0, /* 153 reserved */
   0, /* 154 reserved */
@@ -231,7 +233,7 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
@@ -239,6 +241,7 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
   "learn",
   "model",
+  "event",
 };
 
 static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
@@ -403,8 +406,8 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "model-hash",
   "model-choose",
   "model-choose-ids",
-  "reserved",
-  "reserved",
+  "event-input",
+  "event-input-text",
   "reserved",
   "reserved",
   "reserved",

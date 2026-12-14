@@ -4,7 +4,7 @@
 obj-m := animula_boom.o
 animula_boom-y := animula_boom_main.o vos_boom.o boom_pool.o \
                   core_heap.o core_verify.o core_interp.o core_prim.o \
-                  core_learn.o core_csexp.o core_sig.o core_model.o \
+                  core_learn.o core_csexp.o core_event.o core_sig.o core_model.o \
                   sbl_learn.o sbl_blake2s.o sbl_sbl.o sbl_plan.o sbl_kern.o \
                   sbl_spx.o
 

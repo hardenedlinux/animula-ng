@@ -39,7 +39,7 @@ SBL_MODEL=(sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c
            sonicboom-lite/src/kern_scalar.c sonicboom-lite/src/blake2s.c
            sonicboom-lite/src/spx_b2s.c)
 CORE_ALL=(core/verify.c core/heap.c core/prim.c core/interp.c core/csexp.c
-          core/learn.c core/sig.c "${SBL[@]}")
+          core/learn.c core/event.c core/sig.c "${SBL[@]}")
 CBMC_CHECKS=(--bounds-check --pointer-check --signed-overflow-check
              --unsigned-overflow-check --conversion-check --div-by-zero-check
              --unwinding-assertions --object-bits 12)
@@ -115,8 +115,8 @@ job_cmd () {
     eva:learn)
       CMD=("${eva[@]}" "${cpp[@]}" -eva-slevel-function sbl_blake2s:65
            -eva-domains-function equality:sbl_div_round
-           verify/eva/learn.c core/learn.c core/heap.c core/prim.c "${SBL[@]}"
-           verify/vos_stub.c) ;;
+           verify/eva/learn.c core/learn.c core/event.c core/csexp.c
+           core/heap.c core/prim.c "${SBL[@]}" verify/vos_stub.c) ;;
     eva:heap)
       CMD=("${eva[@]}" "${cpp[@]}"
            verify/eva/heap.c core/heap.c verify/vos_stub.c) ;;
@@ -130,7 +130,8 @@ job_cmd () {
     eva:model)
       CMD=("${eva[@]}" "${cpp[@]}" -cpp-extra-args=-DAN_MODEL
            -eva-domains-function equality:sbl_div_round
-           verify/eva/model.c core/model.c core/learn.c core/heap.c core/prim.c
+           verify/eva/model.c core/model.c core/learn.c core/event.c
+           core/csexp.c core/heap.c core/prim.c
            sonicboom-lite/src/learn.c "${SBL_MODEL[@]}" verify/vos_stub.c) ;;
     eva:kern)
       CMD=(frama-c -c11 -machdep x86_64 -eva -eva-precision "$EVA_PRECISION"

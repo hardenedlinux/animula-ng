@@ -453,6 +453,12 @@ typedef struct an_vm
   uint8_t *tensor_arena;
   uint32_t tensor_arena_bytes;
 
+  /* host-supplied read-only event input for the current an_vm_event call */
+  const uint8_t *event_in;
+  uint32_t event_in_len;
+  const void *event_sexp;
+  bool booted;
+
   an_obj eq_a[AN_EQUAL_DEPTH]; /* equal? work stack */
   an_obj eq_b[AN_EQUAL_DEPTH];
   uint32_t gc_count;
@@ -479,6 +485,7 @@ bool an_sig_verify (const uint8_t *msg, uint32_t msg_len,
 bool an_parse_helpers (const char *spec, uint32_t *out);
 uint32_t an_helper_cat_count (void);
 const char *an_helper_cat_name (uint32_t idx);
+bool an_helper_cat_enabled (uint32_t mask, const char *name);
 an_status an_load_with (const uint8_t *buf, uint32_t len,
                         const an_load_opts *opts, an_prog *out, char *err,
                         uint32_t errlen);
@@ -494,6 +501,11 @@ an_status an_model_load (const uint8_t *pkg, size_t len,
                          const uint8_t pubkey[AN_MODEL_PK_BYTES],
                          uint8_t *model_mem, size_t model_mem_bytes,
                          an_model_info *out);
+an_status an_model_choose_raw (const an_model_info *mi,
+                               const uint8_t *ctx_bytes, uint32_t ctx_len,
+                               const uint32_t *option_ids, uint32_t n_opts,
+                               uint8_t *arena, uint32_t arena_bytes,
+                               uint32_t *out_choice, int32_t *out_scores);
 #endif
 
 /* vm */
@@ -501,7 +513,8 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg);
 void an_vm_fini (an_vm *vm);
 an_status an_vm_attach_model (an_vm *vm, const an_model_info *model,
                               uint8_t *arena, uint32_t arena_bytes);
-an_status an_vm_run (an_vm *vm); /* global init, then main */
+an_status an_vm_boot (an_vm *vm); /* run global init once */
+an_status an_vm_run (an_vm *vm);  /* global init, then main */
 
 /* disassembly / IR dump for tools (no allocation) */
 const char *an_op_name (uint8_t op);
@@ -551,6 +564,51 @@ bool an_csexp_atom_u32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
                         uint32_t max, uint32_t *out);
 bool an_csexp_atom_i32 (const an_csexp *s, const uint8_t *buf, uint16_t id,
                         int32_t min, int32_t max, int32_t *out);
+
+an_status an_vm_event (an_vm *vm, const uint8_t *in, uint32_t len,
+                       const an_csexp *parsed);
+
+/* event.c: bounded batch react ABI (no control flow) */
+#define AN_REACT_ABI 1u
+#define AN_REACT_MAX_ACTS 32u
+#define AN_REACT_STR_CAP 256u
+
+#define AN_REACT_ARG_NONE 0u
+#define AN_REACT_ARG_INT 1u
+#define AN_REACT_ARG_STR 2u
+
+enum an_react_op
+{
+  AN_REACT_ALLOW = 1,
+  AN_REACT_LOG,
+  AN_REACT_ALERT,
+  AN_REACT_RATE_LIMIT,
+  AN_REACT_KILL,
+  AN_REACT_BLOCK,
+  AN_REACT_ISOLATE,
+  AN_REACT_QUARANTINE
+};
+
+typedef struct an_react_act
+{
+  uint16_t op;
+  uint16_t flags; /* bits 0..1: arg[0] kind, bits 2..3: arg[1] kind */
+  uint32_t arg[2];
+} an_react_act;
+
+typedef struct an_react
+{
+  uint32_t version;
+  uint16_t n_acts;
+  uint16_t flags;
+  uint16_t str_used;
+  uint16_t pad;
+  an_react_act act[AN_REACT_MAX_ACTS];
+  char strbuf[AN_REACT_STR_CAP];
+} an_react;
+
+an_status an_react_from_obj (const an_vm *vm, an_obj obj, an_react *out);
+uint32_t an_react_render (const an_react *r, char *buf, uint32_t cap);
 
 /* ------------------------------------------------------------------ */
 /* Internal helpers shared between core files                            */

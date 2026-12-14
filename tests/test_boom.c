@@ -4,6 +4,7 @@
  * reader and boom pool / lifecycle semantics).
  */
 #include "../core/an.h"
+#include "../core/an_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +93,22 @@ static void test_sexp_valid (void)
   /* exact max depth = AN_CSEXP_DEPTH (8) */
   s = "((((((((ok))))))))";
   check (parse_str (s, &sp) == AN_OK && sp.n == 9u, "sexp: max depth ok");
+
+  /* list node off/len span recording */
+  s = "(evaluate (verdict (attack #t) (conf 93)))";
+  check (parse_str (s, &sp) == AN_OK, "sexp: evaluate slice parse");
+  {
+    uint16_t cmd = sp.node[0].first;
+    uint16_t arg1 = sp.node[cmd].next;
+    check (sp.node[0].off == 0u && sp.node[0].len == (uint32_t)strlen (s),
+           "sexp: root list span");
+    check (sp.node[arg1].atom == AN_CS_LIST && sp.node[arg1].off == 10u
+             && sp.node[arg1].len == 31u
+             && memcmp (s + sp.node[arg1].off,
+                        "(verdict (attack #t) (conf 93))", sp.node[arg1].len)
+                  == 0,
+           "sexp: nested list slice off/len");
+  }
 }
 
 static void test_sexp_reject (void)
@@ -268,11 +285,226 @@ static void test_hot_swap (void)
          "swap: zero pool bytes after final unload");
 }
 
+static an_obj mk_mstr (an_vm *vm, const char *s)
+{
+  an_obj o = an_null ();
+  uint32_t len = (uint32_t)strlen (s);
+  uint32_t i;
+  if (an_new_bytes (vm, AN_T_MSTRING, len, &o) != AN_OK)
+    return an_unspec ();
+  for (i = 0u; i < len; i++)
+    an_heap_set_byte (vm, o.v, i, (uint8_t)s[i]);
+  return o;
+}
+
+static an_obj mk_pair (an_vm *vm, an_obj car, an_obj cdr)
+{
+  an_obj o = an_null ();
+  if (an_cons (vm, car, cdr, &o) != AN_OK)
+    return an_unspec ();
+  return o;
+}
+
+static void test_event_and_react (void)
+{
+  um_slot slot;
+  an_csexp sp;
+  an_obj out, ev, txt;
+  an_react react;
+  char rbuf[512];
+  uint32_t rlen;
+  const char *verdict = "(verdict (v 1) (attack #t) (category "
+                        "\"credential-access\") (conf 93) (neg -5) (empty ()))";
+
+  memset (&slot, 0, sizeof (slot));
+  check (load_slot (&slot, "tests/kernel/fact.lef", 3) == AN_OK,
+         "event: load fact.lef");
+
+  /* Verify an_vm_boot + multiple an_vm_event runs preserve globals & clear
+   * event_in. */
+  check (an_vm_boot (&slot.vm) == AN_OK && slot.vm.booted,
+         "event: an_vm_boot succeeds");
+  check (
+    an_sexp_parse ((const uint8_t *)verdict, (uint32_t)strlen (verdict), &sp)
+      == AN_OK,
+    "event: parse verdict");
+  check (an_vm_event (&slot.vm, (const uint8_t *)verdict,
+                      (uint32_t)strlen (verdict), &sp)
+             == AN_OK
+           && slot.vm.result.t == AN_T_INT
+           && (int32_t)slot.vm.result.v == 3628800,
+         "event: an_vm_event run 1");
+  check (slot.vm.event_in == NULL && slot.vm.event_in_len == 0u
+           && slot.vm.event_sexp == NULL,
+         "event: event_in cleared after run");
+  check (an_vm_event (&slot.vm, (const uint8_t *)verdict,
+                      (uint32_t)strlen (verdict), &sp)
+             == AN_OK
+           && slot.vm.result.t == AN_T_INT
+           && (int32_t)slot.vm.result.v == 3628800,
+         "event: an_vm_event run 2 preserves globals");
+
+  /* Helper 150/151 without active event -> #f */
+  check (an_event_call (&slot.vm, 150u, NULL, &ev) == AN_OK && ev.t == AN_T_BOOL
+           && ev.v == 0u,
+         "event: event-input #f when no event");
+  check (an_event_call (&slot.vm, 151u, NULL, &txt) == AN_OK
+           && txt.t == AN_T_BOOL && txt.v == 0u,
+         "event: event-input-text #f when no event");
+
+  /* Helper 150/151 with event attached -> materialized list + raw bytevector */
+  slot.vm.event_in = (const uint8_t *)verdict;
+  slot.vm.event_in_len = (uint32_t)strlen (verdict);
+  slot.vm.event_sexp = &sp;
+  check (an_event_call (&slot.vm, 150u, NULL, &ev) == AN_OK
+           && ev.t == AN_T_PAIR,
+         "event: event-input materializes list");
+  {
+    an_obj head = an_car (&slot.vm, ev);
+    an_obj c1 = an_car (&slot.vm, an_cdr (&slot.vm, ev));
+    an_obj c2 = an_car (&slot.vm, an_cdr (&slot.vm, an_cdr (&slot.vm, ev)));
+    an_obj c3 = an_car (
+      &slot.vm, an_cdr (&slot.vm, an_cdr (&slot.vm, an_cdr (&slot.vm, ev))));
+    an_obj c4 = an_car (
+      &slot.vm,
+      an_cdr (&slot.vm,
+              an_cdr (&slot.vm, an_cdr (&slot.vm, an_cdr (&slot.vm, ev)))));
+    an_obj c5 = an_car (
+      &slot.vm,
+      an_cdr (
+        &slot.vm,
+        an_cdr (&slot.vm,
+                an_cdr (&slot.vm, an_cdr (&slot.vm, an_cdr (&slot.vm, ev))))));
+    an_obj c6 = an_car (
+      &slot.vm,
+      an_cdr (
+        &slot.vm,
+        an_cdr (&slot.vm,
+                an_cdr (&slot.vm,
+                        an_cdr (&slot.vm,
+                                an_cdr (&slot.vm, an_cdr (&slot.vm, ev)))))));
+    check (head.t == AN_T_MSTRING && an_seq_len (&slot.vm, head) == 7u,
+           "event: materialized head atom");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c1)).t == AN_T_INT
+             && (int32_t)an_car (&slot.vm, an_cdr (&slot.vm, c1)).v == 1,
+           "event: materialized positive int");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c2)).t == AN_T_BOOL
+             && an_car (&slot.vm, an_cdr (&slot.vm, c2)).v == 1u,
+           "event: materialized #t");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c3)).t == AN_T_MSTRING
+             && an_seq_len (&slot.vm, an_car (&slot.vm, an_cdr (&slot.vm, c3)))
+                  == 17u,
+           "event: materialized string");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c4)).t == AN_T_INT
+             && (int32_t)an_car (&slot.vm, an_cdr (&slot.vm, c4)).v == 93,
+           "event: materialized conf 93");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c5)).t == AN_T_INT
+             && (int32_t)an_car (&slot.vm, an_cdr (&slot.vm, c5)).v == -5,
+           "event: materialized negative int");
+    check (an_car (&slot.vm, an_cdr (&slot.vm, c6)).t == AN_T_NULL,
+           "event: materialized empty list");
+  }
+  check (an_event_call (&slot.vm, 151u, NULL, &txt) == AN_OK
+           && txt.t == AN_T_MBV
+           && an_seq_len (&slot.vm, txt) == (uint32_t)strlen (verdict),
+         "event: event-input-text bytevector");
+  slot.vm.event_in = NULL;
+  slot.vm.event_in_len = 0u;
+  slot.vm.event_sexp = NULL;
+
+  /* React codec: single action (allow) */
+  out = mk_pair (&slot.vm, mk_mstr (&slot.vm, "allow"), an_null ());
+  check (an_react_from_obj (&slot.vm, out, &react) == AN_OK
+           && react.n_acts == 1u && react.act[0].op == AN_REACT_ALLOW,
+         "react: single action (allow)");
+  rlen = an_react_render (&react, rbuf, (uint32_t)sizeof (rbuf));
+  check (strcmp (rbuf, "(react (v 1) (acts (allow)))\n") == 0
+           && rlen == (uint32_t)strlen (rbuf),
+         "react: render (allow)");
+
+  /* React codec: batch list ((alert "cred") (block 60)) */
+  {
+    an_obj a1
+      = mk_pair (&slot.vm, mk_mstr (&slot.vm, "alert"),
+                 mk_pair (&slot.vm, mk_mstr (&slot.vm, "cred"), an_null ()));
+    an_obj a2 = mk_pair (&slot.vm, mk_mstr (&slot.vm, "block"),
+                         mk_pair (&slot.vm, an_int (60), an_null ()));
+    out = mk_pair (&slot.vm, a1, mk_pair (&slot.vm, a2, an_null ()));
+    check (an_react_from_obj (&slot.vm, out, &react) == AN_OK
+             && react.n_acts == 2u && react.act[0].op == AN_REACT_ALERT
+             && react.act[1].op == AN_REACT_BLOCK
+             && (int32_t)react.act[1].arg[0] == 60,
+           "react: batch action list");
+    an_react_render (&react, rbuf, (uint32_t)sizeof (rbuf));
+    check (strcmp (rbuf, "(react (v 1) (acts (alert \"cred\") (block 60)))\n")
+             == 0,
+           "react: render batch");
+  }
+
+  /* React codec: wrapped (react (v 1) (act kill 1234) (why (conf 93)) (batch
+   * (log))) */
+  {
+    an_obj cl_v = mk_pair (&slot.vm, mk_mstr (&slot.vm, "v"),
+                           mk_pair (&slot.vm, an_int (1), an_null ()));
+    an_obj cl_act
+      = mk_pair (&slot.vm, mk_mstr (&slot.vm, "act"),
+                 mk_pair (&slot.vm, mk_mstr (&slot.vm, "kill"),
+                          mk_pair (&slot.vm, an_int (1234), an_null ())));
+    an_obj cl_why = mk_pair (&slot.vm, mk_mstr (&slot.vm, "why"),
+                             mk_pair (&slot.vm, an_int (93), an_null ()));
+    an_obj cl_batch
+      = mk_pair (&slot.vm, mk_mstr (&slot.vm, "batch"),
+                 mk_pair (&slot.vm, mk_mstr (&slot.vm, "log"), an_null ()));
+    out = mk_pair (
+      &slot.vm, mk_mstr (&slot.vm, "react"),
+      mk_pair (&slot.vm, cl_v,
+               mk_pair (&slot.vm, cl_act,
+                        mk_pair (&slot.vm, cl_why,
+                                 mk_pair (&slot.vm, cl_batch, an_null ())))));
+    check (an_react_from_obj (&slot.vm, out, &react) == AN_OK
+             && react.n_acts == 2u && react.act[0].op == AN_REACT_KILL
+             && (int32_t)react.act[0].arg[0] == 1234
+             && react.act[1].op == AN_REACT_LOG,
+           "react: wrapped (react ...)");
+    an_react_render (&react, rbuf, (uint32_t)sizeof (rbuf));
+    check (strcmp (rbuf, "(react (v 1) (acts (kill 1234) (log)))\n") == 0,
+           "react: render wrapped");
+  }
+
+  /* React negative / fail-closed cases */
+  check (an_react_from_obj (&slot.vm, an_null (), &react) == AN_E_TYPE,
+         "react: reject empty list");
+  check (an_react_from_obj (&slot.vm, an_int (42), &react) == AN_E_TYPE,
+         "react: reject non-list");
+  check (an_react_from_obj (
+           &slot.vm,
+           mk_pair (&slot.vm, mk_mstr (&slot.vm, "bogus"), an_null ()), &react)
+           == AN_E_TYPE,
+         "react: reject unknown op");
+  {
+    an_obj cl_v = mk_pair (&slot.vm, mk_mstr (&slot.vm, "v"),
+                           mk_pair (&slot.vm, an_int (99), an_null ()));
+    an_obj cl_act
+      = mk_pair (&slot.vm, mk_mstr (&slot.vm, "act"),
+                 mk_pair (&slot.vm, mk_mstr (&slot.vm, "allow"), an_null ()));
+    out = mk_pair (
+      &slot.vm, mk_mstr (&slot.vm, "react"),
+      mk_pair (&slot.vm, cl_v, mk_pair (&slot.vm, cl_act, an_null ())));
+    check (an_react_from_obj (&slot.vm, out, &react) == AN_E_RANGE,
+           "react: reject bad react version");
+  }
+
+  free_slot (&slot);
+  check (boom_um_pool_used () == 0u && boom_um_pool_check () == 0,
+         "event: zero pool bytes after free");
+}
+
 int main (void)
 {
   test_sexp_valid ();
   test_sexp_reject ();
   test_hot_swap ();
+  test_event_and_react ();
   check (boom_um_pool_check () == 0, "boom-um pool check");
   check (boom_um_pool_used () == 0u, "boom-um pool zero used");
   printf ("[boom-um-unit] checks=%d fail=%d\n", checks, fails);

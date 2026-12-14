@@ -226,6 +226,55 @@ static an_status extract_option_ids (const an_vm *vm, an_obj obj,
   return AN_E_TYPE;
 }
 
+an_status an_model_choose_raw (const an_model_info *mi,
+                               const uint8_t *ctx_bytes, uint32_t ctx_len,
+                               const uint32_t *option_ids, uint32_t n_opts,
+                               uint8_t *arena, uint32_t arena_bytes,
+                               uint32_t *out_choice, int32_t *out_scores)
+{
+  sbl_tensor ctx;
+  sbl_options opts;
+  sbl_arena sarena;
+  sbl_result res;
+  int32_t local_scores[AN_MODEL_MAX_OPTS];
+  uint32_t i;
+  int rc;
+
+  if (mi == NULL || mi->model == NULL || arena == NULL
+      || arena_bytes < mi->scratch_bytes)
+    return AN_E_UNSUPPORTED;
+  if (ctx_bytes == NULL)
+    return AN_E_TYPE;
+  if (ctx_len != mi->input_bytes)
+    return AN_E_RANGE;
+  if (n_opts == 0u || n_opts > AN_MODEL_MAX_OPTS)
+    return AN_E_RANGE;
+
+  ctx.dtype = mi->input_dtype;
+  ctx.rank = mi->input_rank;
+  for (i = 0u; i < 4u; i++)
+    ctx.shape[i] = mi->input_shape[i];
+  ctx.data = ctx_bytes;
+
+  opts.n_options = n_opts;
+  opts.option_ids = option_ids;
+  opts.option_inputs = NULL;
+
+  sarena.base = arena;
+  sarena.size = arena_bytes;
+
+  an_memset (&res, 0, sizeof (res));
+  res.scores = out_scores ? out_scores : local_scores;
+
+  rc = sbl_choose ((const sbl_model *)mi->model, &ctx, &opts, sarena, &res);
+  if (rc != SBL_OK)
+    return map_sbl_err (rc);
+
+  if (out_choice != NULL)
+    *out_choice = res.choice;
+  return AN_OK;
+}
+
 static an_status run_choose (an_vm *vm, an_obj ctx_obj,
                              const uint32_t *option_ids, uint32_t n_opts,
                              an_obj *out)
@@ -233,14 +282,8 @@ static an_status run_choose (an_vm *vm, an_obj ctx_obj,
   const an_model_info *mi = vm->model;
   const uint8_t *ctx_bytes;
   uint32_t ctx_len = 0u;
-  sbl_tensor ctx;
-  sbl_options opts;
-  sbl_arena arena;
-  sbl_result res;
-  int32_t scores[AN_MODEL_MAX_OPTS];
-  uint32_t i;
+  uint32_t choice = 0u;
   an_status st;
-  int rc;
 
   if (mi == NULL || mi->model == NULL || vm->tensor_arena == NULL
       || vm->tensor_arena_bytes < mi->scratch_bytes)
@@ -258,27 +301,13 @@ static an_status run_choose (an_vm *vm, an_obj ctx_obj,
   if (st != AN_OK)
     return st;
 
-  ctx.dtype = mi->input_dtype;
-  ctx.rank = mi->input_rank;
-  for (i = 0u; i < 4u; i++)
-    ctx.shape[i] = mi->input_shape[i];
-  ctx.data = ctx_bytes;
+  st = an_model_choose_raw (mi, ctx_bytes, ctx_len, option_ids, n_opts,
+                            vm->tensor_arena, vm->tensor_arena_bytes, &choice,
+                            NULL);
+  if (st != AN_OK)
+    return st;
 
-  opts.n_options = n_opts;
-  opts.option_ids = option_ids;
-  opts.option_inputs = NULL;
-
-  arena.base = vm->tensor_arena;
-  arena.size = vm->tensor_arena_bytes;
-
-  an_memset (&res, 0, sizeof (res));
-  res.scores = scores;
-
-  rc = sbl_choose ((const sbl_model *)mi->model, &ctx, &opts, arena, &res);
-  if (rc != SBL_OK)
-    return map_sbl_err (rc);
-
-  *out = an_int ((int32_t)res.choice);
+  *out = an_int ((int32_t)choice);
   return AN_OK;
 }
 

@@ -455,6 +455,8 @@ bool an_helper_implemented (uint16_t pn)
 {
   if (pn >= H_LEARN_REF && pn <= H_REF_HASH)
     return true;
+  if (an_event_implemented (pn))
+    return true;
 #if defined(AN_MODEL)
   if (an_model_implemented (pn))
     return true;
@@ -471,6 +473,8 @@ an_status an_helper_call (an_vm *vm, uint16_t pn, const an_obj *args,
   int32_t i1 = 0;
 
   *out = an_unspec ();
+  if (an_event_implemented (pn))
+    return an_event_call (vm, pn, args, out);
 #if defined(AN_MODEL)
   if (an_model_implemented (pn))
     return an_model_call (vm, pn, args, out);

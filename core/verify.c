@@ -633,6 +633,25 @@ const char *an_helper_cat_name (uint32_t idx)
   return an_hcat_name[idx];
 }
 
+bool an_helper_cat_enabled (uint32_t mask, const char *name)
+{
+  uint32_t ci;
+  if (name == NULL)
+    return false;
+  /*@ loop variant AN_HCAT_COUNT - ci; */
+  for (ci = 0u; ci < AN_HCAT_COUNT; ci++)
+  {
+    const char *cat = an_hcat_name[ci];
+    uint32_t i = 0u;
+    /*@ loop variant 64 - i; */
+    while (i < 64u && name[i] != '\0' && cat[i] != '\0' && name[i] == cat[i])
+      i++;
+    if (name[i] == '\0' && cat[i] == '\0')
+      return (mask & (1u << ci)) != 0u;
+  }
+  return false;
+}
+
 /* Parse a comma-separated list of helper category names ("learn", "all",
  * "none", or "") into a bitmask. */
 bool an_parse_helpers (const char *spec, uint32_t *out)

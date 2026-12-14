@@ -450,7 +450,8 @@
   (base 128)
   (categories
    (learn 0 "online-learning state over sonicboom-lite")
-   (model 1 "read-only inference over the loaded sonicboom-lite model slot"))
+   (model 1 "read-only inference over the loaded sonicboom-lite model slot")
+   (event 2 "read-only event/verdict input supplied by the host"))
   (learning-state
    "A non-moving, pointer-free region declared per object in the lef
     metadata trailer: (learn OBJ ...), where each OBJ is one of
@@ -538,7 +539,15 @@
   (helper 149 model-choose-ids (arity 2) (args (bytes ctx) (obj option-ids)) (ret int)
           (category model) (budget (const 100))
           (full allow) (kernel allow) (wraps sbl_choose)
-          (note "run the attached model over candidate option-ids (list or vector); return argmax index")))
+          (note "run the attached model over candidate option-ids (list or vector); return argmax index"))
+  (helper 150 event-input (arity 0) (args) (ret obj)
+          (category event) (budget (const 16))
+          (full allow) (kernel allow)
+          (note "return the parsed verdict S-expression for the current event, or #f if none"))
+  (helper 151 event-input-text (arity 0) (args) (ret bytes)
+          (category event) (budget (const 8))
+          (full allow) (kernel allow)
+          (note "return the raw event input bytes as a bytevector, or #f if none")))
 
  ;; ------------------------------------------------------------------
  ;; Verifier rules (summary; each instr's verify clause is authoritative)

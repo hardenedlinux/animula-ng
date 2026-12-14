@@ -31,15 +31,15 @@
 
 #define MAX_LEF_BYTES (512u * 1024u)
 #define STREAM_CHUNK (64u * 1024u)
-#define QUERY_MAX 512u
-#define ANSWER_MAX 1024u
+#define QUERY_MAX 65536u
+#define ANSWER_MAX 8192u
 
 static void usage (FILE *out)
 {
   fprintf (out, "Usage:\n"
                 "  boomctl load-policy <file.lef> [ctl-dev]\n"
                 "  boomctl load-model  <file.sbm> [model-dev]\n"
-                "  boomctl query       <sexp>     [query-dev]\n"
+                "  boomctl query       <sexp|->   [query-dev]\n"
                 "  boomctl status      [sysfs-dir]\n");
 }
 
@@ -286,18 +286,76 @@ out:
   return rc;
 }
 
+static int read_stdin_query (char **out_buf, size_t *out_len)
+{
+  char *buf = malloc (QUERY_MAX + 1u);
+  size_t total = 0u;
+
+  if (!buf)
+  {
+    fprintf (stderr, "boomctl: out of memory\n");
+    return -1;
+  }
+  while (total <= QUERY_MAX)
+  {
+    ssize_t r = read (STDIN_FILENO, buf + total, (QUERY_MAX + 1u) - total);
+    if (r < 0)
+    {
+      if (errno == EINTR)
+        continue;
+      fprintf (stderr, "boomctl: read stdin: %s\n", strerror (errno));
+      free (buf);
+      return -1;
+    }
+    if (r == 0)
+      break;
+    total += (size_t)r;
+  }
+  if (total == 0u || total > QUERY_MAX)
+  {
+    fprintf (stderr, "boomctl: stdin query length %zu out of range (1..%u)\n",
+             total, QUERY_MAX);
+    free (buf);
+    return -1;
+  }
+  buf[total] = '\0';
+  *out_buf = buf;
+  *out_len = total;
+  return 0;
+}
+
 static int cmd_query (const char *sexp, const char *dev)
 {
-  size_t qlen = strlen (sexp);
-  char ans[ANSWER_MAX + 1u];
+  char *owned_req = NULL;
+  const char *req = sexp;
+  size_t qlen = 0u;
+  char *ans;
   int fd;
   ssize_t w;
   ssize_t r;
 
-  if (qlen == 0u || qlen > QUERY_MAX)
+  if (strcmp (sexp, "-") == 0)
   {
-    fprintf (stderr, "boomctl: query length %zu out of range (1..%u)\n", qlen,
-             QUERY_MAX);
+    if (read_stdin_query (&owned_req, &qlen) != 0)
+      return 1;
+    req = owned_req;
+  }
+  else
+  {
+    qlen = strlen (sexp);
+    if (qlen == 0u || qlen > QUERY_MAX)
+    {
+      fprintf (stderr, "boomctl: query length %zu out of range (1..%u)\n", qlen,
+               QUERY_MAX);
+      return 1;
+    }
+  }
+
+  ans = malloc (ANSWER_MAX + 1u);
+  if (!ans)
+  {
+    fprintf (stderr, "boomctl: out of memory\n");
+    free (owned_req);
     return 1;
   }
 
@@ -305,12 +363,14 @@ static int cmd_query (const char *sexp, const char *dev)
   if (fd < 0)
   {
     fprintf (stderr, "boomctl: open '%s': %s\n", dev, strerror (errno));
+    free (ans);
+    free (owned_req);
     return 1;
   }
 
   do
   {
-    w = write (fd, sexp, qlen);
+    w = write (fd, req, qlen);
   } while (w < 0 && errno == EINTR);
 
   if (w < 0 || (size_t)w != qlen)
@@ -318,6 +378,8 @@ static int cmd_query (const char *sexp, const char *dev)
     fprintf (stderr, "boomctl: write '%s': %s\n", dev,
              w < 0 ? strerror (errno) : "short write");
     close (fd);
+    free (ans);
+    free (owned_req);
     return 1;
   }
 
@@ -327,18 +389,24 @@ static int cmd_query (const char *sexp, const char *dev)
   } while (r < 0 && errno == EINTR);
 
   close (fd);
+  free (owned_req);
   if (r < 0)
   {
     fprintf (stderr, "boomctl: read '%s': %s\n", dev, strerror (errno));
+    free (ans);
     return 1;
   }
   if (r > 0)
   {
+    int rc = 0;
     if (fwrite (ans, 1u, (size_t)r, stdout) != (size_t)r)
-      return 1;
-    if (ans[r - 1] != '\n')
+      rc = 1;
+    else if (ans[r - 1] != '\n')
       fputc ('\n', stdout);
+    free (ans);
+    return rc;
   }
+  free (ans);
   return 0;
 }
 
@@ -383,7 +451,12 @@ static char *read_sysfs_attr (const char *dir, const char *name)
 #define YAML_MAX_NODES 512u
 #define YAML_MAX_DEPTH 16u
 
-enum y_kind { Y_ATOM = 0, Y_STRING = 1, Y_LIST = 2 };
+enum y_kind
+{
+  Y_ATOM = 0,
+  Y_STRING = 1,
+  Y_LIST = 2
+};
 
 struct y_node
 {
@@ -506,8 +579,8 @@ static struct y_node *y_parse (struct y_parser *y, unsigned depth)
   while (y->pos < y->len)
   {
     c = y->src[y->pos];
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '('
-        || c == ')' || c == '"')
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '(' || c == ')'
+        || c == '"')
       break;
     y->pos++;
   }
@@ -627,20 +700,21 @@ struct y_hint
 };
 
 static const struct y_hint y_status_hints[] = {
-  { "loaded", "policy-loaded", "a policy is currently loaded" },
-  { "signed", "signature-verified", "the loaded policy has a valid signature" },
-  { "gen", "generation", "increments on every successful policy load" },
-  { "loads", "successful-loads", NULL },
-  { "swaps", "hot-swaps", "loads that replaced an already-loaded policy" },
-  { "rejects", "rejected-loads", NULL },
-  { "queries", "queries-served", NULL },
-  { "last", "last-init-status", "status of the most recent init run" },
-  { "result", "init-result",
-    "value returned by the policy program when it ran at load" },
-  { "pool-used", "pool-used-bytes", NULL },
-  { "pool-peak", "pool-peak-bytes", "high-water mark" },
-  { "pool-size", "pool-size-bytes", "configured capacity" },
-  { "gc", "gc-runs", NULL },
+  {"loaded", "policy-loaded", "a policy is currently loaded"},
+  {"signed", "signature-verified", "the loaded policy has a valid signature"},
+  {"gen", "generation", "increments on every successful policy load"},
+  {"loads", "successful-loads", NULL},
+  {"swaps", "hot-swaps", "loads that replaced an already-loaded policy"},
+  {"rejects", "rejected-loads", NULL},
+  {"queries", "queries-served", NULL},
+  {"events", "events-assessed", NULL},
+  {"last", "last-init-status", "status of the most recent init run"},
+  {"result", "init-result",
+   "value returned by the policy program when it ran at load"},
+  {"pool-used", "pool-used-bytes", NULL},
+  {"pool-peak", "pool-peak-bytes", "high-water mark"},
+  {"pool-size", "pool-size-bytes", "configured capacity"},
+  {"gc", "gc-runs", NULL},
 };
 
 static const struct y_hint *y_find_hint (const struct y_node *key)
@@ -675,8 +749,7 @@ static int y_atom_is (const struct y_node *node, const char *s)
          && memcmp (node->text, s, node->len) == 0;
 }
 
-static void y_print_comment (const struct y_node *key,
-                             const struct y_node *val)
+static void y_print_comment (const struct y_node *key, const struct y_node *val)
 {
   const struct y_hint *hint = y_find_hint (key);
 

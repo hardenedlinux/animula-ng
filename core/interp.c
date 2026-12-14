@@ -1471,37 +1471,84 @@ static an_status run_catching (an_vm *vm)
 #endif
 }
 
-an_status an_vm_run (an_vm *vm)
+an_status an_vm_boot (an_vm *vm)
 {
-  an_prog *p = vm->prog;
+  an_prog *p;
   an_status st;
   uint32_t i;
 
+  if (vm == NULL || vm->prog == NULL || vm->stack == NULL
+      || vm->globals == NULL)
+    return AN_E_INTERNAL;
+  p = vm->prog;
   vm->status = AN_OK;
   vm->errmsg[0] = '\0';
   vm->unlimited = (vm->cfg.budget == 0u);
   vm->budget = vm->cfg.budget;
+  vm->event_in = NULL;
+  vm->event_in_len = 0u;
+  vm->event_sexp = NULL;
+  vm->booted = false;
 
   /* global init: the values left on the stack become the globals */
   reset_regs (vm, p->fns[p->fn_init].entry);
   st = run_catching (vm);
   if (st != AN_HALT)
+  {
+    vm->status = st;
     return st;
+  }
   if (vm->sp != p->nglobals)
     return vm_fail (vm, AN_E_INTERNAL, "global init left wrong depth", vm->sp);
   /*@ loop variant p->nglobals - i; */
   for (i = 0; i < p->nglobals; i++)
     vm->globals[i] = vm->stack[i];
+  vm->booted = true;
+  vm->status = AN_OK;
+  return AN_OK;
+}
+
+an_status an_vm_event (an_vm *vm, const uint8_t *in, uint32_t len,
+                       const an_csexp *parsed)
+{
+  an_prog *p;
+  an_status st;
+
+  if (vm == NULL || vm->prog == NULL || !vm->booted)
+    return AN_E_INTERNAL;
+  p = vm->prog;
+  vm->status = AN_OK;
+  vm->errmsg[0] = '\0';
+  vm->unlimited = (vm->cfg.budget == 0u);
+  vm->budget = vm->cfg.budget;
+  vm->event_in = in;
+  vm->event_in_len = len;
+  vm->event_sexp = parsed;
 
   reset_regs (vm, p->fns[p->fn_main].entry);
   st = run_catching (vm);
+  vm->event_in = NULL;
+  vm->event_in_len = 0u;
+  vm->event_sexp = NULL;
   if (st == AN_HALT)
   {
     st = AN_OK;
     vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
   }
+  else
+  {
+    vm->result = an_unspec ();
+  }
   vm->status = st;
   return st;
+}
+
+an_status an_vm_run (an_vm *vm)
+{
+  an_status st = an_vm_boot (vm);
+  if (st != AN_OK)
+    return st;
+  return an_vm_event (vm, NULL, 0u, NULL);
 }
 
 const char *an_status_name (an_status s)

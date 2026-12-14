@@ -45,6 +45,9 @@ an_status an_csexp_parse_slice (const uint8_t *buf, uint32_t start,
       if (depth == 0u)
         return AN_E_FORMAT;
       depth--;
+      if (stack[depth] < out->n && stack[depth] < AN_CSEXP_NODES
+          && out->node[stack[depth]].off <= pos)
+        out->node[stack[depth]].len = (pos - out->node[stack[depth]].off) + 1u;
       pos++;
       if (depth == 0u)
         done = true;
@@ -187,6 +190,9 @@ an_status an_sexp_parse (const uint8_t *buf, uint32_t len, an_csexp *out)
       if (depth == 0u)
         return AN_E_FORMAT;
       depth--;
+      if (stack[depth] < out->n && stack[depth] < AN_CSEXP_NODES
+          && out->node[stack[depth]].off <= pos)
+        out->node[stack[depth]].len = (pos - out->node[stack[depth]].off) + 1u;
       pos++;
       if (depth == 0u)
         done = true;
