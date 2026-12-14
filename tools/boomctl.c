@@ -9,6 +9,9 @@
  *                             kernel flush(), verification, and RCU swap
  *   - /dev/animula-boom       write one S-Expr query, read one S-Expr answer
  *   - /sys/kernel/animula-boom/{version,status,last_error}
+ *
+ * The kernel interfaces keep their S-expression form; only `status` parses
+ * the sysfs answer for display and prints it as a YAML-like block.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -26,7 +29,7 @@
 #define DEFAULT_QUERY_DEV "/dev/animula-boom"
 #define DEFAULT_SYSFS_DIR "/sys/kernel/animula-boom"
 
-#define MAX_LEF_BYTES (256u * 1024u)
+#define MAX_LEF_BYTES (512u * 1024u)
 #define STREAM_CHUNK (64u * 1024u)
 #define QUERY_MAX 512u
 #define ANSWER_MAX 1024u
@@ -339,45 +342,477 @@ static int cmd_query (const char *sexp, const char *dev)
   return 0;
 }
 
-static int print_sysfs_attr (const char *dir, const char *name)
+static char *read_sysfs_attr (const char *dir, const char *name)
 {
   char path[256];
-  char buf[1024];
+  char buf[4096];
   int fd;
   ssize_t n;
+  char *out;
 
   if (snprintf (path, sizeof (path), "%s/%s", dir, name) >= (int)sizeof (path))
-    return -1;
+    return NULL;
   fd = open (path, O_RDONLY);
   if (fd < 0)
   {
     fprintf (stderr, "boomctl: open '%s': %s\n", path, strerror (errno));
-    return -1;
+    return NULL;
   }
   n = read (fd, buf, sizeof (buf) - 1u);
   close (fd);
   if (n < 0)
   {
     fprintf (stderr, "boomctl: read '%s': %s\n", path, strerror (errno));
-    return -1;
+    return NULL;
   }
-  buf[n] = '\0';
   while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r'))
-    buf[--n] = '\0';
-  printf ("%s: %s\n", name, buf);
-  return 0;
+    n--;
+  buf[n] = '\0';
+  out = malloc ((size_t)n + 1u);
+  if (out == NULL)
+  {
+    fprintf (stderr, "boomctl: out of memory\n");
+    return NULL;
+  }
+  memcpy (out, buf, (size_t)n + 1u);
+  return out;
+}
+
+/* ---- status S-expression -> YAML-like rendering ---------------------- */
+
+#define YAML_MAX_NODES 512u
+#define YAML_MAX_DEPTH 16u
+
+enum y_kind { Y_ATOM = 0, Y_STRING = 1, Y_LIST = 2 };
+
+struct y_node
+{
+  enum y_kind kind;
+  const char *text;
+  size_t len;
+  struct y_node *first;
+  struct y_node *last;
+  struct y_node *next;
+};
+
+struct y_parser
+{
+  const char *src;
+  size_t len;
+  size_t pos;
+  size_t used;
+  int failed;
+  struct y_node nodes[YAML_MAX_NODES];
+};
+
+static void y_skip_ws (struct y_parser *y)
+{
+  while (y->pos < y->len)
+  {
+    char c = y->src[y->pos];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+      y->pos++;
+    else
+      break;
+  }
+}
+
+static struct y_node *y_parse (struct y_parser *y, unsigned depth)
+{
+  struct y_node *node;
+  size_t start;
+  char c;
+
+  if (depth > YAML_MAX_DEPTH)
+  {
+    y->failed = 1;
+    return NULL;
+  }
+  y_skip_ws (y);
+  if (y->pos >= y->len)
+  {
+    y->failed = 1;
+    return NULL;
+  }
+  start = y->pos;
+  c = y->src[y->pos];
+
+  if (c == '(')
+  {
+    y->pos++;
+    if (y->used >= YAML_MAX_NODES)
+    {
+      y->failed = 1;
+      return NULL;
+    }
+    node = &y->nodes[y->used++];
+    memset (node, 0, sizeof (*node));
+    node->kind = Y_LIST;
+    for (;;)
+    {
+      struct y_node *child;
+
+      y_skip_ws (y);
+      if (y->pos >= y->len)
+      {
+        y->failed = 1;
+        return NULL;
+      }
+      if (y->src[y->pos] == ')')
+      {
+        y->pos++;
+        return node;
+      }
+      child = y_parse (y, depth + 1u);
+      if (child == NULL)
+        return NULL;
+      if (node->first == NULL)
+        node->first = child;
+      else
+        node->last->next = child;
+      node->last = child;
+    }
+  }
+
+  if (c == '"')
+  {
+    y->pos++;
+    start = y->pos;
+    while (y->pos < y->len)
+    {
+      if (y->src[y->pos] == '\\' && y->pos + 1u < y->len)
+      {
+        y->pos += 2u;
+        continue;
+      }
+      if (y->src[y->pos] == '"')
+        break;
+      y->pos++;
+    }
+    if (y->pos >= y->len || y->used >= YAML_MAX_NODES)
+    {
+      y->failed = 1;
+      return NULL;
+    }
+    node = &y->nodes[y->used++];
+    memset (node, 0, sizeof (*node));
+    node->kind = Y_STRING;
+    node->text = y->src + start;
+    node->len = y->pos - start;
+    y->pos++;
+    return node;
+  }
+
+  while (y->pos < y->len)
+  {
+    c = y->src[y->pos];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '('
+        || c == ')' || c == '"')
+      break;
+    y->pos++;
+  }
+  if (y->pos == start || y->used >= YAML_MAX_NODES)
+  {
+    y->failed = 1;
+    return NULL;
+  }
+  node = &y->nodes[y->used++];
+  memset (node, 0, sizeof (*node));
+  node->kind = Y_ATOM;
+  node->text = y->src + start;
+  node->len = y->pos - start;
+  return node;
+}
+
+static int y_is_plain (const char *s, size_t n)
+{
+  size_t i;
+
+  if (n == 0u)
+    return 0;
+  for (i = 0; i < n; i++)
+  {
+    char c = s[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+          || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+          || c == '/'))
+      return 0;
+  }
+  return 1;
+}
+
+static void y_print_quoted (const char *s, size_t n)
+{
+  size_t i;
+
+  putchar ('\'');
+  for (i = 0; i < n; i++)
+  {
+    if (s[i] == '\'')
+      fputs ("''", stdout);
+    else
+      putchar ((unsigned char)s[i]);
+  }
+  putchar ('\'');
+}
+
+static void y_print_atom (const char *s, size_t n)
+{
+  if (n == 2u && s[0] == '#' && s[1] == 't')
+  {
+    fputs ("true", stdout);
+    return;
+  }
+  if (n == 2u && s[0] == '#' && s[1] == 'f')
+  {
+    fputs ("false", stdout);
+    return;
+  }
+  if (y_is_plain (s, n))
+    fwrite (s, 1u, n, stdout);
+  else
+    y_print_quoted (s, n);
+}
+
+static void y_print_scalar (const struct y_node *node)
+{
+  if (node->kind == Y_ATOM)
+    y_print_atom (node->text, node->len);
+  else
+  {
+    putchar ('"');
+    fwrite (node->text, 1u, node->len, stdout);
+    putchar ('"');
+  }
+}
+
+static int y_is_pair (const struct y_node *node)
+{
+  return node != NULL && node->kind == Y_LIST && node->first != NULL
+         && node->first->next != NULL && node->first->next->next == NULL;
+}
+
+static int y_is_tagged_map (const struct y_node *node)
+{
+  const struct y_node *child;
+
+  if (node == NULL || node->kind != Y_LIST || node->first == NULL
+      || node->first->kind != Y_ATOM || node->first->next == NULL)
+    return 0;
+  for (child = node->first->next; child != NULL; child = child->next)
+    if (!y_is_pair (child))
+      return 0;
+  return 1;
+}
+
+static int y_is_map (const struct y_node *node)
+{
+  const struct y_node *child;
+
+  if (node == NULL || node->kind != Y_LIST || node->first == NULL)
+    return 0;
+  for (child = node->first; child != NULL; child = child->next)
+    if (!y_is_pair (child))
+      return 0;
+  return 1;
+}
+
+/* Human-readable names and one-line explanations for the status keys the
+ * kernel emits. Unknown keys are rendered unchanged. */
+struct y_hint
+{
+  const char *key;
+  const char *name;
+  const char *comment;
+};
+
+static const struct y_hint y_status_hints[] = {
+  { "loaded", "policy-loaded", "a policy is currently loaded" },
+  { "signed", "signature-verified", "the loaded policy has a valid signature" },
+  { "gen", "generation", "increments on every successful policy load" },
+  { "loads", "successful-loads", NULL },
+  { "swaps", "hot-swaps", "loads that replaced an already-loaded policy" },
+  { "rejects", "rejected-loads", NULL },
+  { "queries", "queries-served", NULL },
+  { "last", "last-init-status", "status of the most recent init run" },
+  { "result", "init-result",
+    "value returned by the policy program when it ran at load" },
+  { "pool-used", "pool-used-bytes", NULL },
+  { "pool-peak", "pool-peak-bytes", "high-water mark" },
+  { "pool-size", "pool-size-bytes", "configured capacity" },
+  { "gc", "gc-runs", NULL },
+};
+
+static const struct y_hint *y_find_hint (const struct y_node *key)
+{
+  size_t i;
+
+  if (key->kind != Y_ATOM)
+    return NULL;
+  for (i = 0; i < sizeof (y_status_hints) / sizeof (y_status_hints[0]); i++)
+  {
+    const struct y_hint *hint = &y_status_hints[i];
+    if (key->len == strlen (hint->key)
+        && memcmp (key->text, hint->key, key->len) == 0)
+      return hint;
+  }
+  return NULL;
+}
+
+static void y_print_key (const struct y_node *key)
+{
+  const struct y_hint *hint = y_find_hint (key);
+
+  if (hint != NULL)
+    fputs (hint->name, stdout);
+  else
+    y_print_scalar (key);
+}
+
+static int y_atom_is (const struct y_node *node, const char *s)
+{
+  return node->kind == Y_ATOM && node->len == strlen (s)
+         && memcmp (node->text, s, node->len) == 0;
+}
+
+static void y_print_comment (const struct y_node *key,
+                             const struct y_node *val)
+{
+  const struct y_hint *hint = y_find_hint (key);
+
+  if (hint == NULL)
+    return;
+  /* The demo policy runs its main at load and fails closed with -1 when
+   * no verified model is loaded yet; call that out where it shows up. */
+  if (strcmp (hint->key, "result") == 0 && y_atom_is (val, "-1"))
+  {
+    fputs ("  # value returned by the policy's load-time run; the bundled "
+           "demo policy returns -1 there when no model is loaded yet",
+           stdout);
+    return;
+  }
+  if (hint->comment != NULL)
+    printf ("  # %s", hint->comment);
+}
+
+static void y_render_block (const struct y_node *list, int indent);
+
+static void y_render_pairs (const struct y_node *pair, int indent)
+{
+  for (; pair != NULL; pair = pair->next)
+  {
+    const struct y_node *key = pair->first;
+    const struct y_node *val = key->next;
+
+    printf ("%*s", indent, "");
+    y_print_key (key);
+    putchar (':');
+    if (val->kind == Y_LIST)
+    {
+      y_print_comment (key, val);
+      putchar ('\n');
+      y_render_block (val, indent + 2);
+    }
+    else
+    {
+      putchar (' ');
+      y_print_scalar (val);
+      y_print_comment (key, val);
+      putchar ('\n');
+    }
+  }
+}
+
+static void y_render_block (const struct y_node *list, int indent)
+{
+  const struct y_node *item;
+
+  if (y_is_tagged_map (list))
+  {
+    printf ("%*s", indent, "");
+    y_print_scalar (list->first);
+    puts (":");
+    y_render_pairs (list->first->next, indent + 2);
+    return;
+  }
+  if (y_is_map (list))
+  {
+    y_render_pairs (list->first, indent);
+    return;
+  }
+  for (item = list->first; item != NULL; item = item->next)
+  {
+    printf ("%*s- ", indent, "");
+    if (item->kind == Y_LIST)
+    {
+      putchar ('\n');
+      y_render_block (item, indent + 2);
+    }
+    else
+    {
+      y_print_scalar (item);
+      putchar ('\n');
+    }
+  }
+}
+
+static void print_status_yaml (const char *sexp)
+{
+  struct y_parser *y = malloc (sizeof (*y));
+  struct y_node *root;
+
+  if (y == NULL)
+  {
+    printf ("status: %s\n", sexp);
+    return;
+  }
+  memset (y, 0, sizeof (*y));
+  y->src = sexp;
+  y->len = strlen (sexp);
+  root = y_parse (y, 0u);
+  if (y->failed || !y_is_tagged_map (root))
+    printf ("status: %s\n", sexp);
+  else
+    y_render_block (root, 0);
+  free (y);
 }
 
 static int cmd_status (const char *sysfs_dir)
 {
+  char *version = read_sysfs_attr (sysfs_dir, "version");
+  char *status = read_sysfs_attr (sysfs_dir, "status");
+  char *last_error = read_sysfs_attr (sysfs_dir, "last_error");
   int rc = 0;
 
-  if (print_sysfs_attr (sysfs_dir, "version") != 0)
+  if (version != NULL)
+  {
+    printf ("version: ");
+    y_print_atom (version, strlen (version));
+    putchar ('\n');
+  }
+  else
     rc = 1;
-  if (print_sysfs_attr (sysfs_dir, "status") != 0)
+
+  if (status != NULL)
+    print_status_yaml (status);
+  else
     rc = 1;
-  if (print_sysfs_attr (sysfs_dir, "last_error") != 0)
+
+  if (last_error != NULL)
+  {
+    printf ("last_error: ");
+    if (last_error[0] == '\0')
+      fputs ("none", stdout);
+    else
+      y_print_quoted (last_error, strlen (last_error));
+    putchar ('\n');
+  }
+  else
     rc = 1;
+
+  free (version);
+  free (status);
+  free (last_error);
   return rc;
 }
 

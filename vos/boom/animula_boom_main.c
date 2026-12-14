@@ -91,7 +91,7 @@ MODULE_PARM_DESC (sig_enforce,
                   "require valid SPHINCS+-BLAKE2s signature on every lef "
                   "(read-only; defaults on when trusted keys are built in)");
 
-#define MAX_LEF (256u * 1024u)
+#define MAX_LEF (512u * 1024u)
 
 struct boom_state boom_state;
 
