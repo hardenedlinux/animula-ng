@@ -81,6 +81,53 @@ R7RS-small Scheme compiler (`Scheme -> CPS -> optimizer -> LIR -> .lef`):
   BLAKE2s hashing live in `sonicboom-lite` (submodule), operating on a
   non-moving, pointer-free learning region outside the GC heap; Scheme sees
   opaque handles only.
+- **Dual-GC architecture (`GC=ms` default, opt-in `GC=obg`).**  Retains the
+  classic non-moving mark-sweep collector (`core/heap.c`) as the stable default,
+  while providing **`OBG-NG`** (`core/heap_obg.c`) — a real-time, bounded-step,
+  low-latency generational GC with per-size-class caches and an optional
+  per-event scratch region.
+
+---
+
+## Real-Time Low-Latency GC (`OBG-NG`, opt-in `GC=obg`)
+
+`animula-ng` ships an opt-in real-time low-latency garbage collector built for
+deterministic kernel event handling and tight-latency MCU loops (`GC=obg`,
+`-DAN_GC_OBG`), usable across both userland and `animula_boom.ko`:
+
+- **Intrusive per-size-class free caches:** Fixed pools (`4, 8, 16, 32, 64,
+  128, 256` words plus a bounded overflow class) satisfy `98.6%–99.9%` of
+  steady-state allocations directly in O(1) without touching the heap or
+  triggering GC (`rebal=0`).
+- **Bounded incremental tri-color + generational collection:** `GEN1`/`GEN2`/`PERM`
+  segregation combined with bounded-step incremental marking (`8` objects per
+  allocation) keeps pause tails flat under continuous load.
+- **Optional per-event Scratch Region:** Ephemeral objects allocated during a
+  single security/sensor event reset in O(1) at event completion with fail-closed
+  OOM and iterative escape promotion for surviving results.
+- **Pure bitwise hot path:** Zero `*`, `/`, or `%` operators anywhere in
+  `core/heap_obg.c`; precomputed bitshift thresholds, 32/64-bit type masks,
+  cache-line packed VM hot fields, and configurable 1-bit steppable single-object
+  size caps (`AN_HDR_SIZE_BITS` from 16 bits / 256 KiB up to 20 bits / 4 MiB).
+- **Separated runtime telemetry & formal proof:** Exposes `alloc_cache_hits`,
+  `alloc_heap_carves`, `alloc_scratch_hits`, and `gc_rebalance_count`; verified
+  under Frama-C Eva (`eva:heap-obg`) at **0 alarms**.
+
+### Measured Pause & Throughput (`make bench-gc`, Intel Core Ultra 9 185H, CPU 0)
+
+| Workload | `mark-sweep` (`GC=ms`) | `OBG-NG` (`GC=obg`) | Speedup / Pause Reduction |
+|---|---:|---:|---|
+| **W1** (64 KiB MCU, 500 live, 100k allocs) | 1.15 ms (Max 8.93 us) | 1.00–1.25 ms (**Max 1.64 us**) | **5.4x** lower Max pause (`cache=99.9%`) |
+| **W2** (256 KiB, 2k live, 100k allocs) | 1.07 ms (Max 34.91 us) | **0.97 ms** (**Max 3.53 us**) | **10x** lower Max pause (`cache=99.5%`) |
+| **W3** (1 MiB, 20k live, 100k allocs) | 1.44–1.55 ms (Max 198–222 us) | **0.88–0.92 ms** (**Max 0.34–3.79 us**) | **1.7x** faster, **50x+** lower Max pause |
+| **W4** (1 MiB event stream, 2k x 64 allocs) | P99.9 170.8–181.3 us (Max 191 us) | **P99.9 2.24–2.40 us** (Max 2.44–4.04 us) | **47–71x** lower Max pause (`obg+scratch` **1.12–1.22 ms**, `gc=0`) |
+| **W5** (256 KiB fragmented, 50k allocs) | 2.86–3.07 ms (P99 1.34–1.47 us) | **0.44–0.48 ms** (**P99 0.05 us**, Max 0.09–1.51 us) | **6.4x** faster, **29x** lower P99 |
+
+```sh
+make GC=obg                                   # Build userland VM with OBG-NG
+make kmod GC=obg KDIR=/lib/modules/$(uname -r)/build  # Build kernel module with OBG-NG
+make bench-gc                                 # Run pinned MS vs OBG-NG pause & throughput suite
+```
 
 ---
 
@@ -88,7 +135,7 @@ R7RS-small Scheme compiler (`Scheme -> CPS -> optimizer -> LIR -> .lef`):
 
 | Path | Contents |
 |---|---|
-| `core/` | Portable VM core (`verify.c`, `interp.c`, `prim.c`, `heap.c`, `learn.c`, `csexp.c`, `sig.c`, `print.c`); includes only `vos/vos.h` |
+| `core/` | Portable VM core (`verify.c`, `interp.c`, `prim.c`, `heap.c`, `heap_obg.c`, `learn.c`, `model.c`, `event.c`, `csexp.c`, `sig.c`, `print.c`); includes only `vos/vos.h` |
 | `spec/isa-spec.scm` | Machine-readable ISA, primitive, and helper specification (single source of truth); generates `core/prim_table.h` and laco helper tables |
 | `vos/` | VOS contract (`vos.h`) and OS layers: `linux` (userland/CI), `boom` (Linux kernel module + pre-allocated `boom_pool`), `boom-um` (boom layer in userland) |
 | `sonicboom-lite/` | Git submodule: freestanding integer online learning (`sbl_learn`) and BLAKE2s-256 (`blake2s`) |
@@ -252,19 +299,25 @@ make cbmc                    # CBMC bounded model checking
   `boom-um`, ASan, and UBSan (signed with/without metadata, unsigned reject,
   untrusted key reject, tampered bytecode/metadata/signature/truncated
   reject, `pubkey-c`).
-- **`boom-um` unit suite (`test-boom`):** 42/42 pass (readable s-expression
-  parser and two-slot RCU hot-swap lifecycle over `boom_pool`).
+- **`boom-um` unit suite (`test-boom`):** 73/73 pass (readable s-expression
+  spans, VM event ABI, event-input helpers, bounded react validator/renderer,
+  and two-slot RCU hot-swap lifecycle over `boom_pool`).
+- **`OBG-NG` GC suite (`linux-obg/test-gc`):** 63,233/63,233 pass (per-class
+  cache recycling, generational promotion, incremental tri-color GC, scratch
+  region reset/escape, and phase-shift rebalancing).
 - **Sanitizers & Fuzzing:** ASan and UBSan (including `-fsanitize=integer`)
   clean; libFuzzer 2.4M runs with no findings.
-- **Frama-C Eva (`EVA_STRICT=2`):** all 5 fast jobs at **0 alarms** —
-  `eva:csexp`, `eva:load`, `eva:learn`, `eva:heap`, and `eva:sig`.
+- **Frama-C Eva (`EVA_STRICT=2`):** 8/8 verification targets at **0 alarms** —
+  `eva:csexp`, `eva:load`, `eva:learn`, `eva:heap`, `eva:heap-obg`, `eva:sig`,
+  `eva:model`, and `eva:kern`.
 - **CBMC:** parser, decoder, metadata, and `boom_pool` harnesses (0 failed
   properties).
-- **Kernel module:** builds cleanly with `make kmod` and `make release`.
+- **Kernel module:** builds cleanly with `make kmod` (`GC=ms` and `GC=obg`) and
+  `make release`.
 
 ### Planned Beyond `0.0.1`
 
-- Replacing the stopgap mark-sweep GC (`core/heap.c`) with `obg`
+- Graduating opt-in `OBG-NG` (`GC=obg`) after field soak alongside `mark-sweep`
 - Kernel event entry point (LSM/event hooks) and hash-chained audit log
 - Cross-swap learning-state migration policy
 - Zephyr / Cortex-M VOS layer
