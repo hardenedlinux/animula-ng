@@ -6,9 +6,15 @@ if(CONFIG_ANIMULA_NG)
   zephyr_include_directories(
     ${ANIMULA_ROOT}
     ${ANIMULA_ROOT}/vos
+    ${ANIMULA_ROOT}/sonicboom-lite/include
   )
 
   zephyr_library_named(animula_ng)
+
+  zephyr_library_compile_options(
+    -fno-strict-overflow
+    -fno-strict-aliasing
+  )
 
   zephyr_library_sources(
     ${ANIMULA_ROOT}/core/heap.c
@@ -19,6 +25,8 @@ if(CONFIG_ANIMULA_NG)
     ${ANIMULA_ROOT}/core/learn.c
     ${ANIMULA_ROOT}/core/csexp.c
     ${ANIMULA_ROOT}/core/event.c
+    ${ANIMULA_ROOT}/sonicboom-lite/src/learn.c
+    ${ANIMULA_ROOT}/sonicboom-lite/src/blake2s.c
     ${ANIMULA_ROOT}/vos/boom/boom_pool.c
     ${CMAKE_CURRENT_SOURCE_DIR}/vos_zephyr.c
   )
