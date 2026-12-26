@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+menu "Animula-ng Zephyr VOS"
+
+config ANIMULA_NG
+	bool "Enable animula-ng Scheme bytecode VM"
+	default n
+	select RING_BUFFER
+	select SERIAL
+	select UART_INTERRUPT_DRIVEN
+	help
+	  Build the verified animula-ng full-tier Scheme VM with the Zephyr
+	  VOS backend (no libc heap allocation; uses static boom_pool).
+
+config ANIMULA_POOL_KB
+	int "Static VM pool size (KiB)"
+	default 64
+	range 16 512
+	depends on ANIMULA_NG
+	help
+	  Size of the single static memory region reserved for program loading,
+	  VM stack, and GC heap. On STM32F411CEU6 (128 KiB SRAM), 64 KiB leaves
+	  headroom for Zephyr kernel stacks, UART buffers, and FATFS.
+
+config ANIMULA_RX_RING_BYTES
+	int "VM console UART RX ring buffer size (bytes)"
+	default 512
+	range 64 4096
+	depends on ANIMULA_NG
+
+config ANIMULA_CONSOLE_ON_USART1
+	bool "Route VM os_read/os_write to zephyr,console (USART1)"
+	default n
+	depends on ANIMULA_NG
+	help
+	  When disabled (default), VM terminal I/O binds to usart2 (BLE link on
+	  Alonzo) so USART1 stays dedicated to Zephyr boot/panic/os_log output.
+	  Enable this for early serial bring-up before BLE firmware is loaded.
+
+config ANIMULA_GC_OBG
+	bool "Use experimental OBG-NG real-time low-latency GC"
+	default n
+	depends on ANIMULA_NG
+	help
+	  Opt into core/heap_obg.c (-DAN_GC_OBG). Leave disabled to use the
+	  stable classic mark-sweep collector (core/heap.c).
+
+endmenu

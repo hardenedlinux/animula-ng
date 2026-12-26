@@ -9,8 +9,13 @@
  * not fit become inexact (full tier) or AN_E_OVERFLOW (no-float builds).
  * There is no bignum yet.
  */
+#include "../vos/vos.h"
 #include "an_internal.h"
 #include "prim_table.h"
+
+#ifndef AN_READ_LINE_MAX
+#define AN_READ_LINE_MAX 256u
+#endif
 
 /* ---------------------------------------------------------------- */
 /* Budget                                                             */
@@ -987,6 +992,11 @@ bool an_prim_implemented (uint16_t pn)
   case 7:  /* apply */
   case 18: /* for-each */
   case 19: /* map */
+  case 26: /* usleep */
+  case 30: /* get-board-id */
+  case 34: /* read-char */
+  case 35: /* read-string */
+  case 36: /* read-line */
   case 45: /* with-exception-handler */
     return true;
 #endif
@@ -1108,6 +1118,130 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 25:
     *out = an_bool (an_equal (vm, a, b, &st));
     return st;
+#if !defined(AN_KERNEL)
+  case 26: /* usleep */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    rc = os_sleep_us ((uint32_t)an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc != AN_VOS_OK)
+      return AN_E_RANGE;
+    *out = an_unspec ();
+    return AN_OK;
+  }
+  case 30: /* get-board-id */
+  {
+    const char *id = os_board_id ();
+    uint32_t len = 0u, i;
+    if (!id)
+      id = "";
+    while (id[len] != '\0' && len < AN_MAX_STR)
+      len++;
+    st = an_charge (vm, len);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MSTRING, len, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < len; i++)
+      an_heap_set_byte (vm, out->v, i, (uint8_t)id[i]);
+    return AN_OK;
+  }
+  case 34: /* read-char */
+  {
+    uint8_t ch = 0u;
+    int32_t n = os_read (&ch, 1u, UINT32_MAX);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (n < 0)
+      return AN_E_INTERNAL;
+    if (n == 0)
+      *out = an_false ();
+    else
+      *out = an_mk (AN_T_CHAR, 0u, (uint32_t)ch);
+    return AN_OK;
+  }
+  case 35: /* read-string */
+  {
+    uint32_t want, got = 0u, i;
+    uint8_t tmp[64];
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || (uint32_t)an_int_val (a) > AN_MAX_STR)
+      return AN_E_RANGE;
+    want = (uint32_t)an_int_val (a);
+    st = an_charge (vm, want);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MSTRING, want, out);
+    if (st != AN_OK)
+      return st;
+    while (got < want)
+    {
+      uint32_t chunk = want - got;
+      int32_t n;
+      if (chunk > (uint32_t)sizeof (tmp))
+        chunk = (uint32_t)sizeof (tmp);
+      n = os_read (tmp, (size_t)chunk, UINT32_MAX);
+      if (n == AN_VOS_ENOTSUP)
+        return AN_E_UNSUPPORTED;
+      if (n < 0)
+        return AN_E_INTERNAL;
+      if (n == 0)
+        break;
+      for (i = 0u; i < (uint32_t)n; i++)
+        an_heap_set_byte (vm, out->v, got + i, tmp[i]);
+      got += (uint32_t)n;
+    }
+    if (want > 0u && got == 0u)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    if (got < want)
+      an_heap_set_word (vm, out->v, AN_BYTES_W_LEN, got);
+    return AN_OK;
+  }
+  case 36: /* read-line */
+  {
+    uint8_t line[AN_READ_LINE_MAX];
+    uint32_t len = 0u, i;
+    int saw_any = 0;
+    while (len < AN_READ_LINE_MAX)
+    {
+      uint8_t ch = 0u;
+      int32_t n = os_read (&ch, 1u, UINT32_MAX);
+      if (n == AN_VOS_ENOTSUP)
+        return AN_E_UNSUPPORTED;
+      if (n < 0)
+        return AN_E_INTERNAL;
+      if (n == 0)
+        break;
+      saw_any = 1;
+      if (ch == '\n')
+        break;
+      line[len++] = ch;
+    }
+    if (!saw_any)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    if (len > 0u && line[len - 1u] == '\r')
+      len--;
+    st = an_charge (vm, len);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MSTRING, len, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < len; i++)
+      an_heap_set_byte (vm, out->v, i, line[i]);
+    return AN_OK;
+  }
+#endif
   case 31:
     return an_cons (vm, a, b, out);
   case 32:

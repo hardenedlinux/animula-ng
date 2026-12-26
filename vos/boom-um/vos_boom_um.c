@@ -56,6 +56,20 @@ void os_write (const char *buf, size_t len)
   (void)fwrite (buf, 1, len, stdout);
 }
 
+int32_t os_read (uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+  (void)buf;
+  (void)cap;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_sleep_us (uint32_t us)
+{
+  (void)us;
+  return AN_VOS_ENOTSUP;
+}
+
 void os_log (int level, const char *msg)
 {
   fprintf (stderr, "boom-um[%d]: %s\n", level, msg);
@@ -69,6 +83,11 @@ uint64_t os_time_ns (void)
 }
 
 const char *os_platform (void)
+{
+  return "boom-um";
+}
+
+const char *os_board_id (void)
 {
   return "boom-um";
 }

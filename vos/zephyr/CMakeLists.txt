@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+if(CONFIG_ANIMULA_NG)
+  set(ANIMULA_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+
+  zephyr_include_directories(
+    ${ANIMULA_ROOT}
+    ${ANIMULA_ROOT}/vos
+  )
+
+  zephyr_library_named(animula_ng)
+
+  zephyr_library_sources(
+    ${ANIMULA_ROOT}/core/heap.c
+    ${ANIMULA_ROOT}/core/verify.c
+    ${ANIMULA_ROOT}/core/interp.c
+    ${ANIMULA_ROOT}/core/prim.c
+    ${ANIMULA_ROOT}/core/print.c
+    ${ANIMULA_ROOT}/core/learn.c
+    ${ANIMULA_ROOT}/core/csexp.c
+    ${ANIMULA_ROOT}/core/event.c
+    ${ANIMULA_ROOT}/vos/boom/boom_pool.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/vos_zephyr.c
+  )
+
+  if(CONFIG_ANIMULA_GC_OBG)
+    zephyr_library_compile_definitions(AN_GC_OBG)
+  endif()
+endif()
