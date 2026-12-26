@@ -23,6 +23,7 @@
 #include "flm.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <string.h>
 
 /* ELF32 little-endian constants. */
@@ -83,6 +84,40 @@ static uint32_t rd32 (const uint8_t *p)
          | ((uint32_t)p[3] << 24);
 }
 
+/* Overflow-safe check that [off, off + len) lies inside [0, total]. */
+#define RANGE_OK(off, len, total)   \
+  ((size_t)(off) <= (size_t)(total) \
+   && (size_t)(len) <= (size_t)(total) - (size_t)(off))
+
+/* Compare a NUL-terminated string inside [base, base + tab_size) at @p off. */
+static bool str_eq_bounded (const uint8_t *elf, size_t elf_len, size_t base,
+                            size_t tab_size, size_t off, const char *want)
+{
+  size_t pos;
+  size_t end;
+  size_t i = 0u;
+
+  if (off >= tab_size || !RANGE_OK (base, tab_size, elf_len))
+  {
+    return false;
+  }
+  pos = base + off;
+  end = base + tab_size;
+  if (end > elf_len)
+  {
+    end = elf_len;
+  }
+  while (pos + i < end && want[i] != '\0')
+  {
+    if (elf[pos + i] != (uint8_t)want[i])
+    {
+      return false;
+    }
+    i++;
+  }
+  return pos + i < end && elf[pos + i] == 0u;
+}
+
 /*
  * Resolve the section named @p want. On success fills @p out and returns 0;
  * returns -ENOENT if absent, -EINVAL on a malformed header.
@@ -100,11 +135,22 @@ static int sec_get (const uint8_t *elf, size_t elf_len, uint32_t e_shoff,
     return -EINVAL;
   }
   {
-    const uint8_t *sh = elf + e_shoff + e_shstrndx * e_shentsize;
+    size_t sh_off;
+    const uint8_t *sh;
 
+    if ((size_t)e_shoff > elf_len)
+    {
+      return -EINVAL;
+    }
+    sh_off = (size_t)e_shoff + (size_t)e_shstrndx * (size_t)e_shentsize;
+    if (!RANGE_OK (sh_off, SHDR_BYTES, elf_len))
+    {
+      return -EINVAL;
+    }
+    sh = elf + sh_off;
     shstr_off = rd32 (sh + SHDR_OFFSET);
     shstr_size = rd32 (sh + SHDR_SIZE);
-    if (shstr_off + shstr_size > elf_len)
+    if (!RANGE_OK (shstr_off, shstr_size, elf_len))
     {
       return -EINVAL;
     }
@@ -112,32 +158,36 @@ static int sec_get (const uint8_t *elf, size_t elf_len, uint32_t e_shoff,
 
   for (i = 0; i < e_shnum; i++)
   {
-    const uint8_t *sh = elf + e_shoff + i * e_shentsize;
-    uint32_t name_off = rd32 (sh + SHDR_NAME);
-    const char *name;
+    size_t sh_off = (size_t)e_shoff + (size_t)i * (size_t)e_shentsize;
+    const uint8_t *sh;
+    uint32_t name_off;
 
-    if (name_off >= shstr_size)
+    if (!RANGE_OK (sh_off, SHDR_BYTES, elf_len))
+    {
+      return -EINVAL;
+    }
+    sh = elf + sh_off;
+    name_off = rd32 (sh + SHDR_NAME);
+
+    if (!str_eq_bounded (elf, elf_len, shstr_off, shstr_size, name_off, want))
     {
       continue;
     }
-    name = (const char *)(elf + shstr_off + name_off);
-    if (strcmp (name, want) == 0)
+    out->offset = rd32 (sh + SHDR_OFFSET);
+    out->size = rd32 (sh + SHDR_SIZE);
+    out->addr = rd32 (sh + SHDR_ADDR);
+    if (!RANGE_OK (out->offset, out->size, elf_len))
     {
-      out->offset = rd32 (sh + SHDR_OFFSET);
-      out->size = rd32 (sh + SHDR_SIZE);
-      out->addr = rd32 (sh + SHDR_ADDR);
-      if (out->offset + out->size > elf_len)
-      {
-        return -EINVAL;
-      }
-      return 0;
+      return -EINVAL;
     }
+    return 0;
   }
   return -ENOENT;
 }
 
 /* Look up the value of the global symbol @p name. Returns 0 / -ENOENT. */
-static int sym_value (const uint8_t *elf, const struct flm_sec *symtab,
+static int sym_value (const uint8_t *elf, size_t elf_len,
+                      const struct flm_sec *symtab,
                       const struct flm_sec *strtab, const char *name,
                       uint32_t *value)
 {
@@ -146,25 +196,36 @@ static int sym_value (const uint8_t *elf, const struct flm_sec *symtab,
 
   for (i = 0; i < n; i++)
   {
-    const uint8_t *sym = elf + symtab->offset + i * SYM_BYTES;
-    uint32_t name_off = rd32 (sym + SYM_NAME);
-    uint8_t info = sym[SYM_INFO];
-    const char *sname;
+    size_t soff;
+    const uint8_t *sym;
+    uint32_t name_off;
+    uint8_t info;
+
+    if (symtab->offset > elf_len
+        || (size_t)i > (elf_len - symtab->offset) / SYM_BYTES)
+    {
+      return -EINVAL;
+    }
+    soff = (size_t)symtab->offset + (size_t)i * SYM_BYTES;
+    if (!RANGE_OK (soff, SYM_BYTES, elf_len))
+    {
+      return -EINVAL;
+    }
+    sym = elf + soff;
+    name_off = rd32 (sym + SYM_NAME);
+    info = sym[SYM_INFO];
 
     if ((info >> 4) != STB_GLOBAL)
     {
       continue;
     }
-    if (name_off >= strtab->size)
+    if (!str_eq_bounded (elf, elf_len, strtab->offset, strtab->size, name_off,
+                         name))
     {
       continue;
     }
-    sname = (const char *)(elf + strtab->offset + name_off);
-    if (strcmp (sname, name) == 0)
-    {
-      *value = rd32 (sym + SYM_VALUE);
-      return 0;
-    }
+    *value = rd32 (sym + SYM_VALUE);
+    return 0;
   }
   return -ENOENT;
 }
@@ -207,7 +268,7 @@ int flm_elf_parse (const uint8_t *elf, size_t elf_len, struct flm_image *img,
   e_shstrndx = rd16 (elf + EHDR_SHSTRNDX);
 
   if (e_shentsize != SHDR_BYTES || e_shnum == 0
-      || e_shoff + (uint32_t)e_shnum * e_shentsize > elf_len)
+      || !RANGE_OK (e_shoff, (size_t)e_shnum * (size_t)e_shentsize, elf_len))
   {
     return -EINVAL;
   }
@@ -249,7 +310,7 @@ int flm_elf_parse (const uint8_t *elf, size_t elf_len, struct flm_image *img,
 
   for (i = 0; i < 5; i++)
   {
-    rc = sym_value (elf, &symtab, &strtab, names[i], &syms[i]);
+    rc = sym_value (elf, elf_len, &symtab, &strtab, names[i], &syms[i]);
     if (rc != 0)
     {
       return rc;
@@ -262,6 +323,10 @@ int flm_elf_parse (const uint8_t *elf, size_t elf_len, struct flm_image *img,
   }
 
   /* Flash geometry from the FlashDevice descriptor (DevDscr). */
+  if (!RANGE_OK (devdscr.offset, DEV_SECTADDR_OFF + 4u, elf_len))
+  {
+    return -EINVAL;
+  }
   devadr = rd32 (elf + devdscr.offset + DEV_ADDR_OFF);
   szdev = rd32 (elf + devdscr.offset + DEV_SIZE_OFF);
   szpage = rd32 (elf + devdscr.offset + DEV_PAGE_OFF);
