@@ -81,27 +81,33 @@ R7RS-small Scheme compiler (`Scheme -> CPS -> optimizer -> LIR -> .lef`):
   BLAKE2s hashing live in `sonicboom-lite` (submodule), operating on a
   non-moving, pointer-free learning region outside the GC heap; Scheme sees
   opaque handles only.
-- **Dual-GC architecture (`GC=ms` default, opt-in `GC=obg`).**  Retains the
-  classic non-moving mark-sweep collector (`core/heap.c`) as the stable default,
-  while providing **`OBG-NG`** (`core/heap_obg.c`) — a real-time, bounded-step,
-  low-latency generational GC with per-size-class caches and an optional
-  per-event scratch region.
+- **Dual-GC architecture (`GC=ms` default, opt-in experimental `GC=obg`).**
+  Retains the classic non-moving mark-sweep collector (`core/heap.c`) as the
+  stable default, while providing **`OBG-NG`** (`core/heap_obg.c`) — an
+  experimental, opt-in real-time low-latency generational GC with per-size-class
+  caches and an optional per-event scratch region.
 
 ---
 
-## Real-Time Low-Latency GC (`OBG-NG`, opt-in `GC=obg`)
+## Real-Time Low-Latency GC (`OBG-NG`, opt-in experimental `GC=obg`)
 
-`animula-ng` ships an opt-in real-time low-latency garbage collector built for
-deterministic kernel event handling and tight-latency MCU loops (`GC=obg`,
-`-DAN_GC_OBG`), usable across both userland and `animula_boom.ko`:
+`animula-ng` ships an opt-in, **experimental** real-time low-latency garbage
+collector built for deterministic kernel event handling and tight-latency MCU
+loops (`GC=obg`, `-DAN_GC_OBG`), usable across both userland and
+`animula_boom.ko`. `GC=ms` remains the stable default.
 
 - **Intrusive per-size-class free caches:** Fixed pools (`4, 8, 16, 32, 64,
   128, 256` words plus a bounded overflow class) satisfy `98.6%–99.9%` of
   steady-state allocations directly in O(1) without touching the heap or
   triggering GC (`rebal=0`).
-- **Bounded incremental tri-color + generational collection:** `GEN1`/`GEN2`/`PERM`
+- **Incremental tri-color + generational collection:** `GEN1`/`GEN2`/`PERM`
   segregation combined with bounded-step incremental marking (`8` objects per
-  allocation) keeps pause tails flat under continuous load.
+  allocation) keeps steady-state pause tails flat under continuous load.
+  *Exception:* when a size class runs dry and the bump area is exhausted, an
+  allocation falls back to a synchronous full major GC (and
+  `rebalance_free_runs`), and mark-stack overflow triggers a full-heap
+  `rescan_gray` pass — so abrupt size-shift workloads (e.g., `W6`) are not
+  bounded to a single step.
 - **Optional per-event Scratch Region:** Ephemeral objects allocated during a
   single security/sensor event reset in O(1) at event completion with fail-closed
   OOM and iterative escape promotion for surviving results.
@@ -302,8 +308,9 @@ make cbmc                    # CBMC bounded model checking
 - **`boom-um` unit suite (`test-boom`):** 73/73 pass (readable s-expression
   spans, VM event ABI, event-input helpers, bounded react validator/renderer,
   and two-slot RCU hot-swap lifecycle over `boom_pool`).
-- **`OBG-NG` GC suite (`linux-obg/test-gc`):** 63,233/63,233 pass (per-class
-  cache recycling, generational promotion, incremental tri-color GC, scratch
+- **`OBG-NG` GC suite (`linux-obg/test-gc`):** 463,239/463,239 pass (per-class
+  cache recycling, generational promotion, sweep-phase promotion barrier,
+  major-sweep `rem_overflow` retention, incremental tri-color GC, scratch
   region reset/escape, and phase-shift rebalancing).
 - **Sanitizers & Fuzzing:** ASan and UBSan (including `-fsanitize=integer`)
   clean; libFuzzer 2.4M runs with no findings.

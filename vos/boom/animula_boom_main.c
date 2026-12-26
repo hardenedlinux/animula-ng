@@ -371,11 +371,17 @@ static int boom_load_locked (const u8 *buf, u32 len)
   }
   slot->init_status = st;
   slot->init_result = slot->vm.result;
-  if (st == AN_OK)
-    slot->init_error[0] = '\0';
-  else
-    snprintf (slot->init_error, sizeof (slot->init_error), "run (%s): %s",
-              an_status_name (st), slot->vm.errmsg);
+  if (st != AN_OK)
+  {
+    boom_state.rejects++;
+    boom_state.last_status = st;
+    snprintf (boom_state.last_error, sizeof (boom_state.last_error),
+              "init (%s): %s", an_status_name (st), slot->vm.errmsg);
+    pr_warn ("animula-boom: lef %s\n", boom_state.last_error);
+    boom_slot_free_locked (slot);
+    return -EINVAL;
+  }
+  slot->init_error[0] = '\0';
 
   slot->generation = ++boom_state.generation;
   old = rcu_dereference_protected (boom_state.active,

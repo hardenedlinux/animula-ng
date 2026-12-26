@@ -594,12 +594,148 @@ static void run_bench (void)
   }
 }
 
+static void test_sweep_gen1_promotion_barrier (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[64], g[16];
+  uint32_t P = 0u, C = 0u;
+  int linked = 0, alive_ok = 1;
+
+  memset (&vm, 0, sizeof (vm));
+  memset (&prog, 0, sizeof (prog));
+  prog.nglobals = 16u;
+  vm.prog = &prog;
+  vm.stack = stack;
+  vm.stack_cap = 64u;
+  vm.globals = g;
+  for (int i = 0; i < 16; i++)
+    g[i] = an_null ();
+
+  CHECK (an_heap_init (&vm, 64u * 1024u) == AN_OK, "sweep-barrier: heap init");
+  for (long i = 0; i < 400000; i++)
+  {
+    uint32_t r = an_alloc (&vm, AN_HK_PAIR, 4u);
+    CHECK (r != 0u, "sweep-barrier: alloc ok");
+    if (r == 0u)
+      break;
+    an_heap_set (&vm, r, 0u, an_int (7));
+    an_heap_set (&vm, r, 2u, an_null ());
+    if (linked)
+    {
+      an_obj c = an_heap_get (&vm, P, 2u);
+      an_obj v = an_heap_get (&vm, c.v, 0u);
+      if (r == C || v.v != 424242u)
+      {
+        alive_ok = 0;
+        break;
+      }
+      continue;
+    }
+    if (vm.gc_phase == 0u && (i % 40) == 0)
+    {
+      P = r;
+      g[0] = an_mk (AN_T_PAIR, 0u, P);
+    }
+    else if (vm.gc_phase == 2u && P > vm.sweep_cur && P < vm.sweep_end
+             && r < vm.sweep_cur)
+    {
+      C = r;
+      an_heap_set (&vm, C, 0u, an_int (424242));
+      an_heap_set (&vm, P, 2u, an_mk (AN_T_PAIR, 0u, C));
+      linked = 1;
+    }
+  }
+  CHECK (linked == 1, "sweep-barrier: triggered GEN1->GEN1 link during SWEEP");
+  CHECK (alive_ok == 1,
+         "sweep-barrier: live child C not reclaimed after parent promotion");
+  free (vm.heap);
+}
+
+static void test_major_sweep_remset_overflow (void)
+{
+  enum
+  {
+    N = 300
+  };
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[64], g[16];
+  an_obj head = an_null ();
+  uint32_t par[N], kid[N];
+  int done = 0, reused = 0;
+  long k = 0;
+
+  memset (&vm, 0, sizeof (vm));
+  memset (&prog, 0, sizeof (prog));
+  prog.nglobals = 16u;
+  vm.prog = &prog;
+  vm.stack = stack;
+  vm.stack_cap = 64u;
+  vm.globals = g;
+  for (int i = 0; i < 16; i++)
+    g[i] = an_null ();
+
+  CHECK (an_heap_init (&vm, 256u * 1024u) == AN_OK,
+         "remset-overflow: heap init");
+  for (int i = 0; i < N; i++)
+  {
+    an_push_root (&vm, head);
+    uint32_t r = an_alloc (&vm, AN_HK_VECTOR, 8u);
+    an_pop_roots (&vm, 1u);
+    par[i] = r;
+    an_heap_set (&vm, r, 0u, head);
+    an_heap_set (&vm, r, 2u, an_null ());
+    an_heap_set (&vm, r, 4u, an_null ());
+    an_heap_set (&vm, r, 6u, an_null ());
+    head = an_mk (AN_T_VECTOR, 0u, r);
+  }
+  g[0] = head;
+  an_gc (&vm);
+  an_gc (&vm);
+
+  while (!(vm.gc_phase == 2u && vm.gc_major && vm.sweep_cur > par[N - 1] + 9u)
+         && k++ < 4000000)
+    (void)an_alloc (&vm, AN_HK_PAIR, 4u);
+
+  for (int i = 0; i < N; i++)
+  {
+    uint32_t c = an_alloc (&vm, AN_HK_PAIR, 4u);
+    if (vm.gc_phase != 2u)
+      break;
+    an_heap_set (&vm, c, 0u, an_int (424242));
+    an_heap_set (&vm, par[i], 2u, an_mk (AN_T_PAIR, 0u, c));
+    kid[done++] = c;
+  }
+  CHECK (done > 128 && vm.rem_overflow,
+         "remset-overflow: triggered overflow during major sweep");
+
+  for (int i = 0; i < 40000 && !reused; i++)
+  {
+    uint32_t r = an_alloc (&vm, AN_HK_PAIR, 4u);
+    an_heap_set (&vm, r, 0u, an_int (7));
+    for (int j = 0; j < done; j++)
+    {
+      if (kid[j] == r)
+      {
+        reused = 1;
+        break;
+      }
+    }
+  }
+  CHECK (reused == 0,
+         "remset-overflow: no live child reclaimed after major sweep overflow");
+  free (vm.heap);
+}
+
 int main (int argc, char **argv)
 {
   test_zero_leak_invariant ();
   test_write_barriers ();
   test_tight_mcu_rebalance ();
   test_scratch_region ();
+  test_sweep_gen1_promotion_barrier ();
+  test_major_sweep_remset_overflow ();
   printf ("[gc-obg] checks=%d fail=%d\n", g_checks, g_fail);
   if (g_fail != 0)
     return 1;

@@ -270,9 +270,9 @@ void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
     return;
 
   /* Bitwise fast-path write barrier: skips immediately for non-ref values and
-   * for LONG refs stored into GEN1 parents outside incremental MARK. */
+   * for LONG refs stored into GEN1 parents outside active GC phases. */
   if ((h & HDR_SCRATCH) == 0u && ref < vm->long_end && is_ref_obj (o)
-      && ((h & HDR_GEN_OLD_BIT) != 0u || vm->gc_phase == AN_GC_MARK
+      && ((h & HDR_GEN_OLD_BIT) != 0u || vm->gc_phase != AN_GC_IDLE
           || o.v >= vm->long_end)
       && valid_ref (vm, o.v))
   {
@@ -294,8 +294,12 @@ void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
       uint32_t pgen = HDR_GEN (h);
       uint32_t ch = vm->heap[o.v];
       uint32_t cgen = HDR_GEN (ch);
-      /* Generational barrier: GEN2/PERM parent -> GEN1 child. */
-      if ((h & HDR_GEN_OLD_BIT) != 0u && cgen == AN_GEN1)
+      /* Generational barrier: GEN2/PERM parent -> GEN1 child.
+       * A GEN1 parent still ahead of the sweep cursor becomes GEN2 when swept,
+       * so any GEN1 child stored into it during SWEEP must be recorded now. */
+      if (((h & HDR_GEN_OLD_BIT) != 0u
+           || (vm->gc_phase == AN_GC_SWEEP && ref >= vm->sweep_cur))
+          && cgen == AN_GEN1)
         rem_record (vm, ref);
       /* Incremental tri-color barrier during MARK phase. */
       if (vm->gc_phase == AN_GC_MARK)
@@ -550,6 +554,7 @@ static void gc_start (an_vm *vm, bool major)
         vm->heap[p] &= ~HDR_REM;
     }
     vm->rem_count = 0u;
+    vm->rem_overflow = false;
   }
 }
 
@@ -750,7 +755,6 @@ static void gc_sweep_step (an_vm *vm, uint32_t budget)
     {
       vm->gc_major_count++;
       vm->minor_since_major = 0u;
-      vm->rem_overflow = false;
     }
     else
     {
