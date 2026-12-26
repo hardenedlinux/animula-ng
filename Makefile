@@ -67,8 +67,8 @@ SBL_SRC  += sonicboom-lite/src/sbl.c sonicboom-lite/src/plan.c \
 endif
 SBL_INC  := -Isonicboom-lite/include -Isonicboom-lite/src
 
-# GC backend: ms (default classic mark-sweep) or obg (experimental OBG-NG).
-GC ?= ms
+# GC backend: mas (default classic mark-and-sweep) or obg (experimental OBG-NG).
+GC ?= mas
 GC_DEF :=
 ifeq ($(GC),obg)
 GC_DEF += -DAN_GC_OBG
@@ -384,10 +384,10 @@ DFU_APP_ADDR   ?= 0x08020000
 
 ifeq ($(ALONZO_GC),obg)
 ALONZO_GC_CONF := -DCONFIG_ANIMULA_GC_OBG=y
-else ifeq ($(ALONZO_GC),ms)
+else ifeq ($(ALONZO_GC),mas)
 ALONZO_GC_CONF := -DCONFIG_ANIMULA_GC_OBG=n
 else
-$(error unknown ALONZO_GC '$(ALONZO_GC)' (expected 'obg' or 'ms'))
+$(error unknown ALONZO_GC '$(ALONZO_GC)' (expected 'obg' or 'mas'))
 endif
 
 ALONZO_BOOT_DIR := $(ALONZO_BUILD)/bootloader

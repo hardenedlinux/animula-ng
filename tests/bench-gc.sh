@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Side-by-side P-core benchmark comparing default mark-sweep (GC=ms) and
+# Side-by-side P-core benchmark comparing default mark-sweep (GC=mas) and
 # experimental OBG-NG (GC=obg) on microbenchmarks + a real Scheme workload.
 set -eu
 

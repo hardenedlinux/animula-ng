@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Apples-to-apples GC pause-latency and throughput benchmark.
- * Compiled identically for both default mark-sweep (GC=ms) and experimental
+ * Compiled identically for both default mark-sweep (GC=mas) and experimental
  * OBG-NG (GC=obg / -DAN_GC_OBG).
  *
  * Workloads:

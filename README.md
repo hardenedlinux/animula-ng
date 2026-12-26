@@ -81,7 +81,7 @@ R7RS-small Scheme compiler (`Scheme -> CPS -> optimizer -> LIR -> .lef`):
   BLAKE2s hashing live in `sonicboom-lite` (submodule), operating on a
   non-moving, pointer-free learning region outside the GC heap; Scheme sees
   opaque handles only.
-- **Dual-GC architecture (`GC=ms` default, opt-in experimental `GC=obg`).**
+- **Dual-GC architecture (`GC=mas` default, opt-in experimental `GC=obg`).**
   Retains the classic non-moving mark-sweep collector (`core/heap.c`) as the
   stable default, while providing **`OBG-NG`** (`core/heap_obg.c`) — an
   experimental, opt-in real-time low-latency generational GC with per-size-class
@@ -94,7 +94,7 @@ R7RS-small Scheme compiler (`Scheme -> CPS -> optimizer -> LIR -> .lef`):
 `animula-ng` ships an opt-in, **experimental** real-time low-latency garbage
 collector built for deterministic kernel event handling and tight-latency MCU
 loops (`GC=obg`, `-DAN_GC_OBG`), usable across both userland and
-`animula_boom.ko`. `GC=ms` remains the stable default.
+`animula_boom.ko`. `GC=mas` remains the stable default.
 
 - **Intrusive per-size-class free caches:** Fixed pools (`4, 8, 16, 32, 64,
   128, 256` words plus a bounded overflow class) satisfy `98.6%–99.9%` of
@@ -121,7 +121,7 @@ loops (`GC=obg`, `-DAN_GC_OBG`), usable across both userland and
 
 ### Measured Pause & Throughput (`make bench-gc`, Intel Core Ultra 9 185H, CPU 0)
 
-| Workload | `mark-sweep` (`GC=ms`) | `OBG-NG` (`GC=obg`) | Speedup / Pause Reduction |
+| Workload | `mark-sweep` (`GC=mas`) | `OBG-NG` (`GC=obg`) | Speedup / Pause Reduction |
 |---|---:|---:|---|
 | **W1** (64 KiB MCU, 500 live, 100k allocs) | 1.15 ms (Max 8.93 us) | 1.00–1.25 ms (**Max 1.64 us**) | **5.4x** lower Max pause (`cache=99.9%`) |
 | **W2** (256 KiB, 2k live, 100k allocs) | 1.07 ms (Max 34.91 us) | **0.97 ms** (**Max 3.53 us**) | **10x** lower Max pause (`cache=99.5%`) |
@@ -319,7 +319,7 @@ make cbmc                    # CBMC bounded model checking
   `eva:model`, and `eva:kern`.
 - **CBMC:** parser, decoder, metadata, and `boom_pool` harnesses (0 failed
   properties).
-- **Kernel module:** builds cleanly with `make kmod` (`GC=ms` and `GC=obg`) and
+- **Kernel module:** builds cleanly with `make kmod` (`GC=mas` and `GC=obg`) and
   `make release`.
 
 ### Planned Beyond `0.0.1`
