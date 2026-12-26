@@ -2,37 +2,150 @@
 /*
  * Zephyr 4.5.1 firmware for the Animula Alonzo board.
  *
- * Mounts /SD: (TF card) and runs /SD:/program.lef if present; otherwise falls
- * back to the flash-resident demo bytecode (demo_lef.h) compiled from
- * demo/hello.scm.
+ * Dual-link (USB Type-C CDC ACM + BLE USART2) runtime featuring:
+ *   - Unified 0xA1 0x5A framed binary upload (/SD: .lef, firmware.bin, and
+ *     ephemeral RAM .lef for live REPL).
+ *   - Symbolics-inspired S-expression Lisp Listener (`alonzo> ` and `,cmd`).
+ *   - Persistent auto-boot via /SD:/boot.cfg -> /SD:/program.lef -> builtin.
  */
+#include "ble_frame.h"
 #include "core/an.h"
+#include "core/an_internal.h"
 #include "demo_lef.h"
+#include "listener.h"
 #include "vos/vos.h"
+#include "vos/zephyr/vos_zephyr.h"
 
 #include <ff.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
 #include <zephyr/device.h>
+#include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/reboot.h>
+#include <zephyr/sys/ring_buffer.h>
 
 #define ALONZO_TF_MOUNT_POINT "/SD:"
 #define ALONZO_PROGRAM_PATH "/SD:/program.lef"
-#define ALONZO_MAX_LEF_BYTES 16384u
+#define ALONZO_BOOT_CFG_PATH "/SD:/boot.cfg"
+#define ALONZO_XFER_TMP_PATH "/SD:/_xfer.tmp"
+#define ALONZO_FW_PATH "/SD:/firmware.bin"
+#define ALONZO_PATH_MAX 48u
 #define ALONZO_VM_STACK_SLOTS 256u
 #define ALONZO_VM_HEAP_BYTES 32768u
 #define ALONZO_VM_DEPTH_LIMIT 64u
+#define ALONZO_CAP_BYTES 512u
+#define ALONZO_BLE_RX_RING_BYTES 512u
+
+/* NAK status codes */
+#define XFER_OK 0u
+#define XFER_ERR_ARG 1u
+#define XFER_ERR_NOMEM 2u
+#define XFER_ERR_FS 3u
+#define XFER_ERR_SEQ 4u
+#define XFER_ERR_CRC 5u
+#define XFER_ERR_STATE 6u
+
+typedef enum
+{
+  LINK_USB = 0,
+  LINK_BLE = 1
+} link_id_t;
+
+typedef struct
+{
+  link_id_t id;
+  alonzo_frame_rx rx;
+  uint8_t line[ALONZO_LISTENER_LINE_MAX];
+  uint16_t line_len;
+  uint8_t tx_seq;
+  bool reply_framed;
+} link_state_t;
+
+typedef struct
+{
+  bool active;
+  link_id_t link;
+  uint8_t kind;
+  uint32_t total_size;
+  uint32_t received;
+  uint32_t crc32;
+  uint8_t *ram_buf;
+  struct fs_file_t file;
+  bool file_open;
+  char target_path[ALONZO_PATH_MAX];
+} xfer_state_t;
+
+typedef struct
+{
+  bool valid;
+  uint32_t gc_count;
+  uint32_t gc_minor;
+  uint32_t gc_major;
+  uint32_t cache_hits;
+  uint32_t heap_carves;
+} gc_stats_t;
 
 static an_vm g_vm;
+static link_state_t g_links[2];
+static xfer_state_t g_xfer;
+static gc_stats_t g_gc_stats;
+static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
+static uint8_t g_cap[ALONZO_CAP_BYTES];
+static bool g_tf_mounted;
+static bool g_hb_override;
+static bool g_had_dtr;
+static const struct gpio_dt_spec *g_hb_led;
+static int g_hb_ms = 500;
 
 static const struct gpio_dt_spec led_red
   = GPIO_DT_SPEC_GET (DT_ALIAS (led0), gpios);
 static const struct gpio_dt_spec led_green
   = GPIO_DT_SPEC_GET (DT_ALIAS (led1), gpios);
+static const struct gpio_dt_spec led_blue
+  = GPIO_DT_SPEC_GET (DT_ALIAS (led2), gpios);
+static const struct gpio_dt_spec led_white
+  = GPIO_DT_SPEC_GET (DT_ALIAS (led3), gpios);
 static const struct gpio_dt_spec ble_en
   = GPIO_DT_SPEC_GET (DT_ALIAS (ble_en), gpios);
+
+static const struct device *const console_dev
+  = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
+
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(usart2), okay)
+#define HAS_BLE_UART 1
+static const struct device *const ble_dev
+  = DEVICE_DT_GET (DT_NODELABEL (usart2));
+RING_BUF_DECLARE (ble_rx_rb, ALONZO_BLE_RX_RING_BYTES);
+static bool g_ble_uart_ready;
+
+static void ble_rx_isr (const struct device *dev, void *user_data)
+{
+  ARG_UNUSED (user_data);
+
+  uart_irq_update (dev);
+  if (uart_irq_is_pending (dev) > 0 && uart_irq_rx_ready (dev) > 0)
+  {
+    uint8_t tmp[32];
+    int n;
+
+    do
+    {
+      n = uart_fifo_read (dev, tmp, sizeof (tmp));
+      if (n > 0)
+        (void)ring_buf_put (&ble_rx_rb, tmp, (uint32_t)n);
+    } while (n == (int)sizeof (tmp));
+  }
+}
+#else
+#define HAS_BLE_UART 0
+#endif
 
 static FATFS tf_fatfs;
 static struct fs_mount_t tf_mp = {
@@ -47,12 +160,206 @@ static void board_io_init (void)
     (void)gpio_pin_configure_dt (&led_red, GPIO_OUTPUT_INACTIVE);
   if (gpio_is_ready_dt (&led_green))
     (void)gpio_pin_configure_dt (&led_green, GPIO_OUTPUT_INACTIVE);
+  if (gpio_is_ready_dt (&led_blue))
+    (void)gpio_pin_configure_dt (&led_blue, GPIO_OUTPUT_INACTIVE);
+  if (gpio_is_ready_dt (&led_white))
+    (void)gpio_pin_configure_dt (&led_white, GPIO_OUTPUT_INACTIVE);
   /* ble_en is GPIO_ACTIVE_LOW (Q1 DMG2301L P-MOS): ACTIVE keeps BLE powered. */
   if (gpio_is_ready_dt (&ble_en))
     (void)gpio_pin_configure_dt (&ble_en, GPIO_OUTPUT_ACTIVE);
+
+#if HAS_BLE_UART
+  if (device_is_ready (ble_dev)
+      && uart_irq_callback_user_data_set (ble_dev, ble_rx_isr, NULL) == 0)
+  {
+    uart_irq_rx_enable (ble_dev);
+    g_ble_uart_ready = true;
+  }
+#endif
 }
 
-static uint8_t *load_program_from_tf (uint32_t *len_out)
+static const struct device *link_dev (link_id_t id)
+{
+  if (id == LINK_USB)
+    return console_dev;
+#if HAS_BLE_UART
+  if (g_ble_uart_ready)
+    return ble_dev;
+#endif
+  return NULL;
+}
+
+static void uart_write_raw (const struct device *dev, const uint8_t *buf,
+                            size_t len)
+{
+  size_t i;
+
+  if (!dev || !buf || !device_is_ready (dev))
+    return;
+  for (i = 0u; i < len; i++)
+    uart_poll_out (dev, (unsigned char)buf[i]);
+}
+
+static void uart_write_crlf (const struct device *dev, const uint8_t *buf,
+                             size_t len)
+{
+  size_t i;
+
+  if (!dev || !buf || !device_is_ready (dev))
+    return;
+  for (i = 0u; i < len; i++)
+  {
+    if (buf[i] == (uint8_t)'\n' && (i == 0u || buf[i - 1u] != (uint8_t)'\r'))
+      uart_poll_out (dev, '\r');
+    uart_poll_out (dev, (unsigned char)buf[i]);
+  }
+}
+
+static void link_send_frame (link_state_t *ls, uint8_t type, uint8_t seq,
+                             const uint8_t *payload, uint16_t len)
+{
+  const struct device *dev = link_dev (ls->id);
+  size_t wlen;
+
+  if (!dev)
+    return;
+  wlen = alonzo_frame_encode (g_wire, type, seq, payload, len);
+  if (wlen > 0u)
+    uart_write_raw (dev, g_wire, wlen);
+}
+
+static void link_send_ack (link_state_t *ls, uint8_t ref_seq, bool ok,
+                           uint8_t status)
+{
+  uint8_t p[2];
+
+  p[0] = ref_seq;
+  p[1] = status;
+  link_send_frame (ls, ok ? ALONZO_FT_ACK : ALONZO_FT_NAK, ls->tx_seq++, p, 2u);
+}
+
+static void link_write_bytes (link_state_t *ls, const uint8_t *buf, size_t len)
+{
+  const struct device *dev = link_dev (ls->id);
+  size_t off = 0u;
+
+  if (!dev || !buf || len == 0u)
+    return;
+
+  if (ls->id == LINK_BLE || ls->reply_framed)
+  {
+    while (off < len)
+    {
+      size_t chunk = len - off;
+      if (chunk > ALONZO_FRAME_MAX_PAYLOAD)
+        chunk = ALONZO_FRAME_MAX_PAYLOAD;
+      link_send_frame (ls, ALONZO_FT_CONSOLE_TX, ls->tx_seq++, buf + off,
+                       (uint16_t)chunk);
+      off += chunk;
+    }
+  }
+  else
+  {
+    uart_write_crlf (dev, buf, len);
+  }
+}
+
+static void link_write_str (link_state_t *ls, const char *s)
+{
+  if (s)
+    link_write_bytes (ls, (const uint8_t *)s, strlen (s));
+}
+
+static void link_printf (link_state_t *ls, const char *fmt, ...)
+{
+  char buf[256];
+  va_list ap;
+  int n;
+
+  va_start (ap, fmt);
+  n = vsnprintf (buf, sizeof (buf), fmt, ap);
+  va_end (ap);
+
+  if (n > 0)
+  {
+    size_t len = (size_t)n;
+    if (len >= sizeof (buf))
+      len = sizeof (buf) - 1u;
+    link_write_bytes (ls, (const uint8_t *)buf, len);
+  }
+}
+
+static void link_prompt (link_state_t *ls)
+{
+  if (ls->id == LINK_USB && !ls->reply_framed)
+    link_write_str (ls, "alonzo> ");
+}
+
+static bool tf_ensure_mount (void)
+{
+  int rc;
+
+  if (g_tf_mounted)
+    return true;
+  rc = fs_mount (&tf_mp);
+  if (rc == 0)
+  {
+    g_tf_mounted = true;
+    return true;
+  }
+  return false;
+}
+
+static void tf_release_mount (void)
+{
+  if (g_tf_mounted)
+  {
+    (void)fs_unmount (&tf_mp);
+    g_tf_mounted = false;
+  }
+}
+
+static void make_sd_path (char out[ALONZO_PATH_MAX], const char *name)
+{
+  (void)snprintf (out, ALONZO_PATH_MAX, "%s/%s", ALONZO_TF_MOUNT_POINT, name);
+}
+
+static bool read_boot_cfg (char out_name[ALONZO_XFER_NAME_MAX + 1u])
+{
+  struct fs_file_t file;
+  uint8_t buf[ALONZO_XFER_NAME_MAX + 4u];
+  ssize_t n;
+  uint8_t len = 0u;
+
+  if (!tf_ensure_mount ())
+    return false;
+
+  fs_file_t_init (&file);
+  if (fs_open (&file, ALONZO_BOOT_CFG_PATH, FS_O_READ) != 0)
+    return false;
+
+  n = fs_read (&file, buf, sizeof (buf) - 1u);
+  (void)fs_close (&file);
+  if (n <= 0)
+    return false;
+
+  while (len < (uint8_t)n && len < ALONZO_XFER_NAME_MAX)
+  {
+    uint8_t c = buf[len];
+    if (c == (uint8_t)'\r' || c == (uint8_t)'\n' || c == (uint8_t)' ')
+      break;
+    len = (uint8_t)(len + 1u);
+  }
+
+  if (!alonzo_valid_filename (buf, len))
+    return false;
+
+  memcpy (out_name, buf, len);
+  out_name[len] = '\0';
+  return true;
+}
+
+static uint8_t *load_lef_from_tf (const char *path, uint32_t *len_out)
 {
   struct fs_dirent entry;
   struct fs_file_t file;
@@ -61,46 +368,26 @@ static uint8_t *load_program_from_tf (uint32_t *len_out)
   size_t done = 0u;
   int rc;
 
-  rc = fs_mount (&tf_mp);
-  if (rc != 0)
-  {
-    printk ("animula: TF mount skipped/failed (%d)\n", rc);
+  if (!tf_ensure_mount ())
     return NULL;
-  }
 
-  rc = fs_stat (ALONZO_PROGRAM_PATH, &entry);
-  if (rc != 0)
-  {
-    printk ("animula: %s not found (%d)\n", ALONZO_PROGRAM_PATH, rc);
-    (void)fs_unmount (&tf_mp);
+  rc = fs_stat (path, &entry);
+  if (rc != 0 || entry.type != FS_DIR_ENTRY_FILE)
     return NULL;
-  }
 
-  if (entry.size == 0u || entry.size > ALONZO_MAX_LEF_BYTES)
-  {
-    printk ("animula: %s invalid size %u\n", ALONZO_PROGRAM_PATH,
-            (unsigned int)entry.size);
-    (void)fs_unmount (&tf_mp);
+  if (entry.size == 0u || entry.size > ALONZO_XFER_MAX_LEF_BYTES)
     return NULL;
-  }
 
   want = (size_t)entry.size;
   buf = os_malloc (want);
   if (!buf)
-  {
-    printk ("animula: os_malloc(%u) failed for %s\n", (unsigned int)want,
-            ALONZO_PROGRAM_PATH);
-    (void)fs_unmount (&tf_mp);
     return NULL;
-  }
 
   fs_file_t_init (&file);
-  rc = fs_open (&file, ALONZO_PROGRAM_PATH, FS_O_READ);
+  rc = fs_open (&file, path, FS_O_READ);
   if (rc != 0)
   {
-    printk ("animula: open %s failed (%d)\n", ALONZO_PROGRAM_PATH, rc);
     os_free (buf);
-    (void)fs_unmount (&tf_mp);
     return NULL;
   }
 
@@ -109,33 +396,52 @@ static uint8_t *load_program_from_tf (uint32_t *len_out)
     ssize_t r = fs_read (&file, buf + done, want - done);
     if (r <= 0)
     {
-      printk ("animula: read %s failed (%d)\n", ALONZO_PROGRAM_PATH, (int)r);
       (void)fs_close (&file);
       os_free (buf);
-      (void)fs_unmount (&tf_mp);
       return NULL;
     }
     done += (size_t)r;
   }
 
   (void)fs_close (&file);
-  (void)fs_unmount (&tf_mp);
   *len_out = (uint32_t)done;
   return buf;
 }
 
-static an_status run_lef (const uint8_t *buf, uint32_t len, uint32_t *gc_out)
+static void record_gc_stats (const an_vm *vm)
+{
+  g_gc_stats.valid = true;
+  g_gc_stats.gc_count = vm->gc_count;
+#if defined(AN_GC_OBG)
+  g_gc_stats.gc_minor = vm->gc_minor_count;
+  g_gc_stats.gc_major = vm->gc_major_count;
+  g_gc_stats.cache_hits = vm->alloc_cache_hits;
+  g_gc_stats.heap_carves = vm->alloc_heap_carves;
+#else
+  g_gc_stats.gc_minor = 0u;
+  g_gc_stats.gc_major = vm->gc_count;
+  g_gc_stats.cache_hits = 0u;
+  g_gc_stats.heap_carves = 0u;
+#endif
+}
+
+static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
+                                   uint32_t len, uint32_t *gc_out,
+                                   char *err_out, size_t err_cap)
 {
   an_prog prog;
   an_config cfg;
   char err[AN_ERRMSG];
   an_status st;
+  bool capture = (ls != NULL && (ls->id == LINK_BLE || ls->reply_framed));
+  size_t cap_n = 0u;
 
   err[0] = '\0';
   st = an_load (buf, len, AN_TIER_FULL, &prog, err, sizeof (err));
   if (st != AN_OK)
   {
-    printk ("animula: load failed: %s (%s)\n", an_status_name (st), err);
+    if (err_out && err_cap > 0u)
+      (void)snprintf (err_out, err_cap, "%s", err);
     return st;
   }
 
@@ -149,21 +455,640 @@ static an_status run_lef (const uint8_t *buf, uint32_t len, uint32_t *gc_out)
   st = an_vm_init (&g_vm, &prog, &cfg);
   if (st != AN_OK)
   {
-    printk ("animula: vm_init failed: %s\n", an_status_name (st));
+    if (err_out && err_cap > 0u)
+      (void)snprintf (err_out, err_cap, "%s", an_status_name (st));
     an_unload (&prog);
     return st;
   }
 
+  if (capture)
+    vos_zephyr_tx_capture_begin (g_cap, sizeof (g_cap));
+
   st = an_vm_run (&g_vm);
+
+  if (st == AN_HALT && g_vm.result.t != AN_T_NONE)
+  {
+    static const char prefix[] = "=> ";
+    static const char nl[] = "\n";
+    os_write (prefix, sizeof (prefix) - 1u);
+    (void)an_display (&g_vm, g_vm.result);
+    os_write (nl, sizeof (nl) - 1u);
+  }
+
+  if (capture)
+  {
+    cap_n = vos_zephyr_tx_capture_end ();
+    if (cap_n > 0u)
+      link_write_bytes (ls, g_cap, cap_n);
+  }
+
+  record_gc_stats (&g_vm);
   if (gc_out)
     *gc_out = g_vm.gc_count;
+
   an_vm_fini (&g_vm);
   an_unload (&prog);
   return st;
 }
 
-static const struct device *const console_dev
-  = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
+static void get_uid_hex (char out[25])
+{
+  uint8_t uid[12];
+  ssize_t n;
+  ssize_t i;
+  size_t pos = 0u;
+
+  memset (uid, 0, sizeof (uid));
+  n = hwinfo_get_device_id (uid, sizeof (uid));
+  if (n < 0)
+    n = 0;
+  if (n > (ssize_t)sizeof (uid))
+    n = (ssize_t)sizeof (uid);
+
+  for (i = 0; i < n; i++)
+    pos += (size_t)snprintf (out + pos, 25u - pos, "%02x", uid[i]);
+  if (n == 0)
+    (void)snprintf (out, 25u, "000000000000000000000000");
+}
+
+static const char *gc_mode_name (void)
+{
+#if defined(CONFIG_ANIMULA_GC_OBG)
+  return "obg-ng";
+#else
+  return "mas";
+#endif
+}
+
+static void handle_cmd_ls (link_state_t *ls)
+{
+  struct fs_dir_t dir;
+  struct fs_dirent entry;
+  bool first = true;
+
+  if (!tf_ensure_mount ())
+  {
+    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    return;
+  }
+
+  fs_dir_t_init (&dir);
+  if (fs_opendir (&dir, ALONZO_TF_MOUNT_POINT) != 0)
+  {
+    link_write_str (ls, "(error io \"opendir failed\")\n");
+    return;
+  }
+
+  link_write_str (ls, "(");
+  while (fs_readdir (&dir, &entry) == 0 && entry.name[0] != '\0')
+  {
+    if (entry.type != FS_DIR_ENTRY_FILE)
+      continue;
+    if (!first)
+      link_write_str (ls, " ");
+    first = false;
+    link_printf (ls, "(\"%s\" %u)", entry.name, (unsigned int)entry.size);
+  }
+  (void)fs_closedir (&dir);
+  link_write_str (ls, ")\n");
+}
+
+static void handle_cmd_run (link_state_t *ls, const alonzo_cmd *cmd)
+{
+  uint8_t *tf_buf = NULL;
+  const uint8_t *src;
+  uint32_t len = 0u;
+  uint32_t gc = 0u;
+  char path[ALONZO_PATH_MAX];
+  char err[AN_ERRMSG];
+  an_status st;
+
+  err[0] = '\0';
+  if (cmd->run_builtin)
+  {
+    src = alonzo_demo_lef;
+    len = (uint32_t)sizeof (alonzo_demo_lef);
+  }
+  else
+  {
+    make_sd_path (path, (const char *)cmd->arg);
+    tf_buf = load_lef_from_tf (path, &len);
+    if (!tf_buf)
+    {
+      link_printf (ls, "(error not-found \"%s\")\n", (const char *)cmd->arg);
+      return;
+    }
+    src = tf_buf;
+  }
+
+  st = run_lef_for_link (ls, src, len, &gc, err, sizeof (err));
+  if (tf_buf)
+    os_free (tf_buf);
+
+  if (st == AN_HALT)
+    link_printf (ls, "(ok (status . halt) (gc . %u))\n", (unsigned int)gc);
+  else
+    link_printf (ls, "(error %s \"%s\")\n", an_status_name (st), err);
+}
+
+static void handle_cmd_boot (link_state_t *ls, const char *name)
+{
+  char path[ALONZO_PATH_MAX];
+  struct fs_dirent entry;
+  struct fs_file_t file;
+  size_t n = strlen (name);
+
+  if (!tf_ensure_mount ())
+  {
+    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    return;
+  }
+
+  make_sd_path (path, name);
+  if (fs_stat (path, &entry) != 0 || entry.type != FS_DIR_ENTRY_FILE)
+  {
+    link_printf (ls, "(error not-found \"%s\")\n", name);
+    return;
+  }
+
+  fs_file_t_init (&file);
+  if (fs_open (&file, ALONZO_BOOT_CFG_PATH,
+               FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC)
+      != 0)
+  {
+    link_write_str (ls, "(error io \"cannot write boot.cfg\")\n");
+    return;
+  }
+
+  if (fs_write (&file, name, n) != (ssize_t)n || fs_write (&file, "\n", 1u) != 1
+      || fs_sync (&file) != 0)
+  {
+    (void)fs_close (&file);
+    link_write_str (ls, "(error io \"boot.cfg write failed\")\n");
+    return;
+  }
+
+  (void)fs_close (&file);
+  link_printf (ls, "(ok (boot . \"%s\"))\n", name);
+}
+
+static void handle_cmd_rm (link_state_t *ls, const char *name)
+{
+  char path[ALONZO_PATH_MAX];
+
+  if (!tf_ensure_mount ())
+  {
+    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    return;
+  }
+
+  make_sd_path (path, name);
+  if (fs_unlink (path) != 0)
+  {
+    link_printf (ls, "(error not-found \"%s\")\n", name);
+    return;
+  }
+  link_printf (ls, "(ok (removed . \"%s\"))\n", name);
+}
+
+static void handle_cmd_info (link_state_t *ls)
+{
+  char uid[25];
+  size_t used = 0u;
+  size_t peak = 0u;
+
+  get_uid_hex (uid);
+  vos_zephyr_pool_stats (&used, &peak);
+  link_printf (ls,
+               "((board . alonzo) (mcu . stm32f411) (uid . \"%s\") "
+               "(fw . \"%s\") (gc . %s) (pool-kb . %d) "
+               "(pool-used . %u) (pool-peak . %u))\n",
+               uid, AN_VERSION, gc_mode_name (), CONFIG_ANIMULA_POOL_KB,
+               (unsigned int)used, (unsigned int)peak);
+}
+
+static void handle_cmd_gc_stats (link_state_t *ls)
+{
+  link_printf (
+    ls,
+    "((gc . %s) (cycles . %u) (minor . %u) (major . %u) "
+    "(cache-hits . %u) (heap-carves . %u))\n",
+    gc_mode_name (), (unsigned int)g_gc_stats.gc_count,
+    (unsigned int)g_gc_stats.gc_minor, (unsigned int)g_gc_stats.gc_major,
+    (unsigned int)g_gc_stats.cache_hits, (unsigned int)g_gc_stats.heap_carves);
+}
+
+static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
+{
+  const struct gpio_dt_spec *spec = &led_red;
+  const char *name = "red";
+
+  switch (cmd->led_color)
+  {
+  case ALONZO_LED_RED:
+    spec = &led_red;
+    name = "red";
+    break;
+  case ALONZO_LED_GREEN:
+    spec = &led_green;
+    name = "green";
+    break;
+  case ALONZO_LED_BLUE:
+    spec = &led_blue;
+    name = "blue";
+    break;
+  case ALONZO_LED_WHITE:
+    spec = &led_white;
+    name = "white";
+    break;
+  }
+
+  if (spec == g_hb_led)
+    g_hb_override = true;
+
+  if (gpio_is_ready_dt (spec))
+    (void)gpio_pin_set_dt (spec, cmd->led_on ? 1 : 0);
+
+  link_printf (ls, "(ok (led . %s) (state . %s))\n", name,
+               cmd->led_on ? "#t" : "#f");
+}
+
+static void dispatch_line (link_state_t *ls)
+{
+  alonzo_cmd cmd;
+
+  if (!alonzo_listener_parse (ls->line, ls->line_len, &cmd))
+  {
+    link_write_str (ls, "(error syntax \"invalid command; try (help)\")\n");
+    ls->line_len = 0u;
+    link_prompt (ls);
+    return;
+  }
+  ls->line_len = 0u;
+
+  switch (cmd.kind)
+  {
+  case ALONZO_CMD_EMPTY:
+    break;
+  case ALONZO_CMD_HELP:
+    link_write_str (
+      ls,
+      "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
+      "(rm \"f.lef\") (info) (gc) (gc-stats) (led 'color #t|#f) (reset))\n");
+    break;
+  case ALONZO_CMD_LS:
+    handle_cmd_ls (ls);
+    break;
+  case ALONZO_CMD_RUN:
+    handle_cmd_run (ls, &cmd);
+    break;
+  case ALONZO_CMD_BOOT:
+    handle_cmd_boot (ls, (const char *)cmd.arg);
+    break;
+  case ALONZO_CMD_RM:
+    handle_cmd_rm (ls, (const char *)cmd.arg);
+    break;
+  case ALONZO_CMD_INFO:
+    handle_cmd_info (ls);
+    break;
+  case ALONZO_CMD_GC:
+    link_printf (ls, "(ok (gc . %s) (last-cycles . %u))\n", gc_mode_name (),
+                 (unsigned int)g_gc_stats.gc_count);
+    break;
+  case ALONZO_CMD_GC_STATS:
+    handle_cmd_gc_stats (ls);
+    break;
+  case ALONZO_CMD_LED:
+    handle_cmd_led (ls, &cmd);
+    break;
+  case ALONZO_CMD_RESET:
+    link_write_str (ls, "(ok (reset . #t))\n");
+    k_msleep (50);
+    sys_reboot (SYS_REBOOT_COLD);
+    break;
+  default:
+    link_write_str (ls, "(error syntax \"unknown command\")\n");
+    break;
+  }
+
+  link_prompt (ls);
+}
+
+static void xfer_cleanup (bool unlink_tmp)
+{
+  if (g_xfer.file_open)
+  {
+    (void)fs_close (&g_xfer.file);
+    g_xfer.file_open = false;
+  }
+  if (unlink_tmp && g_tf_mounted)
+    (void)fs_unlink (ALONZO_XFER_TMP_PATH);
+  if (g_xfer.ram_buf)
+  {
+    os_free (g_xfer.ram_buf);
+    g_xfer.ram_buf = NULL;
+  }
+  g_xfer.active = false;
+  g_xfer.total_size = 0u;
+  g_xfer.received = 0u;
+  g_xfer.crc32 = 0xFFFFFFFFu;
+  g_xfer.target_path[0] = '\0';
+}
+
+static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
+{
+  alonzo_xfer_begin_info b;
+
+  if (g_xfer.active)
+    xfer_cleanup (true);
+
+  if (!alonzo_parse_xfer_begin (f, &b))
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
+    return;
+  }
+
+  g_xfer.link = ls->id;
+  g_xfer.kind = b.kind;
+  g_xfer.total_size = b.total_size;
+  g_xfer.received = 0u;
+  g_xfer.crc32 = 0xFFFFFFFFu;
+
+  if (b.kind == ALONZO_XFER_LEF_RAM)
+  {
+    g_xfer.ram_buf = os_malloc (b.total_size);
+    if (!g_xfer.ram_buf)
+    {
+      link_send_ack (ls, f->seq, false, XFER_ERR_NOMEM);
+      return;
+    }
+    g_xfer.active = true;
+    link_send_ack (ls, f->seq, true, XFER_OK);
+    return;
+  }
+
+  if (!tf_ensure_mount ())
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_FS);
+    return;
+  }
+
+  if (b.kind == ALONZO_XFER_FIRMWARE)
+    (void)snprintf (g_xfer.target_path, ALONZO_PATH_MAX, "%s", ALONZO_FW_PATH);
+  else
+    make_sd_path (g_xfer.target_path, (const char *)b.name);
+
+  fs_file_t_init (&g_xfer.file);
+  if (fs_open (&g_xfer.file, ALONZO_XFER_TMP_PATH,
+               FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC)
+      != 0)
+  {
+    g_xfer.target_path[0] = '\0';
+    link_send_ack (ls, f->seq, false, XFER_ERR_FS);
+    return;
+  }
+
+  g_xfer.file_open = true;
+  g_xfer.active = true;
+  link_send_ack (ls, f->seq, true, XFER_OK);
+}
+
+static void handle_xfer_data (link_state_t *ls, const alonzo_frame *f)
+{
+  alonzo_xfer_data_info d;
+
+  if (!g_xfer.active || g_xfer.link != ls->id)
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_STATE);
+    return;
+  }
+  if (!alonzo_parse_xfer_data (f, &d))
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
+    return;
+  }
+  if (d.offset != g_xfer.received
+      || d.data_len > (g_xfer.total_size - g_xfer.received))
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_SEQ);
+    return;
+  }
+
+  if (g_xfer.kind == ALONZO_XFER_LEF_RAM)
+  {
+    if (d.data_len > 0u)
+      memcpy (g_xfer.ram_buf + g_xfer.received, d.data, d.data_len);
+  }
+  else if (d.data_len > 0u)
+  {
+    if (fs_write (&g_xfer.file, d.data, d.data_len) != (ssize_t)d.data_len)
+    {
+      xfer_cleanup (true);
+      link_send_ack (ls, f->seq, false, XFER_ERR_FS);
+      return;
+    }
+  }
+
+  g_xfer.crc32 = alonzo_crc32_update (g_xfer.crc32, d.data, d.data_len);
+  g_xfer.received += d.data_len;
+  link_send_ack (ls, f->seq, true, XFER_OK);
+}
+
+static void handle_xfer_end (link_state_t *ls, const alonzo_frame *f)
+{
+  alonzo_xfer_end_info e;
+  uint32_t final_crc;
+
+  if (!g_xfer.active || g_xfer.link != ls->id)
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_STATE);
+    return;
+  }
+  if (!alonzo_parse_xfer_end (f, &e))
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
+    return;
+  }
+
+  final_crc = ~g_xfer.crc32;
+  if (g_xfer.received != g_xfer.total_size || final_crc != e.crc32)
+  {
+    xfer_cleanup (true);
+    link_send_ack (ls, f->seq, false, XFER_ERR_CRC);
+    return;
+  }
+
+  if (g_xfer.kind == ALONZO_XFER_LEF_RAM)
+  {
+    uint8_t *ram = g_xfer.ram_buf;
+    uint32_t len = g_xfer.total_size;
+    uint32_t gc = 0u;
+    char err[AN_ERRMSG];
+    an_status st;
+    bool saved_framed = ls->reply_framed;
+
+    g_xfer.ram_buf = NULL;
+    xfer_cleanup (false);
+
+    link_send_ack (ls, f->seq, true, XFER_OK);
+
+    ls->reply_framed = true;
+    err[0] = '\0';
+    st = run_lef_for_link (ls, ram, len, &gc, err, sizeof (err));
+    os_free (ram);
+    if (st == AN_HALT)
+      link_printf (ls, "(ok (status . halt) (gc . %u))\n", (unsigned int)gc);
+    else
+      link_printf (ls, "(error %s \"%s\")\n", an_status_name (st), err);
+    ls->reply_framed = saved_framed;
+    return;
+  }
+
+  if (fs_sync (&g_xfer.file) != 0)
+  {
+    xfer_cleanup (true);
+    link_send_ack (ls, f->seq, false, XFER_ERR_FS);
+    return;
+  }
+  (void)fs_close (&g_xfer.file);
+  g_xfer.file_open = false;
+
+  (void)fs_unlink (g_xfer.target_path);
+  if (fs_rename (ALONZO_XFER_TMP_PATH, g_xfer.target_path) != 0)
+  {
+    xfer_cleanup (true);
+    link_send_ack (ls, f->seq, false, XFER_ERR_FS);
+    return;
+  }
+
+  xfer_cleanup (false);
+  link_send_ack (ls, f->seq, true, XFER_OK);
+}
+
+static void handle_frame (link_state_t *ls)
+{
+  const alonzo_frame *f = &ls->rx.frame;
+
+  switch (f->type)
+  {
+  case ALONZO_FT_CONSOLE_RX:
+  {
+    uint16_t i;
+    bool saved = ls->reply_framed;
+    ls->reply_framed = true;
+    for (i = 0u; i < f->len; i++)
+    {
+      uint8_t c = f->payload[i];
+      if (c == (uint8_t)'\r' || c == (uint8_t)'\n')
+      {
+        if (ls->line_len > 0u)
+          dispatch_line (ls);
+      }
+      else if (ls->line_len < ALONZO_LISTENER_LINE_MAX)
+      {
+        ls->line[ls->line_len++] = c;
+      }
+    }
+    if (ls->line_len > 0u)
+      dispatch_line (ls);
+    ls->reply_framed = saved;
+    break;
+  }
+
+  case ALONZO_FT_XFER_BEGIN:
+    handle_xfer_begin (ls, f);
+    break;
+  case ALONZO_FT_XFER_DATA:
+    handle_xfer_data (ls, f);
+    break;
+  case ALONZO_FT_XFER_END:
+    handle_xfer_end (ls, f);
+    break;
+  case ALONZO_FT_XFER_ABORT:
+    if (g_xfer.active && g_xfer.link == ls->id)
+      xfer_cleanup (true);
+    link_send_ack (ls, f->seq, true, XFER_OK);
+    break;
+  default:
+    link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
+    break;
+  }
+}
+
+static void link_feed_byte (link_state_t *ls, uint8_t b)
+{
+  alonzo_frame_rc rc = alonzo_frame_rx_feed (&ls->rx, b);
+
+  if (rc == ALONZO_FRAME_READY)
+  {
+    handle_frame (ls);
+    return;
+  }
+  if (rc != ALONZO_FRAME_PLAIN_BYTE)
+    return;
+
+  if (ls->id == LINK_USB)
+  {
+    if (b == (uint8_t)'\r' || b == (uint8_t)'\n')
+    {
+      link_write_str (ls, "\n");
+      dispatch_line (ls);
+    }
+    else if (b == 0x08u || b == 0x7Fu)
+    {
+      if (ls->line_len > 0u)
+      {
+        ls->line_len--;
+        link_write_str (ls, "\b \b");
+      }
+    }
+    else if (b >= 0x20u && b <= 0x7Eu)
+    {
+      if (ls->line_len < ALONZO_LISTENER_LINE_MAX)
+      {
+        ls->line[ls->line_len++] = b;
+        link_write_bytes (ls, &b, 1u);
+      }
+    }
+  }
+  else
+  {
+    if (b == (uint8_t)'\r' || b == (uint8_t)'\n')
+    {
+      if (ls->line_len > 0u)
+        dispatch_line (ls);
+    }
+    else if (b >= 0x20u && b <= 0x7Eu
+             && ls->line_len < ALONZO_LISTENER_LINE_MAX)
+    {
+      ls->line[ls->line_len++] = b;
+    }
+  }
+}
+
+static void poll_links (void)
+{
+  uint8_t buf[64];
+  int32_t n;
+  int32_t i;
+
+  n = os_read (buf, sizeof (buf), 0u);
+  if (n > 0)
+  {
+    for (i = 0; i < n; i++)
+      link_feed_byte (&g_links[LINK_USB], buf[i]);
+  }
+
+#if HAS_BLE_UART
+  if (g_ble_uart_ready)
+  {
+    uint32_t got = ring_buf_get (&ble_rx_rb, buf, sizeof (buf));
+    uint32_t j;
+    for (j = 0u; j < got; j++)
+      link_feed_byte (&g_links[LINK_BLE], buf[j]);
+  }
+#endif
+}
 
 static bool console_dtr_active (void)
 {
@@ -176,23 +1101,44 @@ static bool console_dtr_active (void)
   return dtr != 0u;
 }
 
-static an_status run_once (const char *gc_name)
+static void print_banner (void)
 {
-  uint8_t *tf_buf;
+  char uid[25];
+
+  get_uid_hex (uid);
+  printk ("animula-ng %s on %s (%s), gc=%s, pool=%d KiB, uid=%s\n", AN_VERSION,
+          os_platform (), os_board_id (), gc_mode_name (),
+          CONFIG_ANIMULA_POOL_KB, uid);
+}
+
+static an_status run_boot_program (void)
+{
+  char cfg_name[ALONZO_XFER_NAME_MAX + 1u];
+  char path[ALONZO_PATH_MAX];
+  uint8_t *tf_buf = NULL;
   uint32_t lef_len = 0u;
   uint32_t gc_count = 0u;
   const uint8_t *src;
   const char *label;
   an_status st;
 
-  printk ("animula-ng %s on %s (%s), gc=%s, pool=%d KiB\n", AN_VERSION,
-          os_platform (), os_board_id (), gc_name, CONFIG_ANIMULA_POOL_KB);
+  print_banner ();
 
-  tf_buf = load_program_from_tf (&lef_len);
+  if (read_boot_cfg (cfg_name))
+  {
+    make_sd_path (path, cfg_name);
+    tf_buf = load_lef_from_tf (path, &lef_len);
+    label = path;
+  }
+  if (!tf_buf)
+  {
+    tf_buf = load_lef_from_tf (ALONZO_PROGRAM_PATH, &lef_len);
+    label = ALONZO_PROGRAM_PATH;
+  }
+
   if (tf_buf)
   {
     src = tf_buf;
-    label = ALONZO_PROGRAM_PATH;
   }
   else
   {
@@ -202,28 +1148,29 @@ static an_status run_once (const char *gc_name)
   }
 
   printk ("animula: running %s (%u bytes)\n", label, (unsigned int)lef_len);
-  st = run_lef (src, lef_len, &gc_count);
+  st = run_lef_for_link (NULL, src, lef_len, &gc_count, NULL, 0u);
   printk ("animula: done status=%s gc=%u\n", an_status_name (st),
           (unsigned int)gc_count);
 
   if (tf_buf)
     os_free (tf_buf);
 
+  /* Leave TF unmounted if no active transfer so card swaps are safe. */
+  tf_release_mount ();
   return st;
 }
 
 int main (void)
 {
   an_status st;
-  bool had_dtr = false;
-  const struct gpio_dt_spec *hb_led;
-  int hb_ms;
   int wait_i;
-#if defined(CONFIG_ANIMULA_GC_OBG)
-  const char *gc_name = "OBG-NG";
-#else
-  const char *gc_name = "mark-sweep";
-#endif
+  int64_t last_hb_ms;
+
+  g_links[LINK_USB].id = LINK_USB;
+  alonzo_frame_rx_init (&g_links[LINK_USB].rx);
+  g_links[LINK_BLE].id = LINK_BLE;
+  alonzo_frame_rx_init (&g_links[LINK_BLE].rx);
+  g_xfer.crc32 = 0xFFFFFFFFu;
 
   board_io_init ();
 
@@ -232,41 +1179,51 @@ int main (void)
   {
     if (console_dtr_active ())
     {
-      had_dtr = true;
+      g_had_dtr = true;
       k_msleep (100);
       break;
     }
     k_msleep (100);
   }
 
-  st = run_once (gc_name);
-
+  st = run_boot_program ();
   if (st == AN_HALT)
   {
-    hb_led = &led_green;
-    hb_ms = 500;
+    g_hb_led = &led_green;
+    g_hb_ms = 500;
   }
   else
   {
-    hb_led = &led_red;
-    hb_ms = 150;
+    g_hb_led = &led_red;
+    g_hb_ms = 150;
   }
+
+  link_prompt (&g_links[LINK_USB]);
+  last_hb_ms = k_uptime_get ();
 
   while (1)
   {
-    /* If the user connects a terminal after a headless boot, replay once so
-     * live VM output is immediately visible in screen/minicom. */
-    if (!had_dtr && console_dtr_active ())
+    int64_t now;
+
+    if (!g_had_dtr && console_dtr_active ())
     {
-      had_dtr = true;
+      g_had_dtr = true;
       k_msleep (100);
-      st = run_once (gc_name);
-      hb_led = (st == AN_HALT) ? &led_green : &led_red;
-      hb_ms = (st == AN_HALT) ? 500 : 150;
+      print_banner ();
+      link_prompt (&g_links[LINK_USB]);
     }
-    if (gpio_is_ready_dt (hb_led))
-      (void)gpio_pin_toggle_dt (hb_led);
-    k_sleep (K_MSEC (hb_ms));
+
+    poll_links ();
+
+    now = k_uptime_get ();
+    if (!g_hb_override && (now - last_hb_ms) >= g_hb_ms)
+    {
+      last_hb_ms = now;
+      if (gpio_is_ready_dt (g_hb_led))
+        (void)gpio_pin_toggle_dt (g_hb_led);
+    }
+
+    k_msleep (2);
   }
 
   return 0;

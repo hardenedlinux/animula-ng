@@ -9,7 +9,11 @@ project(animula_alonzo_app)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../vos/zephyr
                  ${CMAKE_BINARY_DIR}/animula_vos_zephyr)
 
-target_sources(app PRIVATE src/main.c)
+target_sources(app PRIVATE
+  src/main.c
+  src/ble_frame.c
+  src/listener.c
+)
 target_include_directories(app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../..
   ${CMAKE_CURRENT_SOURCE_DIR}/../../core

@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Zephyr-specific host helpers complementing vos/vos.h (keeps vos/vos.h
+ * unchanged and core/ free of RTOS details).
+ */
+#ifndef ANIMULA_VOS_ZEPHYR_H
+#define ANIMULA_VOS_ZEPHYR_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+void vos_zephyr_pool_stats (size_t *used, size_t *peak);
+void vos_zephyr_tx_capture_begin (uint8_t *buf, size_t cap);
+size_t vos_zephyr_tx_capture_end (void);
+
+#endif /* ANIMULA_VOS_ZEPHYR_H */

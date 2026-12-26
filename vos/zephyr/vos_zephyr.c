@@ -7,6 +7,7 @@
  * link on Alonzo) unless CONFIG_ANIMULA_CONSOLE_ON_USART1 is enabled, in
  * which case it uses zephyr,console (USART1).
  */
+#include "vos_zephyr.h"
 #include "../boom/boom_pool.h"
 #include "../vos.h"
 
@@ -37,6 +38,9 @@ static uint8_t
   animula_pool_buf[CONFIG_ANIMULA_POOL_KB * 1024u] __aligned (sizeof (void *));
 static boom_pool animula_pool;
 static bool pool_ready;
+static uint8_t *tx_cap_buf;
+static size_t tx_cap_max;
+static size_t tx_cap_len;
 
 static const struct device *const uart_dev = DEVICE_DT_GET (ANIMULA_UART_NODE);
 RING_BUF_DECLARE (animula_rx_rb, CONFIG_ANIMULA_RX_RING_BYTES);
@@ -107,7 +111,16 @@ void os_write (const char *buf, size_t len)
 {
   size_t i;
 
-  if (!buf || len == 0u || !device_is_ready (uart_dev))
+  if (!buf || len == 0u)
+    return;
+
+  if (tx_cap_buf != NULL)
+  {
+    for (i = 0u; i < len && tx_cap_len < tx_cap_max; i++)
+      tx_cap_buf[tx_cap_len++] = (uint8_t)buf[i];
+  }
+
+  if (!device_is_ready (uart_dev))
     return;
   for (i = 0u; i < len; i++)
   {
@@ -115,6 +128,31 @@ void os_write (const char *buf, size_t len)
       uart_poll_out (uart_dev, '\r');
     uart_poll_out (uart_dev, (unsigned char)buf[i]);
   }
+}
+
+void vos_zephyr_pool_stats (size_t *used, size_t *peak)
+{
+  zephyr_pool_ensure ();
+  if (used)
+    *used = animula_pool.used;
+  if (peak)
+    *peak = animula_pool.peak;
+}
+
+void vos_zephyr_tx_capture_begin (uint8_t *buf, size_t cap)
+{
+  tx_cap_buf = buf;
+  tx_cap_max = cap;
+  tx_cap_len = 0u;
+}
+
+size_t vos_zephyr_tx_capture_end (void)
+{
+  size_t n = tx_cap_len;
+  tx_cap_buf = NULL;
+  tx_cap_max = 0u;
+  tx_cap_len = 0u;
+  return n;
 }
 
 int32_t os_read (uint8_t *buf, size_t cap, uint32_t timeout_ms)
