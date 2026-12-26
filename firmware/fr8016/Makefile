@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# FR8016HA BLE GATT bridge firmware (built against external FR801xH-SDK).
+# FR8016HA BLE GATT bridge firmware (built against FR801xH-SDK submodule).
 #
 # Usage:
-#   make FR801XH_SDK=/path/to/FR801xH-SDK \
+#   make [FR801XH_SDK=/path/to/FR801xH-SDK] \
 #        [GNU_INSTALL_ROOT=/path/to/arm-gcc/bin/] \
 #        [GNU_PREFIX=arm-none-eabi]
 
-FR801XH_SDK ?=
-ifeq ($(strip $(FR801XH_SDK)),)
-$(error FR801XH_SDK must point to an external checkout of qdfreqchip/FR801xH-SDK)
+FR801XH_SDK ?= $(CURDIR)/FR801xH-SDK
+ifeq ($(wildcard $(FR801XH_SDK)/components/ble/library/libfr8010h_stack.a),)
+$(error FR801xH-SDK not found at $(FR801XH_SDK); run 'git submodule update --init firmware/fr8016/FR801xH-SDK')
 endif
 
 PROJECT_NAME     := alonzo_ble

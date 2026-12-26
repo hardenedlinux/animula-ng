@@ -21,7 +21,7 @@ fi
 git diff --cached --name-only --diff-filter=ACMR -z -- '*.c' '*.h' |
 while IFS= read -r -d "" f; do
   case "$f" in
-    sonicboom-lite/*) continue ;;
+    sonicboom-lite/*|firmware/fr8016/FR801xH-SDK/*) continue ;;
   esac
   mode=$(git ls-files --stage -- "$f" | cut -d' ' -f1)
   new=$(git show ":$f" | "$CF" --style=file --assume-filename="$f" |

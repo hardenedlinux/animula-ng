@@ -17,7 +17,7 @@
 #   make release ...        build signed-enforcing animula_boom.ko & sign LEFS (run bare for help)
 #   make alonzo             build Alonzo Zephyr firmware (build/alonzo/firmware-$(ALONZO_GC))
 #   make alonzo-bootloader  build Alonzo Maker Bootloader (build/alonzo/bootloader)
-#   make alonzo-ble         build FR8016HA BLE GATT bridge (needs FR801XH_SDK=...)
+#   make alonzo-ble         build FR8016HA BLE GATT bridge (firmware/fr8016/FR801xH-SDK)
 #   make flash              flash Alonzo firmware via USB DFU (alias: alonzo-flash)
 #   make alonzo-flash-bootloader  flash Alonzo bootloader via USB DFU
 #   make alonzo-flash-all   flash Alonzo bootloader + firmware via USB DFU
@@ -402,9 +402,11 @@ alonzo-bootloader:
 alonzo:
 	$(WEST) build -b $(ALONZO_BOARD) -d $(ALONZO_APP_DIR) firmware/alonzo -- $(ALONZO_GC_CONF)
 
+FR801XH_SDK ?= $(CURDIR)/firmware/fr8016/FR801xH-SDK
+
 alonzo-ble:
-	@if [ -z "$(FR801XH_SDK)" ]; then \
-	  echo "error: set FR801XH_SDK=/path/to/FR801xH-SDK" >&2; \
+	@if [ ! -f "$(FR801XH_SDK)/components/ble/library/libfr8010h_stack.a" ]; then \
+	  echo "error: FR801xH-SDK missing at $(FR801XH_SDK) (run 'git submodule update --init firmware/fr8016/FR801xH-SDK' or pass FR801XH_SDK=...)" >&2; \
 	  exit 1; \
 	fi
 	$(MAKE) -C firmware/fr8016 FR801XH_SDK="$(FR801XH_SDK)" \
@@ -445,7 +447,7 @@ hooks:
 	git config core.hooksPath tools/git-hooks
 
 format:
-	git ls-files -z -- '*.c' '*.h' ':!:sonicboom-lite' \
+	git ls-files -z -- '*.c' '*.h' ':!:sonicboom-lite' ':!:firmware/fr8016/FR801xH-SDK' \
 	  | xargs -0 clang-format --style=file -i
 
 clean:

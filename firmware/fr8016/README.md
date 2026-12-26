@@ -20,10 +20,12 @@ Advertises as `Alonzo-XXXX` with primary 128-bit service UUID:
 | Device Info | `a1000005-414e-494d-554c-410000000001` | Read (cached STM32 `(info)` with 96-bit UID) |
 
 ## Build
-Requires an external checkout of `https://github.com/qdfreqchip/FR801xH-SDK`:
+`FR801xH-SDK` (`https://github.com/qdfreqchip/FR801xH-SDK`) is tracked as a git
+submodule at `firmware/fr8016/FR801xH-SDK`:
 
 ```sh
-make alonzo-ble FR801XH_SDK=/path/to/FR801xH-SDK
+git submodule update --init firmware/fr8016/FR801xH-SDK
+make alonzo-ble
 ```
 
 Output: `build/alonzo/ble/ble.bin`.

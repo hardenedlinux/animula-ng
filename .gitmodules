@@ -1,3 +1,6 @@
 [submodule "sonicboom-lite"]
 	path = sonicboom-lite
 	url = https://github.com/hardenedlinux/sonicboom-lite.git
+[submodule "firmware/fr8016/FR801xH-SDK"]
+	path = firmware/fr8016/FR801xH-SDK
+	url = https://github.com/qdfreqchip/FR801xH-SDK.git
