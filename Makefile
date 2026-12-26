@@ -15,6 +15,11 @@
 #   make kmod KDIR=...      Linux kernel module (vos/boom; warns if built unsigned)
 #   make kmod-key           generate a local keypair under build/keys/
 #   make release ...        build signed-enforcing animula_boom.ko & sign LEFS (run bare for help)
+#   make alonzo             build Alonzo Zephyr firmware (build/alonzo/firmware-$(ALONZO_GC))
+#   make alonzo-bootloader  build Alonzo Maker Bootloader (build/alonzo/bootloader)
+#   make flash              flash Alonzo firmware via USB DFU (alias: alonzo-flash)
+#   make alonzo-flash-bootloader  flash Alonzo bootloader via USB DFU
+#   make alonzo-flash-all   flash Alonzo bootloader + firmware via USB DFU
 #   make prim-table         regenerate core/prim_table.h from the spec
 #   make hooks              use tools/git-hooks (pre-commit clang-format)
 #   make format             clang-format every C source (not the submodule)
@@ -366,6 +371,64 @@ release:
 kmod-clean:
 	$(MAKE) -C $(KDIR) M=$(CURDIR)/vos/boom clean
 
+# ---------------------------------------------------------------- alonzo
+WEST           ?= west
+ALONZO_BOARD   ?= animula_alonzo
+ALONZO_GC      ?= obg
+ALONZO_BUILD   ?= build/alonzo
+DFU_UTIL       ?= sudo dfu-util
+DFU_ID         ?= 0483:df11
+DFU_ALT        ?= 0
+DFU_BOOT_ADDR  ?= 0x08000000
+DFU_APP_ADDR   ?= 0x08020000
+
+ifeq ($(ALONZO_GC),obg)
+ALONZO_GC_CONF := -DCONFIG_ANIMULA_GC_OBG=y
+else ifeq ($(ALONZO_GC),ms)
+ALONZO_GC_CONF := -DCONFIG_ANIMULA_GC_OBG=n
+else
+$(error unknown ALONZO_GC '$(ALONZO_GC)' (expected 'obg' or 'ms'))
+endif
+
+ALONZO_BOOT_DIR := $(ALONZO_BUILD)/bootloader
+ALONZO_APP_DIR  := $(ALONZO_BUILD)/firmware-$(ALONZO_GC)
+ALONZO_BOOT_BIN := $(ALONZO_BOOT_DIR)/zephyr/zephyr.bin
+ALONZO_APP_BIN  := $(ALONZO_APP_DIR)/zephyr/zephyr.bin
+
+alonzo-bootloader:
+	$(WEST) build -b $(ALONZO_BOARD) -d $(ALONZO_BOOT_DIR) bootloader
+
+alonzo:
+	$(WEST) build -b $(ALONZO_BOARD) -d $(ALONZO_APP_DIR) firmware/alonzo -- $(ALONZO_GC_CONF)
+
+flash: alonzo-flash
+
+alonzo-flash:
+	@if [ ! -f "$(ALONZO_APP_BIN)" ]; then \
+	  echo "error: $(ALONZO_APP_BIN) not found (run 'make alonzo' first)" >&2; \
+	  exit 1; \
+	fi
+	$(DFU_UTIL) -d $(DFU_ID) -a $(DFU_ALT) -s $(DFU_APP_ADDR):leave -D "$(ALONZO_APP_BIN)"
+
+alonzo-flash-bootloader:
+	@if [ ! -f "$(ALONZO_BOOT_BIN)" ]; then \
+	  echo "error: $(ALONZO_BOOT_BIN) not found (run 'make alonzo-bootloader' first)" >&2; \
+	  exit 1; \
+	fi
+	$(DFU_UTIL) -d $(DFU_ID) -a $(DFU_ALT) -s $(DFU_BOOT_ADDR):leave -D "$(ALONZO_BOOT_BIN)"
+
+alonzo-flash-all:
+	@if [ ! -f "$(ALONZO_BOOT_BIN)" ]; then \
+	  echo "error: $(ALONZO_BOOT_BIN) not found (run 'make alonzo-bootloader' first)" >&2; \
+	  exit 1; \
+	fi
+	@if [ ! -f "$(ALONZO_APP_BIN)" ]; then \
+	  echo "error: $(ALONZO_APP_BIN) not found (run 'make alonzo' first)" >&2; \
+	  exit 1; \
+	fi
+	$(DFU_UTIL) -d $(DFU_ID) -a $(DFU_ALT) -s $(DFU_BOOT_ADDR) -D "$(ALONZO_BOOT_BIN)"
+	$(DFU_UTIL) -d $(DFU_ID) -a $(DFU_ALT) -s $(DFU_APP_ADDR):leave -D "$(ALONZO_APP_BIN)"
+
 # ---------------------------------------------------------------- style
 hooks:
 	git config core.hooksPath tools/git-hooks
@@ -378,4 +441,6 @@ clean:
 	rm -rf build
 
 .PHONY: all sign-tool boomctl prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
-        kmod kmod-key release release-help kmod-clean clean hooks format laco-helpers
+        kmod kmod-key release release-help kmod-clean \
+        alonzo-bootloader alonzo flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
+        clean hooks format laco-helpers
