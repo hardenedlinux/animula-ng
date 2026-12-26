@@ -15,7 +15,7 @@ typedef void (*reset_handler_t) (void);
 
 static bool msp_in_sram (uint32_t msp)
 {
-  return msp > ALONZO_SRAM_BASE && msp < ALONZO_SRAM_END;
+  return msp > ALONZO_SRAM_BASE && msp <= ALONZO_SRAM_END;
 }
 
 static bool addr_in_app_flash (uint32_t addr)
@@ -29,8 +29,8 @@ bool app_image_valid (uint32_t app_start)
   uint32_t msp = vt[0];
   uint32_t reset = vt[1];
 
-  /* Reset handler must be within the app flash and thumb (bit 0 clear). */
-  return msp_in_sram (msp) && addr_in_app_flash (reset) && ((reset & 1u) == 0u);
+  /* Reset handler must be within the app flash and thumb (bit 0 set). */
+  return msp_in_sram (msp) && addr_in_app_flash (reset) && ((reset & 1u) == 1u);
 }
 
 void app_jump (uint32_t app_start)
@@ -61,11 +61,14 @@ void app_jump (uint32_t app_start)
   for (uint32_t i = 0; i < n_irq_lines; i++)
   {
     NVIC->ICER[i] = 0xFFFFFFFFu;
+    NVIC->ICPR[i] = 0xFFFFFFFFu;
   }
 
   /* Relocate the vector table and install the new stack pointer. */
   SCB->VTOR = app_start;
   __set_MSP (msp);
+  __DSB ();
+  __ISB ();
 
   /* Jump to the application reset handler; it never returns. */
   ((reset_handler_t)reset) ();
