@@ -36,6 +36,7 @@ if(CONFIG_ANIMULA_NG)
   )
 
   if(CONFIG_ANIMULA_GC_OBG)
-    zephyr_library_compile_definitions(AN_GC_OBG)
+    # PUBLIC so callers (e.g. app main.c) see the exact same an_vm layout.
+    target_compile_definitions(animula_ng PUBLIC AN_GC_OBG)
   endif()
 endif()
