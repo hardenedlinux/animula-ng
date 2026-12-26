@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Flash layout config for FR8016HA (512 KiB internal flash).
+ */
+#ifndef ALONZO_FR8016_FLASH_USAGE_CONFIG_H
+#define ALONZO_FR8016_FLASH_USAGE_CONFIG_H
+
+#define FOR_4M_FLASH
+
+#define JUMP_TABLE_STATIC_KEY_OFFSET 0x7F000
+#define BLE_BONDING_INFO_SAVE_ADDR 0x7D000
+#define BLE_REMOTE_SERVICE_SAVE_ADDR 0x7E000
+
+#endif /* ALONZO_FR8016_FLASH_USAGE_CONFIG_H */

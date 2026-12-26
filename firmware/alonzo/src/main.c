@@ -834,9 +834,20 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
   }
 
   if (b.kind == ALONZO_XFER_FIRMWARE)
-    (void)snprintf (g_xfer.target_path, ALONZO_PATH_MAX, "%s", ALONZO_FW_PATH);
+  {
+    const char *nm = (const char *)b.name;
+    if (strcmp (nm, "firmware.bin") != 0 && strcmp (nm, "ble.bin") != 0
+        && strcmp (nm, "FR8010H.FLM") != 0)
+    {
+      link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
+      return;
+    }
+    make_sd_path (g_xfer.target_path, nm);
+  }
   else
+  {
     make_sd_path (g_xfer.target_path, (const char *)b.name);
+  }
 
   fs_file_t_init (&g_xfer.file);
   if (fs_open (&g_xfer.file, ALONZO_XFER_TMP_PATH,

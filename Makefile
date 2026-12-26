@@ -17,6 +17,7 @@
 #   make release ...        build signed-enforcing animula_boom.ko & sign LEFS (run bare for help)
 #   make alonzo             build Alonzo Zephyr firmware (build/alonzo/firmware-$(ALONZO_GC))
 #   make alonzo-bootloader  build Alonzo Maker Bootloader (build/alonzo/bootloader)
+#   make alonzo-ble         build FR8016HA BLE GATT bridge (needs FR801XH_SDK=...)
 #   make flash              flash Alonzo firmware via USB DFU (alias: alonzo-flash)
 #   make alonzo-flash-bootloader  flash Alonzo bootloader via USB DFU
 #   make alonzo-flash-all   flash Alonzo bootloader + firmware via USB DFU
@@ -401,6 +402,16 @@ alonzo-bootloader:
 alonzo:
 	$(WEST) build -b $(ALONZO_BOARD) -d $(ALONZO_APP_DIR) firmware/alonzo -- $(ALONZO_GC_CONF)
 
+alonzo-ble:
+	@if [ -z "$(FR801XH_SDK)" ]; then \
+	  echo "error: set FR801XH_SDK=/path/to/FR801xH-SDK" >&2; \
+	  exit 1; \
+	fi
+	$(MAKE) -C firmware/fr8016 FR801XH_SDK="$(FR801XH_SDK)" \
+	  OUTPUT_DIRECTORY="$(CURDIR)/$(ALONZO_BUILD)/ble" \
+	  $(if $(GNU_INSTALL_ROOT),GNU_INSTALL_ROOT="$(GNU_INSTALL_ROOT)") \
+	  $(if $(GNU_PREFIX),GNU_PREFIX="$(GNU_PREFIX)")
+
 flash: alonzo-flash
 
 alonzo-flash:
@@ -442,5 +453,5 @@ clean:
 
 .PHONY: all sign-tool boomctl prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
         kmod kmod-key release release-help kmod-clean \
-        alonzo-bootloader alonzo flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
+        alonzo-bootloader alonzo alonzo-ble flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
         clean hooks format laco-helpers

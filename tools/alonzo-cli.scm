@@ -398,7 +398,9 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
     "                         Upload .lef persistently to /SD:\n"
     "  run-ram <file.lef>     Execute .lef directly in RAM\n"
     "  eval <scheme-expr>     Compile with laco and execute in RAM\n"
-    "  upload-fw <bin>        Stage /SD:/firmware.bin for Maker Bootloader\n")))
+    "  upload-fw <bin>        Stage /SD:/firmware.bin for Maker Bootloader\n"
+    "  upload-ble <ble.bin> <FR8010H.FLM>\n"
+    "                         Stage BLE image + FLM for Maker Bootloader\n")))
 
 (define (parse-args args)
   (let loop ((xs args) (port "/dev/ttyACM0") (laco "laco") (pos '()))
@@ -450,6 +452,15 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
                  (do-transfer! s KIND-FIRMWARE data "firmware.bin")
                  (format #t "staged ~a bytes -> /SD:/firmware.bin (run '(reset)' to apply)~%"
                          (bytevector-length data))))
+              (("upload-ble" ble-file flm-file)
+               (let ((flm-data (read-file-bv flm-file))
+                     (ble-data (read-file-bv ble-file)))
+                 (do-transfer! s KIND-FIRMWARE flm-data "FR8010H.FLM")
+                 (format #t "staged ~a bytes -> /SD:/FR8010H.FLM~%"
+                         (bytevector-length flm-data))
+                 (do-transfer! s KIND-FIRMWARE ble-data "ble.bin")
+                 (format #t "staged ~a bytes -> /SD:/ble.bin (run '(reset)' to flash FR8016HA)~%"
+                         (bytevector-length ble-data))))
               (_
                (usage)
                (exit 2))))
