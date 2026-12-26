@@ -11,6 +11,10 @@ if(CONFIG_ANIMULA_NG)
 
   zephyr_library_named(animula_ng)
 
+  if(TARGET zephyr_generated_headers)
+    add_dependencies(animula_ng zephyr_generated_headers)
+  endif()
+
   zephyr_library_compile_options(
     -fno-strict-overflow
     -fno-strict-aliasing

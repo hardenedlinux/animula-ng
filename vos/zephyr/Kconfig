@@ -5,7 +5,6 @@ menu "Animula-ng Zephyr VOS"
 config ANIMULA_NG
 	bool "Enable animula-ng Scheme bytecode VM"
 	default n
-	select RING_BUFFER
 	select SERIAL
 	select UART_INTERRUPT_DRIVEN
 	help

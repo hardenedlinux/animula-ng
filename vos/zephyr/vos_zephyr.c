@@ -47,18 +47,25 @@ static void uart_rx_isr (const struct device *dev, void *user_data)
 {
   ARG_UNUSED (user_data);
 
-  while (uart_irq_update (dev) > 0 && uart_irq_is_pending (dev) > 0)
+  uart_irq_update (dev);
+  if (uart_irq_is_pending (dev) > 0 && uart_irq_rx_ready (dev) > 0)
   {
-    if (uart_irq_rx_ready (dev) > 0)
+    uint8_t tmp[32];
+    int n;
+    bool got_any = false;
+
+    do
     {
-      uint8_t tmp[32];
-      int n = uart_fifo_read (dev, tmp, sizeof (tmp));
+      n = uart_fifo_read (dev, tmp, sizeof (tmp));
       if (n > 0)
       {
         (void)ring_buf_put (&animula_rx_rb, tmp, (uint32_t)n);
-        k_sem_give (&animula_rx_sem);
+        got_any = true;
       }
-    }
+    } while (n == (int)sizeof (tmp));
+
+    if (got_any)
+      k_sem_give (&animula_rx_sem);
   }
 }
 
