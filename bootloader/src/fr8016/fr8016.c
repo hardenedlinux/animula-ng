@@ -17,6 +17,7 @@
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pinctrl.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
@@ -45,6 +46,14 @@
 
 /* USART2 (PA2 = TX, PA3 = RX) borrows its pins for SWD (SWCLK/SWDIO). */
 #define FR_USART2_NODE DT_NODELABEL (usart2)
+#define FR_SWD_PORT_NODE DT_NODELABEL (gpioa)
+#define FR_SWCLK_PIN 2u
+#define FR_SWDIO_PIN 3u
+#define FR_BLE_EN_NODE DT_ALIAS (ble_en)
+
+/* Cold power-cycle timing (ms) so FR8016HA resets into its boot SWD window. */
+#define FR_POWER_OFF_MS 50
+#define FR_POWER_ON_SETTLE_MS 30
 
 /* One ProgramPage payload, in bytes. Matches page_size of the FR8010H.FLM. */
 #define FR_PAGE_BUF_SIZE 256u
@@ -105,13 +114,80 @@ static int fr_work_layout (const struct flm_image *img, struct fr_work *w)
 }
 
 /*
- * Enter SWD mode: reconfigure PA2/PA3 from USART2 (AF) to GPIO. This takes the
- * pins away from USART2, which is the whole "disable USART2" step: the USART2
- * peripheral is left clocked but idle (nothing drives it), and its pins are now
- * GPIOs for the bit-banged SWD. Nothing writes to USART2 in the bootloader.
+ * Cold power-cycle the FR8016HA via ble_en (PB2 -> Q1 DMG2301L P-MOSFET,
+ * active-low in devicetree). Once BLE firmware remuxes PC6/PC7 to UART1, SWD
+ * is unreachable until a cold boot returns those pins to their default SWD
+ * function during the firmware's startup window (~300-500 ms).
+ *
+ * PA2/PA3 are tri-stated first so the STM32 does not back-power the FR8016HA
+ * through its ESD protection diodes while /VCC_BLE is cut.
+ */
+static int fr_power_cycle (void)
+{
+  const struct device *swd_port = DEVICE_DT_GET (FR_SWD_PORT_NODE);
+  int rc;
+
+  if (!device_is_ready (swd_port))
+  {
+    printk ("fr8016: GPIOA not ready for power-cycle\n");
+    return -ENODEV;
+  }
+
+  rc = gpio_pin_configure (swd_port, FR_SWCLK_PIN, GPIO_INPUT);
+  if (rc != 0)
+  {
+    return rc;
+  }
+  rc = gpio_pin_configure (swd_port, FR_SWDIO_PIN, GPIO_INPUT);
+  if (rc != 0)
+  {
+    return rc;
+  }
+
+#if DT_NODE_HAS_STATUS(FR_BLE_EN_NODE, okay)
+  static const struct gpio_dt_spec fr_ble_en
+    = GPIO_DT_SPEC_GET (FR_BLE_EN_NODE, gpios);
+
+  if (!gpio_is_ready_dt (&fr_ble_en))
+  {
+    printk ("fr8016: ble_en GPIO not ready\n");
+    return -ENODEV;
+  }
+
+  /* INACTIVE drives PB2 HIGH -> Q1 OFF -> /VCC_BLE cut. */
+  rc = gpio_pin_configure_dt (&fr_ble_en, GPIO_OUTPUT_INACTIVE);
+  if (rc != 0)
+  {
+    return rc;
+  }
+  k_msleep (FR_POWER_OFF_MS);
+
+  /* ACTIVE drives PB2 LOW -> Q1 ON -> /VCC_BLE restored. */
+  rc = gpio_pin_set_dt (&fr_ble_en, 1);
+  if (rc != 0)
+  {
+    return rc;
+  }
+  k_msleep (FR_POWER_ON_SETTLE_MS);
+#endif
+
+  return 0;
+}
+
+/*
+ * Enter SWD mode: cold power-cycle FR8016HA so PC6/PC7 return to SWD, then
+ * reconfigure PA2/PA3 from USART2 (AF) to GPIO for bit-banged SWD. Nothing
+ * writes to USART2 in the bootloader.
  */
 static int fr_enter_swd (void)
 {
+  int rc = fr_power_cycle ();
+
+  if (rc != 0)
+  {
+    printk ("fr8016: power-cycle failed (%d)\n", rc);
+    return rc;
+  }
   return swd_init ();
 }
 
