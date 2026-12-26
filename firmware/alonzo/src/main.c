@@ -13,6 +13,7 @@
 #include <ff.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
@@ -161,7 +162,21 @@ static an_status run_lef (const uint8_t *buf, uint32_t len, uint32_t *gc_out)
   return st;
 }
 
-int main (void)
+static const struct device *const console_dev
+  = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
+
+static bool console_dtr_active (void)
+{
+  uint32_t dtr = 0u;
+
+  if (!device_is_ready (console_dev))
+    return false;
+  if (uart_line_ctrl_get (console_dev, UART_LINE_CTRL_DTR, &dtr) != 0)
+    return false;
+  return dtr != 0u;
+}
+
+static an_status run_once (const char *gc_name)
 {
   uint8_t *tf_buf;
   uint32_t lef_len = 0u;
@@ -169,15 +184,6 @@ int main (void)
   const uint8_t *src;
   const char *label;
   an_status st;
-  const struct gpio_dt_spec *hb_led;
-  int hb_ms;
-#if defined(CONFIG_ANIMULA_GC_OBG)
-  const char *gc_name = "OBG-NG";
-#else
-  const char *gc_name = "mark-sweep";
-#endif
-
-  board_io_init ();
 
   printk ("animula-ng %s on %s (%s), gc=%s, pool=%d KiB\n", AN_VERSION,
           os_platform (), os_board_id (), gc_name, CONFIG_ANIMULA_POOL_KB);
@@ -203,6 +209,38 @@ int main (void)
   if (tf_buf)
     os_free (tf_buf);
 
+  return st;
+}
+
+int main (void)
+{
+  an_status st;
+  bool had_dtr = false;
+  const struct gpio_dt_spec *hb_led;
+  int hb_ms;
+  int wait_i;
+#if defined(CONFIG_ANIMULA_GC_OBG)
+  const char *gc_name = "OBG-NG";
+#else
+  const char *gc_name = "mark-sweep";
+#endif
+
+  board_io_init ();
+
+  /* Give a host terminal up to 3s to assert DTR; proceed anyway if headless. */
+  for (wait_i = 0; wait_i < 30; wait_i++)
+  {
+    if (console_dtr_active ())
+    {
+      had_dtr = true;
+      k_msleep (100);
+      break;
+    }
+    k_msleep (100);
+  }
+
+  st = run_once (gc_name);
+
   if (st == AN_HALT)
   {
     hb_led = &led_green;
@@ -216,6 +254,16 @@ int main (void)
 
   while (1)
   {
+    /* If the user connects a terminal after a headless boot, replay once so
+     * live VM output is immediately visible in screen/minicom. */
+    if (!had_dtr && console_dtr_active ())
+    {
+      had_dtr = true;
+      k_msleep (100);
+      st = run_once (gc_name);
+      hb_led = (st == AN_HALT) ? &led_green : &led_red;
+      hb_ms = (st == AN_HALT) ? 500 : 150;
+    }
     if (gpio_is_ready_dt (hb_led))
       (void)gpio_pin_toggle_dt (hb_led);
     k_sleep (K_MSEC (hb_ms));
