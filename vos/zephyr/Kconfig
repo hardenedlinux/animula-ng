@@ -21,6 +21,16 @@ config ANIMULA_POOL_KB
 	  VM stack, and GC heap. On STM32F411CEU6 (128 KiB SRAM), 64 KiB leaves
 	  headroom for Zephyr kernel stacks, UART buffers, and FATFS.
 
+config ANIMULA_MAX_FUNCS
+	int "Maximum functions per loaded .lef"
+	default 256
+	range 32 4096
+	depends on ANIMULA_NG
+	help
+	  Overrides AN_MAX_FUNCS for the per-program function table allocated
+	  during an_load(). On 64 KiB MCU pools, the host default (4096) would
+	  consume ~48 KiB before an_vm_init() even runs.
+
 config ANIMULA_RX_RING_BYTES
 	int "VM console UART RX ring buffer size (bytes)"
 	default 512

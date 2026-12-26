@@ -39,4 +39,9 @@ if(CONFIG_ANIMULA_NG)
     # PUBLIC so callers (e.g. app main.c) see the exact same an_vm layout.
     target_compile_definitions(animula_ng PUBLIC AN_GC_OBG)
   endif()
+
+  if(DEFINED CONFIG_ANIMULA_MAX_FUNCS)
+    target_compile_definitions(animula_ng PUBLIC
+      AN_MAX_FUNCS=${CONFIG_ANIMULA_MAX_FUNCS}u)
+  endif()
 endif()

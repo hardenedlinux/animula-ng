@@ -40,7 +40,9 @@
 #define AN_MAX_PENDING 32u  /* nested preludes inside one function */
 #define AN_MAX_CODE 65535u  /* bytes per segment (u16 jump targets) */
 #define AN_MAX_INSNS 65000u /* IR instructions, all segments */
+#ifndef AN_MAX_FUNCS
 #define AN_MAX_FUNCS 4096u
+#endif
 #define AN_MAX_STACK 65000u /* slots (u16 frame fields) */
 #define AN_FH 2u            /* frame header size in slots */
 #define AN_MARK_STACK 128u
