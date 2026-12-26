@@ -28,6 +28,10 @@ SRC_FILES += \
   $(PROJ_DIR)/alonzo_gatt.c \
   ../alonzo/src/ble_frame.c \
   $(SDK_ROOT)/components/driver/driver_pmu.c \
+  $(SDK_ROOT)/components/driver/driver_keyscan.c \
+  $(SDK_ROOT)/components/driver/driver_pmu_qdec.c \
+  $(SDK_ROOT)/components/driver/driver_rtc.c \
+  $(SDK_ROOT)/components/driver/driver_wdt.c \
   $(SDK_ROOT)/components/driver/driver_uart.c \
   $(SDK_ROOT)/components/driver/driver_efuse.c \
   $(SDK_ROOT)/components/modules/platform/source/exception_handlers.c \

@@ -202,7 +202,7 @@ static void poll_uart_cb (void *arg)
 static void query_info_cb (void *arg)
 {
   static const uint8_t cmd[] = "(info)\n";
-  uint8_t wire[32];
+  uint8_t wire[ALONZO_FRAME_MAX_WIRE];
   size_t wlen;
   (void)arg;
 
