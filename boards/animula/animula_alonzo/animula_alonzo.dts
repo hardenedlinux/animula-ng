@@ -42,8 +42,10 @@
 	ble_control {
 		compatible = "gpio-leds";
 
+		/* Q1 is a DMG2301L P-Channel MOSFET with R7 (100k) pull-down to GND,
+		 * so PB2 LOW powers /VCC_BLE ON and PB2 HIGH powers it OFF. */
 		ble_en: ble_en {
-			gpios = <&gpiob 2 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpiob 2 GPIO_ACTIVE_LOW>;
 		};
 	};
 
