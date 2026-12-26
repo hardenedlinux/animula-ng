@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Alonzo S-expression Lisp Listener command parser.
+ *
+ * Accepts flat S-expressions `(cmd arg ...)` and Guile-style shorthand
+ * `,cmd arg ...`. Pure C11, bounded loops, zero dynamic allocation.
+ */
+#ifndef ALONZO_LISTENER_H
+#define ALONZO_LISTENER_H
+
+#include "ble_frame.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define ALONZO_LISTENER_LINE_MAX 192u
+
+typedef enum
+{
+  ALONZO_CMD_EMPTY = 0,
+  ALONZO_CMD_HELP = 1,
+  ALONZO_CMD_LS = 2,
+  ALONZO_CMD_RUN = 3,
+  ALONZO_CMD_BOOT = 4,
+  ALONZO_CMD_RM = 5,
+  ALONZO_CMD_INFO = 6,
+  ALONZO_CMD_GC = 7,
+  ALONZO_CMD_GC_STATS = 8,
+  ALONZO_CMD_LED = 9,
+  ALONZO_CMD_RESET = 10,
+  ALONZO_CMD_ERROR = 11
+} alonzo_cmd_kind;
+
+typedef enum
+{
+  ALONZO_LED_RED = 0,
+  ALONZO_LED_GREEN = 1,
+  ALONZO_LED_BLUE = 2,
+  ALONZO_LED_WHITE = 3
+} alonzo_led_color;
+
+typedef struct
+{
+  alonzo_cmd_kind kind;
+  bool run_builtin;
+  alonzo_led_color led_color;
+  bool led_on;
+  uint8_t arg_len;
+  uint8_t arg[ALONZO_XFER_NAME_MAX + 1u];
+} alonzo_cmd;
+
+bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out);
+
+#endif /* ALONZO_LISTENER_H */
