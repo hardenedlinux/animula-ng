@@ -110,7 +110,11 @@ void os_write (const char *buf, size_t len)
   if (!buf || len == 0u || !device_is_ready (uart_dev))
     return;
   for (i = 0u; i < len; i++)
+  {
+    if (buf[i] == '\n' && (i == 0u || buf[i - 1u] != '\r'))
+      uart_poll_out (uart_dev, '\r');
     uart_poll_out (uart_dev, (unsigned char)buf[i]);
+  }
 }
 
 int32_t os_read (uint8_t *buf, size_t cap, uint32_t timeout_ms)
