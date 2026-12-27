@@ -30,7 +30,8 @@ typedef enum
   ALONZO_CMD_LED = 9,
   ALONZO_CMD_RESET = 10,
   ALONZO_CMD_USB_DISK = 11,
-  ALONZO_CMD_ERROR = 12
+  ALONZO_CMD_SD_DIAG = 12,
+  ALONZO_CMD_ERROR = 13
 } alonzo_cmd_kind;
 
 typedef enum

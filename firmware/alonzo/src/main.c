@@ -25,6 +25,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/hwinfo.h>
+#include <zephyr/drivers/spi.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
@@ -104,6 +105,7 @@ static bool g_tf_mounted;
 static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
+static const struct gpio_dt_spec *g_hb_led2;
 static volatile uint32_t g_hb_step_ticks = 250u;
 
 /*
@@ -131,7 +133,12 @@ static void hb_timer_cb (struct k_timer *timer)
     return;
 
   duty = g_hb_curve[g_hb_step];
-  (void)gpio_pin_set_dt (g_hb_led, (g_hb_pwm_tick < duty) ? 1 : 0);
+  {
+    int level = (g_hb_pwm_tick < duty) ? 1 : 0;
+    (void)gpio_pin_set_dt (g_hb_led, level);
+    if (g_hb_led2 && gpio_is_ready_dt (g_hb_led2))
+      (void)gpio_pin_set_dt (g_hb_led2, level);
+  }
 
   g_hb_pwm_tick++;
   if (g_hb_pwm_tick >= HB_PWM_LEVELS)
@@ -162,6 +169,22 @@ static const struct gpio_dt_spec ble_en
 static const struct gpio_dt_spec user_btn
   = GPIO_DT_SPEC_GET_OR (DT_ALIAS (sw0), gpios, {0});
 static int g_tf_last_err;
+
+static void set_hb_mode (const struct gpio_dt_spec *l1,
+                         const struct gpio_dt_spec *l2, uint32_t step_ticks)
+{
+  g_hb_override = true;
+  if (gpio_is_ready_dt (&led_red))
+    (void)gpio_pin_set_dt (&led_red, 0);
+  if (gpio_is_ready_dt (&led_green))
+    (void)gpio_pin_set_dt (&led_green, 0);
+  if (gpio_is_ready_dt (&led_blue))
+    (void)gpio_pin_set_dt (&led_blue, 0);
+  g_hb_led = l1;
+  g_hb_led2 = l2;
+  g_hb_step_ticks = step_ticks;
+  g_hb_override = false;
+}
 
 static const struct device *const console_dev
   = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
@@ -797,7 +820,7 @@ static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
     break;
   }
 
-  if (spec == g_hb_led)
+  if (spec == g_hb_led || spec == g_hb_led2)
     g_hb_override = true;
 
   if (gpio_is_ready_dt (spec))
@@ -835,13 +858,8 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
       link_printf (ls, "(error io \"usb-disk enable failed (%d)\")\n", rc);
       return;
     }
-    if (gpio_is_ready_dt (&led_green))
-      (void)gpio_pin_set_dt (&led_green, 0);
-    if (gpio_is_ready_dt (&led_red))
-      (void)gpio_pin_set_dt (&led_red, 0);
-    g_hb_override = false;
-    g_hb_led = &led_blue;
-    g_hb_step_ticks = 250u;
+    /* Amber breathing (red + green) keeps blue reserved for BLE. */
+    set_hb_mode (&led_red, &led_green, 250u);
   }
   else
   {
@@ -853,12 +871,77 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
       link_printf (ls, "(error io \"usb-disk disable failed (%d)\")\n", rc);
       return;
     }
-    if (gpio_is_ready_dt (&led_blue))
-      (void)gpio_pin_set_dt (&led_blue, 0);
-    g_hb_override = false;
-    g_hb_led = &led_green;
-    g_hb_step_ticks = 250u;
+    set_hb_mode (&led_green, NULL, 250u);
   }
+}
+
+static void handle_cmd_sd_diag (link_state_t *ls)
+{
+  const struct device *gpiob = DEVICE_DT_GET (DT_NODELABEL (gpiob));
+  const struct device *spi1 = DEVICE_DT_GET (DT_NODELABEL (spi1));
+  const struct gpio_dt_spec cs
+    = GPIO_DT_SPEC_GET (DT_NODELABEL (spi1), cs_gpios);
+  static const uint8_t ff10[10]
+    = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  static const uint8_t cmd0[6] = {0x40, 0x00, 0x00, 0x00, 0x00, 0x95};
+  static const uint8_t ff8[8]
+    = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  uint8_t rx[8];
+  int pb0 = -1;
+  int spi_rc = -19;
+  int drc;
+
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (
+      ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+    return;
+  }
+
+  memset (rx, 0, sizeof (rx));
+  if (device_is_ready (gpiob))
+  {
+    (void)gpio_pin_configure (gpiob, 0, GPIO_INPUT);
+    pb0 = gpio_pin_get (gpiob, 0);
+  }
+
+  if (device_is_ready (spi1) && gpio_is_ready_dt (&cs))
+  {
+    struct spi_config cfg = {
+      .frequency = 400000u,
+      .operation = SPI_WORD_SET (8) | SPI_OP_MODE_MASTER,
+      .slave = 0u,
+      .cs = {0},
+    };
+    struct spi_buf tx_init = {.buf = (void *)ff10, .len = sizeof (ff10)};
+    struct spi_buf_set txs_init = {.buffers = &tx_init, .count = 1u};
+    struct spi_buf tx_cmd = {.buf = (void *)cmd0, .len = sizeof (cmd0)};
+    struct spi_buf_set txs_cmd = {.buffers = &tx_cmd, .count = 1u};
+    struct spi_buf tx_poll = {.buf = (void *)ff8, .len = sizeof (ff8)};
+    struct spi_buf_set txs_poll = {.buffers = &tx_poll, .count = 1u};
+    struct spi_buf rx_poll = {.buf = rx, .len = sizeof (rx)};
+    struct spi_buf_set rxs_poll = {.buffers = &rx_poll, .count = 1u};
+
+    (void)gpio_pin_configure_dt (&cs, GPIO_OUTPUT_INACTIVE);
+    k_msleep (5);
+    spi_rc = spi_write (spi1, &cfg, &txs_init);
+    if (spi_rc == 0)
+    {
+      (void)gpio_pin_set_dt (&cs, 1);
+      spi_rc = spi_write (spi1, &cfg, &txs_cmd);
+      if (spi_rc == 0)
+        spi_rc = spi_transceive (spi1, &cfg, &txs_poll, &rxs_poll);
+      (void)gpio_pin_set_dt (&cs, 0);
+    }
+  }
+
+  drc = disk_access_init ("SD");
+  link_printf (ls,
+               "((pb0 . %d) (spi-rc . %d) "
+               "(cmd0 . \"%02x %02x %02x %02x %02x %02x %02x %02x\") "
+               "(disk-init . %d))\n",
+               pb0, spi_rc, rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6],
+               rx[7], drc);
 }
 
 static void dispatch_line (link_state_t *ls)
@@ -882,7 +965,7 @@ static void dispatch_line (link_state_t *ls)
     link_write_str (
       ls, "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
           "(rm \"f.lef\") (info) (gc) (gc-stats) (led 'color #t|#f) "
-          "(usb-disk #t|#f) (reset))\n");
+          "(usb-disk #t|#f) (sd-diag) (reset))\n");
     break;
   case ALONZO_CMD_LS:
     handle_cmd_ls (ls);
@@ -911,6 +994,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_USB_DISK:
     handle_cmd_usb_disk (ls, cmd.usb_disk_on);
+    break;
+  case ALONZO_CMD_SD_DIAG:
+    handle_cmd_sd_diag (ls);
     break;
   case ALONZO_CMD_RESET:
     link_write_str (ls, "(ok (reset . #t))\n");
@@ -1342,23 +1428,18 @@ int main (void)
 
   board_io_init ();
 
-  /* Hold SW2 at boot to enter Blue Mode (composite CDC ACM + USB Disk). */
+  /* Hold SW2 at boot to enter USB Disk Mode (amber breathing, keeps blue for
+   * BLE). */
   if (user_btn.port && gpio_is_ready_dt (&user_btn)
       && gpio_pin_get_dt (&user_btn) > 0)
   {
     int drc = disk_access_init ("SD");
     int urc = (drc == 0) ? alonzo_usb_set_disk_mode (true) : drc;
     if (urc == 0)
-    {
-      g_hb_led = &led_blue;
-      g_hb_step_ticks = 250u; /* ~4.0 s smooth blue breathing (Blue Mode) */
-    }
+      set_hb_mode (&led_red, &led_green, 250u); /* ~4.0 s amber breathing */
     else
-    {
-      g_hb_led = &led_red;
-      g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
-    }
-    printk ("animula: blue mode (usb-disk) status=%d\n", urc);
+      set_hb_mode (&led_red, NULL, 60u); /* ~0.96 s smooth red pulse */
+    printk ("animula: usb-disk boot mode status=%d\n", urc);
   }
   else
   {
@@ -1377,15 +1458,9 @@ int main (void)
 
     st = run_boot_program ();
     if (status_is_ok (st))
-    {
-      g_hb_led = &led_green;
-      g_hb_step_ticks = 250u; /* ~4.0 s smooth green breathing cycle */
-    }
+      set_hb_mode (&led_green, NULL, 250u); /* ~4.0 s smooth green breathing */
     else
-    {
-      g_hb_led = &led_red;
-      g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
-    }
+      set_hb_mode (&led_red, NULL, 60u); /* ~0.96 s smooth red pulse */
   }
 
   link_prompt (&g_links[LINK_USB]);

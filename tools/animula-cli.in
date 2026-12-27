@@ -708,7 +708,7 @@
     (lambda (_k . _a) #f)))
 
 (define %device-listener-commands
-  '(help ls run boot rm info gc gc-stats led usb-disk reset))
+  '(help ls run boot rm info gc gc-stats led usb-disk sd-diag reset))
 
 (define (device-listener-sexp? s)
   (let ((t (string-trim-spaces s)))
@@ -958,6 +958,7 @@
   (assert-eq "listener-info" #t (device-listener-sexp? "(info)"))
   (assert-eq "listener-led" #t (device-listener-sexp? "(led 'green #t)"))
   (assert-eq "listener-usb-disk" #t (device-listener-sexp? "(usb-disk #t)"))
+  (assert-eq "listener-sd-diag" #t (device-listener-sexp? "(sd-diag)"))
   (assert-eq "listener-scheme-expr" #f (device-listener-sexp? "(+ 20 22)"))
   (assert-eq "define-form-yes" #t (define-form? "(define x 42)"))
   (assert-eq "define-form-fn" #t (define-form? "(define (sq x) (* x x))"))

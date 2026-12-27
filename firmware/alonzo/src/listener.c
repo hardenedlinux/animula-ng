@@ -296,6 +296,13 @@ bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out)
     out->kind = ALONZO_CMD_RESET;
     return true;
   }
+  if (tok_eq (&cmd, "sd-diag", 7u))
+  {
+    if (!finish_form (&s, is_sexp))
+      return false;
+    out->kind = ALONZO_CMD_SD_DIAG;
+    return true;
+  }
 
   if (tok_eq (&cmd, "run", 3u))
   {
