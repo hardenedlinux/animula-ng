@@ -13,6 +13,7 @@ target_sources(app PRIVATE
   src/main.c
   src/ble_frame.c
   src/listener.c
+  src/usb_mode.c
 )
 target_include_directories(app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../..

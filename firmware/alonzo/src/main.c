@@ -13,6 +13,7 @@
 #include "core/an_internal.h"
 #include "demo_lef.h"
 #include "listener.h"
+#include "usb_mode.h"
 #include "vos/vos.h"
 #include "vos/zephyr/vos_zephyr.h"
 
@@ -27,6 +28,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
+#include <zephyr/storage/disk_access.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/ring_buffer.h>
@@ -102,13 +104,22 @@ static bool g_tf_mounted;
 static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
-static volatile uint32_t g_hb_step_ms = 200u;
+static volatile uint32_t g_hb_step_ticks = 250u;
 
-/* 100 Hz software-PWM breathing curve (max 4/10 duty = gentle, non-glaring). */
-static const uint8_t g_hb_curve[20]
-  = {0, 0, 1, 1, 2, 2, 3, 4, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0};
+/*
+ * 125 Hz software-PWM breathing LED driven at 200 us tick (5 kHz).
+ * 40 PWM levels per cycle, 80-step gamma-corrected curve (max 16/40 = 40%
+ * duty).
+ */
+#define HB_PWM_LEVELS 40u
+static const uint8_t g_hb_curve[80]
+  = {0,  0,  0,  0,  1,  1,  1,  2,  2,  3,  3,  4,  5,  5,  6,  7,
+     8,  9,  10, 11, 12, 13, 14, 14, 15, 15, 16, 16, 16, 16, 16, 15,
+     15, 14, 14, 13, 12, 11, 10, 9,  8,  7,  6,  5,  5,  4,  3,  3,
+     2,  2,  1,  1,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
+     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0};
 static uint32_t g_hb_pwm_tick;
-static uint32_t g_hb_ms_acc;
+static uint32_t g_hb_step_acc;
 static uint32_t g_hb_step;
 
 static void hb_timer_cb (struct k_timer *timer)
@@ -123,13 +134,13 @@ static void hb_timer_cb (struct k_timer *timer)
   (void)gpio_pin_set_dt (g_hb_led, (g_hb_pwm_tick < duty) ? 1 : 0);
 
   g_hb_pwm_tick++;
-  if (g_hb_pwm_tick >= 10u)
+  if (g_hb_pwm_tick >= HB_PWM_LEVELS)
     g_hb_pwm_tick = 0u;
 
-  g_hb_ms_acc++;
-  if (g_hb_ms_acc >= g_hb_step_ms)
+  g_hb_step_acc++;
+  if (g_hb_step_acc >= g_hb_step_ticks)
   {
-    g_hb_ms_acc = 0u;
+    g_hb_step_acc = 0u;
     g_hb_step++;
     if (g_hb_step >= (uint32_t)sizeof (g_hb_curve))
       g_hb_step = 0u;
@@ -333,6 +344,8 @@ static bool tf_ensure_mount (void)
 {
   int rc;
 
+  if (alonzo_usb_is_disk_mode ())
+    return false;
   if (g_tf_mounted)
     return true;
   rc = fs_mount (&tf_mp);
@@ -565,6 +578,13 @@ static void handle_cmd_ls (link_state_t *ls)
   struct fs_dirent entry;
   bool first = true;
 
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (
+      ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+    return;
+  }
+
   if (!tf_ensure_mount ())
   {
     link_write_str (ls, "(error no-sd \"mount failed\")\n");
@@ -610,6 +630,12 @@ static void handle_cmd_run (link_state_t *ls, const alonzo_cmd *cmd)
   }
   else
   {
+    if (alonzo_usb_is_disk_mode ())
+    {
+      link_write_str (
+        ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+      return;
+    }
     make_sd_path (path, (const char *)cmd->arg);
     tf_buf = load_lef_from_tf (path, &len);
     if (!tf_buf)
@@ -637,6 +663,13 @@ static void handle_cmd_boot (link_state_t *ls, const char *name)
   struct fs_dirent entry;
   struct fs_file_t file;
   size_t n = strlen (name);
+
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (
+      ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+    return;
+  }
 
   if (!tf_ensure_mount ())
   {
@@ -675,6 +708,13 @@ static void handle_cmd_boot (link_state_t *ls, const char *name)
 static void handle_cmd_rm (link_state_t *ls, const char *name)
 {
   char path[ALONZO_PATH_MAX];
+
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (
+      ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+    return;
+  }
 
   if (!tf_ensure_mount ())
   {
@@ -760,6 +800,58 @@ static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
                cmd->led_on ? "#t" : "#f");
 }
 
+static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
+{
+  int rc;
+
+  if (g_xfer.active)
+  {
+    link_write_str (ls, "(error busy \"transfer in progress\")\n");
+    return;
+  }
+
+  if (enable)
+  {
+    tf_release_mount ();
+    if (disk_access_init ("SD") != 0)
+    {
+      link_write_str (ls, "(error no-sd \"TF card not ready\")\n");
+      return;
+    }
+    link_write_str (ls, "(ok (usb-disk . #t))\n");
+    k_msleep (150);
+    rc = alonzo_usb_set_disk_mode (true);
+    if (rc < 0)
+    {
+      link_printf (ls, "(error io \"usb-disk enable failed (%d)\")\n", rc);
+      return;
+    }
+    if (gpio_is_ready_dt (&led_green))
+      (void)gpio_pin_set_dt (&led_green, 0);
+    if (gpio_is_ready_dt (&led_red))
+      (void)gpio_pin_set_dt (&led_red, 0);
+    g_hb_override = false;
+    g_hb_led = &led_blue;
+    g_hb_step_ticks = 250u;
+  }
+  else
+  {
+    link_write_str (ls, "(ok (usb-disk . #f))\n");
+    k_msleep (150);
+    rc = alonzo_usb_set_disk_mode (false);
+    if (rc < 0)
+    {
+      link_printf (ls, "(error io \"usb-disk disable failed (%d)\")\n", rc);
+      return;
+    }
+    if (gpio_is_ready_dt (&led_blue))
+      (void)gpio_pin_set_dt (&led_blue, 0);
+    g_hb_override = false;
+    g_hb_led = &led_green;
+    g_hb_step_ticks = 250u;
+  }
+}
+
 static void dispatch_line (link_state_t *ls)
 {
   alonzo_cmd cmd;
@@ -779,9 +871,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_HELP:
     link_write_str (
-      ls,
-      "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
-      "(rm \"f.lef\") (info) (gc) (gc-stats) (led 'color #t|#f) (reset))\n");
+      ls, "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
+          "(rm \"f.lef\") (info) (gc) (gc-stats) (led 'color #t|#f) "
+          "(usb-disk #t|#f) (reset))\n");
     break;
   case ALONZO_CMD_LS:
     handle_cmd_ls (ls);
@@ -807,6 +899,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_LED:
     handle_cmd_led (ls, &cmd);
+    break;
+  case ALONZO_CMD_USB_DISK:
+    handle_cmd_usb_disk (ls, cmd.usb_disk_on);
     break;
   case ALONZO_CMD_RESET:
     link_write_str (ls, "(ok (reset . #t))\n");
@@ -871,6 +966,12 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
     }
     g_xfer.active = true;
     link_send_ack (ls, f->seq, true, XFER_OK);
+    return;
+  }
+
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_send_ack (ls, f->seq, false, XFER_ERR_STATE);
     return;
   }
 
@@ -1248,16 +1349,16 @@ int main (void)
   if (status_is_ok (st))
   {
     g_hb_led = &led_green;
-    g_hb_step_ms = 200u; /* ~4.0 s calm green breathing cycle */
+    g_hb_step_ticks = 250u; /* ~4.0 s smooth green breathing cycle */
   }
   else
   {
     g_hb_led = &led_red;
-    g_hb_step_ms = 35u; /* ~0.7 s soft red pulse */
+    g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
   }
 
   link_prompt (&g_links[LINK_USB]);
-  k_timer_start (&g_hb_timer, K_MSEC (1), K_MSEC (1));
+  k_timer_start (&g_hb_timer, K_USEC (200), K_USEC (200));
 
   while (1)
   {

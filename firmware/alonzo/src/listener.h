@@ -29,7 +29,8 @@ typedef enum
   ALONZO_CMD_GC_STATS = 8,
   ALONZO_CMD_LED = 9,
   ALONZO_CMD_RESET = 10,
-  ALONZO_CMD_ERROR = 11
+  ALONZO_CMD_USB_DISK = 11,
+  ALONZO_CMD_ERROR = 12
 } alonzo_cmd_kind;
 
 typedef enum
@@ -46,6 +47,7 @@ typedef struct
   bool run_builtin;
   alonzo_led_color led_color;
   bool led_on;
+  bool usb_disk_on;
   uint8_t arg_len;
   uint8_t arg[ALONZO_XFER_NAME_MAX + 1u];
 } alonzo_cmd;

@@ -198,6 +198,7 @@ static void reset_cmd (alonzo_cmd *out)
   out->run_builtin = false;
   out->led_color = ALONZO_LED_RED;
   out->led_on = false;
+  out->usb_disk_on = false;
   out->arg_len = 0u;
   for (i = 0u; i <= ALONZO_XFER_NAME_MAX; i++)
     out->arg[i] = 0u;
@@ -342,6 +343,21 @@ bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out)
     out->kind = ALONZO_CMD_LED;
     out->led_color = color;
     out->led_on = on;
+    return true;
+  }
+
+  if (tok_eq (&cmd, "usb-disk", 8u))
+  {
+    bool on = false;
+
+    if (!read_token (&s, &arg1))
+      return false;
+    if (!finish_form (&s, is_sexp))
+      return false;
+    if (!parse_bool (&arg1, &on))
+      return false;
+    out->kind = ALONZO_CMD_USB_DISK;
+    out->usb_disk_on = on;
     return true;
   }
 
