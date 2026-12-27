@@ -1523,9 +1523,8 @@ int main (void)
   }
   else
   {
-    /* Give a host terminal up to 3s to assert DTR; proceed anyway if headless.
-     */
-    for (wait_i = 0; wait_i < 30; wait_i++)
+    /* Give a host terminal up to 0.5s to assert DTR; start breathing fast. */
+    for (wait_i = 0; wait_i < 5; wait_i++)
     {
       if (console_dtr_active ())
       {

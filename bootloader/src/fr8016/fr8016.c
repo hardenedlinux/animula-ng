@@ -58,10 +58,12 @@
 
 #define ALONZO_BLE_LOG_PATH "/SD:/ble.log"
 
+static uint32_t g_fr_dpidr;
+
 static void fr_write_log (const char *stage, int rc)
 {
   struct fs_file_t log;
-  char buf[64];
+  char buf[96];
   int n;
 
   fs_file_t_init (&log);
@@ -70,7 +72,8 @@ static void fr_write_log (const char *stage, int rc)
   {
     return;
   }
-  n = snprintf (buf, sizeof (buf), "stage=%s rc=%d\n", stage, rc);
+  n = snprintf (buf, sizeof (buf), "stage=%s rc=%d dpidr=0x%08x\n", stage, rc,
+                (unsigned int)g_fr_dpidr);
   if (n > 0)
   {
     size_t len = ((size_t)n >= sizeof (buf)) ? (sizeof (buf) - 1u) : (size_t)n;
@@ -263,6 +266,7 @@ static int fr_attach (void)
     return rc;
   }
   printk ("fr8016: DPIDR = 0x%08x\n", dpidr);
+  g_fr_dpidr = dpidr;
   (void)dap_clear_errors ();
   rc = dap_init ();
   if (rc != 0)
@@ -394,6 +398,7 @@ static int fr_program (const struct flm_image *img, struct fs_file_t *file,
   uint8_t buf[FR_PAGE_BUF_SIZE];
   uint32_t offset = 0;
   uint32_t page = img->page_size;
+  uint32_t pages = 0u;
 
   while (offset < image_size)
   {
@@ -428,6 +433,9 @@ static int fr_program (const struct flm_image *img, struct fs_file_t *file,
               rc);
       return rc;
     }
+    pages++;
+    if ((pages & 7u) == 0u)
+      led_toggle (ALONZO_LED_RED);
     offset += chunk;
   }
   return 0;
@@ -443,6 +451,7 @@ static int fr_verify (struct fs_file_t *file, uint32_t flash_base,
 {
   uint8_t buf[FR_PAGE_BUF_SIZE];
   uint32_t offset = 0;
+  uint32_t pages = 0u;
   int rc;
 
   rc = fs_seek (file, 0, FS_SEEK_SET);
@@ -495,6 +504,9 @@ static int fr_verify (struct fs_file_t *file, uint32_t flash_base,
         return -EIO;
       }
     }
+    pages++;
+    if ((pages & 7u) == 0u)
+      led_toggle (ALONZO_LED_RED);
     offset += chunk;
   }
   return 0;
@@ -513,6 +525,8 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   const char *stage = "flm_load_elf";
   int rc;
 
+  g_fr_dpidr = 0u;
+  led_set (ALONZO_LED_RED, true);
   fs_file_t_init (&file);
 
   /* 1. Read and parse the external .FLM (before touching USART2). */

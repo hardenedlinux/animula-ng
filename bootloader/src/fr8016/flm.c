@@ -20,9 +20,8 @@
 /* 32-bit word placed at the BKPT stub (upper halfword is never executed). */
 #define FLM_BKPT_WORD 0x0000BE00u
 
-/* Bound for waiting on a FLM routine to halt. Erase/program take up to ~10 s.
- */
-#define FLM_CALL_TIMEOUT_MS 20000u
+/* Bound for waiting on a FLM routine to halt. */
+#define FLM_CALL_TIMEOUT_MS 3000u
 #define FLM_CALL_POLL_US 1000u
 
 /* Loaded state, filled by flm_load(). */
@@ -176,6 +175,21 @@ static int flm_call (uint32_t entry, uint32_t r0, uint32_t r1, uint32_t r2,
   {
     return rc;
   }
+  rc = cm_write_reg (CM_REG_xPSR, 0x01000000u); /* Thumb T=1, Thread mode */
+  if (rc != 0)
+  {
+    return rc;
+  }
+  rc = cm_write_reg (CM_REG_CONTROL, 0u);
+  if (rc != 0)
+  {
+    return rc;
+  }
+  rc = cm_write_reg (CM_REG_MSP, flm_rt.stack_top);
+  if (rc != 0)
+  {
+    return rc;
+  }
   /* entry is a code-relative offset with the Thumb bit set; the PC points at
    * code_base + offset (the Thumb bit is cleared: M-profile ignores PC LSB). */
   rc = cm_write_pc (flm_rt.code_base + (entry & ~1u));
@@ -244,7 +258,8 @@ int flm_init (void)
   {
     return -ENXIO;
   }
-  return flm_run (flm_img->code_entry_offset, 0, 0, 0, 0);
+  /* CMSIS-Pack Init(adr, clk, fnc): fnc=2 (Program). */
+  return flm_run (flm_img->code_entry_offset, flm_img->flash_base, 0u, 2u, 0u);
 }
 
 int flm_uninit (void)
@@ -253,7 +268,8 @@ int flm_uninit (void)
   {
     return -ENXIO;
   }
-  return flm_run (flm_img->uninit_entry_offset, 0, 0, 0, 0);
+  /* CMSIS-Pack UnInit(fnc): fnc=2 (Program). */
+  return flm_run (flm_img->uninit_entry_offset, 2u, 0u, 0u, 0u);
 }
 
 int flm_erase_sector (uint32_t addr)

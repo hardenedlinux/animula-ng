@@ -113,7 +113,6 @@ static void swd_write_bits (uint32_t value, uint32_t count)
     swclk_set (1);
     swd_delay ();
     swclk_set (0);
-    swd_delay ();
   }
 }
 
