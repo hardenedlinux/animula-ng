@@ -159,6 +159,9 @@ static const struct gpio_dt_spec led_white
   = GPIO_DT_SPEC_GET (DT_ALIAS (led3), gpios);
 static const struct gpio_dt_spec ble_en
   = GPIO_DT_SPEC_GET (DT_ALIAS (ble_en), gpios);
+static const struct gpio_dt_spec user_btn
+  = GPIO_DT_SPEC_GET_OR (DT_ALIAS (sw0), gpios, {0});
+static int g_tf_last_err;
 
 static const struct device *const console_dev
   = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
@@ -212,6 +215,8 @@ static void board_io_init (void)
   /* ble_en is GPIO_ACTIVE_LOW (Q1 DMG2301L P-MOS): ACTIVE keeps BLE powered. */
   if (gpio_is_ready_dt (&ble_en))
     (void)gpio_pin_configure_dt (&ble_en, GPIO_OUTPUT_ACTIVE);
+  if (user_btn.port && gpio_is_ready_dt (&user_btn))
+    (void)gpio_pin_configure_dt (&user_btn, GPIO_INPUT);
 
 #if HAS_BLE_UART
   if (device_is_ready (ble_dev)
@@ -351,9 +356,11 @@ static bool tf_ensure_mount (void)
   rc = fs_mount (&tf_mp);
   if (rc == 0)
   {
+    g_tf_last_err = 0;
     g_tf_mounted = true;
     return true;
   }
+  g_tf_last_err = rc;
   return false;
 }
 
@@ -587,7 +594,7 @@ static void handle_cmd_ls (link_state_t *ls)
 
   if (!tf_ensure_mount ())
   {
-    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    link_printf (ls, "(error no-sd \"mount failed (rc=%d)\")\n", g_tf_last_err);
     return;
   }
 
@@ -673,7 +680,7 @@ static void handle_cmd_boot (link_state_t *ls, const char *name)
 
   if (!tf_ensure_mount ())
   {
-    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    link_printf (ls, "(error no-sd \"mount failed (rc=%d)\")\n", g_tf_last_err);
     return;
   }
 
@@ -718,7 +725,7 @@ static void handle_cmd_rm (link_state_t *ls, const char *name)
 
   if (!tf_ensure_mount ())
   {
-    link_write_str (ls, "(error no-sd \"mount failed\")\n");
+    link_printf (ls, "(error no-sd \"mount failed (rc=%d)\")\n", g_tf_last_err);
     return;
   }
 
@@ -812,10 +819,12 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
 
   if (enable)
   {
+    int drc;
     tf_release_mount ();
-    if (disk_access_init ("SD") != 0)
+    drc = disk_access_init ("SD");
+    if (drc != 0)
     {
-      link_write_str (ls, "(error no-sd \"TF card not ready\")\n");
+      link_printf (ls, "(error no-sd \"TF card not ready (rc=%d)\")\n", drc);
       return;
     }
     link_write_str (ls, "(ok (usb-disk . #t))\n");
@@ -1333,28 +1342,50 @@ int main (void)
 
   board_io_init ();
 
-  /* Give a host terminal up to 3s to assert DTR; proceed anyway if headless. */
-  for (wait_i = 0; wait_i < 30; wait_i++)
+  /* Hold SW2 at boot to enter Blue Mode (composite CDC ACM + USB Disk). */
+  if (user_btn.port && gpio_is_ready_dt (&user_btn)
+      && gpio_pin_get_dt (&user_btn) > 0)
   {
-    if (console_dtr_active ())
+    int drc = disk_access_init ("SD");
+    int urc = (drc == 0) ? alonzo_usb_set_disk_mode (true) : drc;
+    if (urc == 0)
     {
-      g_had_dtr = true;
-      k_msleep (100);
-      break;
+      g_hb_led = &led_blue;
+      g_hb_step_ticks = 250u; /* ~4.0 s smooth blue breathing (Blue Mode) */
     }
-    k_msleep (100);
-  }
-
-  st = run_boot_program ();
-  if (status_is_ok (st))
-  {
-    g_hb_led = &led_green;
-    g_hb_step_ticks = 250u; /* ~4.0 s smooth green breathing cycle */
+    else
+    {
+      g_hb_led = &led_red;
+      g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
+    }
+    printk ("animula: blue mode (usb-disk) status=%d\n", urc);
   }
   else
   {
-    g_hb_led = &led_red;
-    g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
+    /* Give a host terminal up to 3s to assert DTR; proceed anyway if headless.
+     */
+    for (wait_i = 0; wait_i < 30; wait_i++)
+    {
+      if (console_dtr_active ())
+      {
+        g_had_dtr = true;
+        k_msleep (100);
+        break;
+      }
+      k_msleep (100);
+    }
+
+    st = run_boot_program ();
+    if (status_is_ok (st))
+    {
+      g_hb_led = &led_green;
+      g_hb_step_ticks = 250u; /* ~4.0 s smooth green breathing cycle */
+    }
+    else
+    {
+      g_hb_led = &led_red;
+      g_hb_step_ticks = 60u; /* ~0.96 s smooth red pulse */
+    }
   }
 
   link_prompt (&g_links[LINK_USB]);
