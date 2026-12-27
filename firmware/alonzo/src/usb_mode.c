@@ -10,7 +10,6 @@
 
 #include <soc.h>
 #include <zephyr/device.h>
-#include <zephyr/drivers/gpio.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/usb/class/usbd_msc.h>
@@ -35,22 +34,23 @@ USBD_CONFIGURATION_DEFINE (alonzo_fs_config, 0, 125, &alonzo_fs_cfg_desc);
 
 static bool g_disk_mode;
 
+static int alonzo_usb_early_reset (void)
+{
+  /* Reset USB_OTG_FS before udc_stm32 POST_KERNEL init and pinctrl run so
+   * PA11/PA12 AF10 pinmux is configured cleanly after DFU :leave. */
+  RCC->AHB2RSTR |= RCC_AHB2RSTR_OTGFSRST;
+  for (volatile int i = 0; i < 4000; i++)
+  {
+  }
+  RCC->AHB2RSTR &= ~RCC_AHB2RSTR_OTGFSRST;
+  return 0;
+}
+
+SYS_INIT (alonzo_usb_early_reset, PRE_KERNEL_2, 0);
+
 static int alonzo_usb_boot_init (void)
 {
-  const struct device *gpioa = DEVICE_DT_GET (DT_NODELABEL (gpioa));
   int err;
-
-  /* Reset USB_OTG_FS and pull PA12 (USB_DP) low briefly so the host always
-   * sees a clean detach even when jumped directly from ROM DFU :leave. */
-  RCC->AHB2RSTR |= RCC_AHB2RSTR_OTGFSRST;
-  k_busy_wait (10);
-  RCC->AHB2RSTR &= ~RCC_AHB2RSTR_OTGFSRST;
-  if (device_is_ready (gpioa))
-  {
-    (void)gpio_pin_configure (gpioa, 12, GPIO_OUTPUT_LOW);
-    k_msleep (30);
-    (void)gpio_pin_configure (gpioa, 12, GPIO_INPUT);
-  }
 
   err = usbd_add_descriptor (&alonzo_usbd, &alonzo_lang);
   if (err != 0)
