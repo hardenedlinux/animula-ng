@@ -204,8 +204,11 @@ static void ble_rx_isr (const struct device *dev, void *user_data)
 {
   ARG_UNUSED (user_data);
 
-  while (uart_irq_update (dev) > 0 && uart_irq_is_pending (dev) > 0)
+  for (;;)
   {
+    uart_irq_update (dev);
+    if (uart_irq_is_pending (dev) <= 0)
+      break;
     if (uart_irq_rx_ready (dev) > 0)
     {
       uint8_t tmp[32];
