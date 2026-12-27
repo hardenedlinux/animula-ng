@@ -315,6 +315,11 @@ void alonzo_gatt_set_disconnected (void)
   g_xfer_cccd[1] = 0u;
 }
 
+bool alonzo_gatt_is_connected (void)
+{
+  return g_connected;
+}
+
 void alonzo_gatt_set_mtu (uint16_t mtu)
 {
   if (mtu >= ALONZO_DEFAULT_MTU)

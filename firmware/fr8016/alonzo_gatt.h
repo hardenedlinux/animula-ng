@@ -28,6 +28,7 @@
 void alonzo_gatt_add_service (void);
 void alonzo_gatt_set_connected (uint8_t conidx);
 void alonzo_gatt_set_disconnected (void);
+bool alonzo_gatt_is_connected (void);
 void alonzo_gatt_set_mtu (uint16_t mtu);
 void alonzo_gatt_on_stm32_frame (const alonzo_frame *f);
 void alonzo_gatt_uart_send_bytes (const uint8_t *buf, uint16_t len);

@@ -134,6 +134,11 @@ static void app_gap_evt_cb (gap_event_t *p_event)
     start_advertising ();
     break;
 
+  case GAP_EVT_ADV_END:
+    if (!alonzo_gatt_is_connected ())
+      start_advertising ();
+    break;
+
   default:
     break;
   }
@@ -239,6 +244,7 @@ void user_entry_before_ble_init (void)
   system_set_port_mux (GPIO_PORT_C, GPIO_BIT_6, PORTC6_FUNC_UART1_RXD);
   system_set_port_mux (GPIO_PORT_C, GPIO_BIT_7, PORTC7_FUNC_UART1_TXD);
   uart_init (UART1, BAUD_RATE_115200);
+  ((volatile struct uart_reg_t *)UART1_BASE)->u2.ier.erdi = 1u;
   NVIC_EnableIRQ (UART1_IRQn);
 }
 

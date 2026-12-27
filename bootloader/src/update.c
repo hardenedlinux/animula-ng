@@ -8,6 +8,7 @@
 #include "update.h"
 #include "ble_update.h"
 #include "firmware_update.h"
+#include "led.h"
 #include "tf.h"
 
 #include <zephyr/kernel.h>
@@ -23,6 +24,7 @@ int update_apply (void)
   {
     printk ("update: %s found (%u bytes)\n", ALONZO_FW_PATH,
             (unsigned int)size);
+    led_all_off ();
     rc = firmware_update ();
     if (rc < 0)
     {
@@ -35,6 +37,7 @@ int update_apply (void)
   {
     printk ("update: %s found (%u bytes)\n", ALONZO_BLE_PATH,
             (unsigned int)size);
+    led_all_off ();
     rc = ble_update ();
     if (rc < 0)
     {
