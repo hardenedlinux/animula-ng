@@ -2,19 +2,16 @@
 --no-auto-compile -e main -s
 !#
 ;;; SPDX-License-Identifier: GPL-2.0-or-later
-;;; Zero-dependency GNU Guile host CLI for Animula devices.
+;;; GNU Guile host CLI for Animula devices (USB CDC ACM + rootless BlueZ BLE).
 ;;;
-;;; Speaks the unified 0xA1 0x5A Animula Link protocol (USB and BLE):
-;;;   cmd <sexp>               Send a Lisp Listener command (e.g. '(info)')
-;;;   upload <file.lef>        Persistently write .lef to /SD: (kind=0)
-;;;   run-ram <file.lef>       Execute .lef from RAM without touching /SD: (kind=2)
-;;;   eval <scheme-expr>       Compile with local laco and execute in RAM (kind=2)
-;;;   stage <file>             Stage firmware/co-processor/FLM image for bootloader (kind=1)
-;;;   flash <file>             Stage image and immediately send (reset) to flash (kind=1)
+;;; BLE support uses libanimula_ble.so via (system foreign) FFI, following the
+;;; same lazy dynamic-link / pointer->procedure pattern as SonicBoom.
 
 (use-modules (rnrs bytevectors)
              (ice-9 binary-ports)
-             (ice-9 match))
+             (ice-9 match)
+             (ice-9 rdelim)
+             (system foreign))
 
 (define MAGIC0 #xA1)
 (define MAGIC1 #x5A)
@@ -33,6 +30,97 @@
 (define KIND-LEF-SD 0)
 (define KIND-STAGE 1)
 (define KIND-LEF-RAM 2)
+
+(define BLE-CHAN-TX 1)
+(define BLE-CHAN-XFER 2)
+
+;; ------------------------------------------------------------------
+;; Lazy FFI loader for libanimula_ble.so (SonicBoom ffi.scm idiom)
+;; ------------------------------------------------------------------
+
+(define %ble-libdir "@LIBDIR@")
+(define %ble-lib (make-parameter #f))
+(define %ble-lib-error (make-parameter #f))
+(define %ble-procs (make-parameter #f))
+
+(define (try-dynamic-link path)
+  (catch #t
+    (lambda () (dynamic-link path))
+    (lambda (key . args)
+      (%ble-lib-error (format #f "~a: ~s" key args))
+      #f)))
+
+(define (ble-lib-available?)
+  (unless (%ble-lib)
+    (let* ((env (getenv "ANIMULA_BLE_LIB"))
+           (candidates
+            (filter (lambda (x) (and x (> (string-length x) 0)))
+                    (list env
+                          (string-append %ble-libdir "/libanimula_ble.so")
+                          "libanimula_ble.so")))
+           (handle
+            (let loop ((xs candidates))
+              (if (null? xs)
+                  #f
+                  (or (try-dynamic-link (car xs))
+                      (loop (cdr xs)))))))
+      (%ble-lib (or handle 'unavailable))))
+  (let ((h (%ble-lib)))
+    (and h (not (eq? h 'unavailable)))))
+
+(define (ensure-ble-lib)
+  (unless (ble-lib-available?)
+    (error (string-append
+            "libanimula_ble.so could not be loaded"
+            (if (%ble-lib-error)
+                (string-append ": " (%ble-lib-error))
+                "")
+            "; run 'make animula-cli' with libdbus-1-dev installed"))))
+
+(define (ble-foreign-proc name ret-type arg-types)
+  (ensure-ble-lib)
+  (pointer->procedure ret-type (dynamic-func name (%ble-lib)) arg-types))
+
+(define (ensure-ble-procs)
+  (or (%ble-procs)
+      (let ((tbl
+             `((last-error
+                . ,(ble-foreign-proc "animula_ble_last_error" '* '()))
+               (scan
+                . ,(ble-foreign-proc "animula_ble_scan" int
+                                     (list int int '* size_t)))
+               (connect
+                . ,(ble-foreign-proc "animula_ble_connect" '*
+                                     (list '* int)))
+               (read-info
+                . ,(ble-foreign-proc "animula_ble_read_info" int
+                                     (list '* '* size_t)))
+               (write-console
+                . ,(ble-foreign-proc "animula_ble_write_console" int
+                                     (list '* '* size_t)))
+               (write-xfer
+                . ,(ble-foreign-proc "animula_ble_write_xfer" int
+                                     (list '* '* size_t)))
+               (poll
+                . ,(ble-foreign-proc "animula_ble_poll" int
+                                     (list '* int '* '* size_t)))
+               (disconnect
+                . ,(ble-foreign-proc "animula_ble_disconnect" int (list '*)))
+               (close
+                . ,(ble-foreign-proc "animula_ble_close" void (list '*)))
+               (disconnect-addr
+                . ,(ble-foreign-proc "animula_ble_disconnect_addr" int
+                                     (list '*))))))
+        (%ble-procs tbl)
+        tbl)))
+
+(define (ble-call name . args)
+  (let ((fn (assq-ref (ensure-ble-procs) name)))
+    (apply fn args)))
+
+(define (ble-last-error)
+  (let ((p (ble-call 'last-error)))
+    (if (null-pointer? p) "unknown BLE error" (pointer->string p))))
 
 ;; ------------------------------------------------------------------
 ;; Bytevector helpers (pure R6RS)
@@ -115,7 +203,6 @@
         (bytevector-u16-set! wire (+ 2 body-len) crc (endianness little))
         wire))))
 
-;; Decoder state: 1-element vector holding unconsumed bytes.
 (define (make-decoder)
   (vector #vu8()))
 
@@ -165,7 +252,7 @@
                   (loop rest frames plain)))))))))))
 
 ;; ------------------------------------------------------------------
-;; Serial link (stty raw + core select)
+;; Unified link abstraction (serial and BLE)
 ;; ------------------------------------------------------------------
 
 (define (now-sec)
@@ -179,6 +266,11 @@
          (res (select (list port) '() '() secs usecs)))
     (not (null? (car res)))))
 
+(define (write-stdout-bv bv)
+  (when (> (bytevector-length bv) 0)
+    (put-bytevector (current-output-port) bv)
+    (force-output (current-output-port))))
+
 (define (configure-serial port-path)
   (let ((rc (status:exit-val
              (system* "stty" "-F" port-path "115200" "raw"
@@ -188,95 +280,181 @@
     (unless (and rc (= rc 0))
       (error "failed to configure serial port with stty" port-path))))
 
-(define (open-serial port-path)
+(define (open-serial-link port-path)
   (configure-serial port-path)
   (let ((p (open-file port-path "r+b")))
     (setvbuf p 'none)
-    (vector p (make-decoder) 0)))
+    (vector 'serial p (make-decoder) 0)))
 
-(define (serial-port s) (vector-ref s 0))
-(define (serial-dec s) (vector-ref s 1))
-(define (serial-seq s) (vector-ref s 2))
-(define (serial-seq-set! s v) (vector-set! s 2 (logand v #xFF)))
+(define (open-ble-link addr timeout-ms)
+  (ensure-ble-procs)
+  (let* ((addr-ptr (if addr (string->pointer addr) %null-pointer))
+         (ctx (ble-call 'connect addr-ptr timeout-ms)))
+    (when (null-pointer? ctx)
+      (error (ble-last-error)))
+    (vector 'ble ctx (make-decoder) 0)))
 
-(define (close-serial s)
-  (close-port (serial-port s)))
+(define (link-kind l) (vector-ref l 0))
+(define (link-handle l) (vector-ref l 1))
+(define (link-dec l) (vector-ref l 2))
+(define (link-seq l) (vector-ref l 3))
+(define (link-seq-set! l v) (vector-set! l 3 (logand v #xFF)))
 
-(define (serial-send! s ftype payload)
-  (let* ((seq (serial-seq s))
-         (pkt (encode-frame ftype seq payload))
-         (p (serial-port s)))
-    (serial-seq-set! s (+ seq 1))
-    (put-bytevector p pkt)
-    (force-output p)
+(define (link-close! l)
+  (case (link-kind l)
+    ((serial) (close-port (link-handle l)))
+    ((ble) (ble-call 'close (link-handle l)))))
+
+(define (link-send-console! l text)
+  (let ((bv (string->utf8 text)))
+    (case (link-kind l)
+      ((serial)
+       (let* ((seq (link-seq l))
+              (pkt (encode-frame FT-CONSOLE-RX seq bv))
+              (p (link-handle l)))
+         (link-seq-set! l (+ seq 1))
+         (put-bytevector p pkt)
+         (force-output p)
+         seq))
+      ((ble)
+       (let ((rc (ble-call 'write-console (link-handle l)
+                           (bytevector->pointer bv)
+                           (bytevector-length bv))))
+         (when (< rc 0)
+           (error (ble-last-error)))
+         0)))))
+
+(define (link-send-xfer! l ftype payload)
+  (let* ((seq (link-seq l))
+         (pkt (encode-frame ftype seq payload)))
+    (link-seq-set! l (+ seq 1))
+    (case (link-kind l)
+      ((serial)
+       (let ((p (link-handle l)))
+         (put-bytevector p pkt)
+         (force-output p)))
+      ((ble)
+       (let ((rc (ble-call 'write-xfer (link-handle l)
+                           (bytevector->pointer pkt)
+                           (bytevector-length pkt))))
+         (when (< rc 0)
+           (error (ble-last-error))))))
     seq))
 
-(define (write-stdout-bv bv)
-  (when (> (bytevector-length bv) 0)
-    (put-bytevector (current-output-port) bv)
-    (force-output (current-output-port))))
+(define (ble-poll-once! l timeout-ms)
+  (let ((chan-bv (make-bytevector 4 0))
+        (data-bv (make-bytevector 512 0)))
+    (let ((n (ble-call 'poll (link-handle l) timeout-ms
+                       (bytevector->pointer chan-bv)
+                       (bytevector->pointer data-bv)
+                       (bytevector-length data-bv))))
+      (cond
+       ((< n 0) (error (ble-last-error)))
+       ((= n 0) (values 0 #vu8()))
+       (else (values (bytevector-s32-native-ref chan-bv 0)
+                     (bv-slice data-bv 0 n)))))))
 
-(define (wait-ack! s ref-seq timeout-sec)
+(define (link-wait-ack! l ref-seq timeout-sec)
   (let ((deadline (+ (now-sec) timeout-sec))
-        (p (serial-port s))
-        (dec (serial-dec s)))
+        (dec (link-dec l)))
     (let loop ()
       (let ((rem (- deadline (now-sec))))
         (when (<= rem 0.0)
           (error "timed out waiting for ACK" ref-seq))
-        (if (select-read? p rem)
-            (let ((chunk (get-bytevector-some p)))
-              (if (eof-object? chunk)
-                  (error "serial port closed while waiting for ACK")
-                  (call-with-values (lambda () (decoder-feed! dec chunk))
-                    (lambda (frames _plain)
-                      (let check ((fs frames))
-                        (if (null? fs)
-                            (loop)
-                            (match (car fs)
-                              ((ftype _seq payload)
-                               (cond
-                                ((= ftype FT-CONSOLE-TX)
-                                 (write-stdout-bv payload)
-                                 (check (cdr fs)))
-                                ((and (or (= ftype FT-ACK) (= ftype FT-NAK))
-                                      (>= (bytevector-length payload) 2)
-                                      (= (bytevector-u8-ref payload 0) ref-seq))
-                                 (if (= ftype FT-ACK)
-                                     #t
-                                     (error "device NAK"
-                                            (list 'seq ref-seq
-                                                  'status (bytevector-u8-ref payload 1)))))
-                                (else (check (cdr fs))))))))))))
-            (loop))))))
+        (case (link-kind l)
+          ((serial)
+           (let ((p (link-handle l)))
+             (if (select-read? p rem)
+                 (let ((chunk (get-bytevector-some p)))
+                   (if (eof-object? chunk)
+                       (error "serial port closed while waiting for ACK")
+                       (call-with-values (lambda () (decoder-feed! dec chunk))
+                         (lambda (frames _plain)
+                           (let check ((fs frames))
+                             (if (null? fs)
+                                 (loop)
+                                 (match (car fs)
+                                   ((ftype _seq payload)
+                                    (cond
+                                     ((= ftype FT-CONSOLE-TX)
+                                      (write-stdout-bv payload)
+                                      (check (cdr fs)))
+                                     ((and (or (= ftype FT-ACK) (= ftype FT-NAK))
+                                           (>= (bytevector-length payload) 2)
+                                           (= (bytevector-u8-ref payload 0) ref-seq))
+                                      (if (= ftype FT-ACK)
+                                          #t
+                                          (error "device NAK"
+                                                 (list 'seq ref-seq
+                                                       'status (bytevector-u8-ref payload 1)))))
+                                     (else (check (cdr fs))))))))))))
+                 (loop))))
+          ((ble)
+           (let ((ms (max 10 (inexact->exact (floor (* (min rem 0.25) 1000))))))
+             (call-with-values (lambda () (ble-poll-once! l ms))
+               (lambda (chan bv)
+                 (cond
+                  ((= chan BLE-CHAN-TX)
+                   (write-stdout-bv bv)
+                   (loop))
+                  ((= chan BLE-CHAN-XFER)
+                   (call-with-values (lambda () (decoder-feed! dec bv))
+                     (lambda (frames _plain)
+                       (let check ((fs frames))
+                         (if (null? fs)
+                             (loop)
+                             (match (car fs)
+                               ((ftype _seq payload)
+                                (if (and (or (= ftype FT-ACK) (= ftype FT-NAK))
+                                         (>= (bytevector-length payload) 2)
+                                         (= (bytevector-u8-ref payload 0) ref-seq))
+                                    (if (= ftype FT-ACK)
+                                        #t
+                                        (error "device NAK"
+                                               (list 'seq ref-seq
+                                                     'status (bytevector-u8-ref payload 1))))
+                                    (check (cdr fs))))))))))
+                  (else (loop))))))))))))
 
-(define (drain-console! s timeout-sec idle-gap)
+(define (link-drain-console! l timeout-sec idle-gap)
   (let ((deadline (+ (now-sec) timeout-sec))
-        (p (serial-port s))
-        (dec (serial-dec s)))
+        (dec (link-dec l)))
     (let loop ((got-any #f) (last-rx (now-sec)))
       (let ((rem (- deadline (now-sec))))
         (when (> rem 0.0)
-          (if (select-read? p (min 0.1 rem))
-              (let ((chunk (get-bytevector-some p)))
-                (if (eof-object? chunk)
-                    #t
-                    (call-with-values (lambda () (decoder-feed! dec chunk))
-                      (lambda (frames _plain)
-                        (let ((saw #f))
-                          (for-each
-                           (lambda (f)
-                             (match f
-                               ((ftype _seq payload)
-                                (when (= ftype FT-CONSOLE-TX)
-                                  (write-stdout-bv payload)
-                                  (set! saw #t)))))
-                           frames)
-                          (if saw
-                              (loop #t (now-sec))
-                              (loop got-any last-rx)))))))
-              (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
-                (loop got-any last-rx))))))))
+          (case (link-kind l)
+            ((serial)
+             (let ((p (link-handle l)))
+               (if (select-read? p (min 0.1 rem))
+                   (let ((chunk (get-bytevector-some p)))
+                     (if (eof-object? chunk)
+                         #t
+                         (call-with-values (lambda () (decoder-feed! dec chunk))
+                           (lambda (frames _plain)
+                             (let ((saw #f))
+                               (for-each
+                                (lambda (f)
+                                  (match f
+                                    ((ftype _seq payload)
+                                     (when (= ftype FT-CONSOLE-TX)
+                                       (write-stdout-bv payload)
+                                       (set! saw #t)))))
+                                frames)
+                               (if saw
+                                   (loop #t (now-sec))
+                                   (loop got-any last-rx)))))))
+                   (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
+                     (loop got-any last-rx)))))
+            ((ble)
+             (let ((ms (max 10 (inexact->exact (floor (* (min rem 0.1) 1000))))))
+               (call-with-values (lambda () (ble-poll-once! l ms))
+                 (lambda (chan bv)
+                   (if (= chan BLE-CHAN-TX)
+                       (begin
+                         (write-stdout-bv bv)
+                         (loop #t (now-sec)))
+                       (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
+                         (loop got-any last-rx)))))))))))))
 
 ;; ------------------------------------------------------------------
 ;; High-level operations
@@ -289,7 +467,7 @@
         (if (eof-object? bv) #vu8() bv)))
     #:binary #t))
 
-(define (do-transfer! s kind data name)
+(define (do-transfer! l kind data name)
   (let* ((name-bv (string->utf8 name))
          (nlen (bytevector-length name-bv))
          (total (bytevector-length data))
@@ -299,7 +477,7 @@
     (bytevector-u8-set! begin-bv 5 nlen)
     (when (> nlen 0)
       (bytevector-copy! name-bv 0 begin-bv 6 nlen))
-    (wait-ack! s (serial-send! s FT-XFER-BEGIN begin-bv) 5.0)
+    (link-wait-ack! l (link-send-xfer! l FT-XFER-BEGIN begin-bv) 5.0)
     (let loop ((off 0))
       (when (< off total)
         (let* ((end (min total (+ off CHUNK-SIZE)))
@@ -307,11 +485,11 @@
                (pkt (make-bytevector (+ 4 clen))))
           (bytevector-u32-set! pkt 0 off (endianness little))
           (bytevector-copy! data off pkt 4 clen)
-          (wait-ack! s (serial-send! s FT-XFER-DATA pkt) 5.0)
+          (link-wait-ack! l (link-send-xfer! l FT-XFER-DATA pkt) 5.0)
           (loop end))))
     (let ((end-bv (make-bytevector 4)))
       (bytevector-u32-set! end-bv 0 (crc32-ieee data) (endianness little))
-      (wait-ack! s (serial-send! s FT-XFER-END end-bv) 10.0))))
+      (link-wait-ack! l (link-send-xfer! l FT-XFER-END end-bv) 10.0))))
 
 (define (compile-scheme-expr expr laco-bin)
   (let ((td (mkdtemp "/tmp/animula-eval-XXXXXX")))
@@ -336,6 +514,141 @@
           (when (file-exists? lef-path) (delete-file lef-path))
           (when (file-exists? td) (rmdir td)))))))
 
+(define (ble-scan-cmd timeout-sec show-all?)
+  (let ((buf (make-bytevector 4096 0)))
+    (let ((rc (ble-call 'scan
+                        (inexact->exact (floor (* timeout-sec 1000)))
+                        (if show-all? 1 0)
+                        (bytevector->pointer buf)
+                        (bytevector-length buf))))
+      (when (< rc 0)
+        (error (ble-last-error)))
+      (let ((s (pointer->string (bytevector->pointer buf))))
+        (display s)
+        (newline)))))
+
+(define (ble-print-info l)
+  (let ((buf (make-bytevector 256 0)))
+    (let ((n (ble-call 'read-info (link-handle l)
+                       (bytevector->pointer buf)
+                       (bytevector-length buf))))
+      (when (> n 0)
+        (display "device: ")
+        (write-stdout-bv (bv-slice buf 0 n))
+        (newline)))))
+
+(define (string-prefix? pfx s)
+  (let ((pl (string-length pfx)))
+    (and (>= (string-length s) pl)
+         (string=? (substring s 0 pl) pfx))))
+
+(define (string-trim-spaces s)
+  (let* ((len (string-length s))
+         (start (let loop ((i 0))
+                  (if (and (< i len) (char-whitespace? (string-ref s i)))
+                      (loop (+ i 1))
+                      i)))
+         (end (let loop ((i len))
+                (if (and (> i start) (char-whitespace? (string-ref s (- i 1))))
+                    (loop (- i 1))
+                    i))))
+    (substring s start end)))
+
+(define (split-first-word s)
+  (let* ((t (string-trim-spaces s))
+         (len (string-length t))
+         (sp (let loop ((i 0))
+               (cond
+                ((>= i len) #f)
+                ((char-whitespace? (string-ref t i)) i)
+                (else (loop (+ i 1)))))))
+    (if sp
+        (values (substring t 0 sp) (string-trim-spaces (substring t sp len)))
+        (values t ""))))
+
+(define (ble-repl! l laco-bin)
+  (ble-print-info l)
+  (display "connected over BLE. Shortcuts: :eval <expr>, :upload <file.lef>, :run-ram <file.lef>, :stage <file>, :quit\n")
+  (display "animula-ble> ")
+  (force-output)
+  (let loop ()
+    (call-with-values (lambda () (ble-poll-once! l 50))
+      (lambda (chan bv)
+        (when (= chan BLE-CHAN-TX)
+          (write-stdout-bv bv))))
+    (if (select-read? (current-input-port) 0.0)
+        (let ((line (read-line (current-input-port))))
+          (cond
+           ((eof-object? line)
+            (newline)
+            #t)
+           (else
+            (let ((trimmed (string-trim-spaces line)))
+              (cond
+               ((or (string=? trimmed ":quit") (string=? trimmed ":q"))
+                #t)
+               ((string=? trimmed "")
+                (display "animula-ble> ")
+                (force-output)
+                (loop))
+               ((string-prefix? ":eval " trimmed)
+                (catch #t
+                  (lambda ()
+                    (let* ((expr (substring trimmed 6))
+                           (data (compile-scheme-expr expr laco-bin)))
+                      (do-transfer! l KIND-LEF-RAM data "")
+                      (link-drain-console! l 5.0 0.25)))
+                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                (display "animula-ble> ")
+                (force-output)
+                (loop))
+               ((string-prefix? ":upload " trimmed)
+                (catch #t
+                  (lambda ()
+                    (call-with-values (lambda () (split-first-word (substring trimmed 8)))
+                      (lambda (file name)
+                        (let ((data (read-file-bv file))
+                              (target (if (string=? name "") (basename file) name)))
+                          (do-transfer! l KIND-LEF-SD data target)
+                          (format #t "uploaded ~a bytes -> /SD:/~a~%"
+                                  (bytevector-length data) target)))))
+                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                (display "animula-ble> ")
+                (force-output)
+                (loop))
+               ((string-prefix? ":run-ram " trimmed)
+                (catch #t
+                  (lambda ()
+                    (let* ((file (string-trim-spaces (substring trimmed 9)))
+                           (data (read-file-bv file)))
+                      (do-transfer! l KIND-LEF-RAM data "")
+                      (link-drain-console! l 5.0 0.25)))
+                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                (display "animula-ble> ")
+                (force-output)
+                (loop))
+               ((string-prefix? ":stage " trimmed)
+                (catch #t
+                  (lambda ()
+                    (call-with-values (lambda () (split-first-word (substring trimmed 7)))
+                      (lambda (file name)
+                        (let ((data (read-file-bv file))
+                              (target (if (string=? name "") (basename file) name)))
+                          (do-transfer! l KIND-STAGE data target)
+                          (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+                                  (bytevector-length data) target)))))
+                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                (display "animula-ble> ")
+                (force-output)
+                (loop))
+               (else
+                (link-send-console! l (string-append trimmed "\n"))
+                (link-drain-console! l 2.5 0.2)
+                (display "animula-ble> ")
+                (force-output)
+                (loop)))))))
+        (loop))))
+
 ;; ------------------------------------------------------------------
 ;; Self-test & CLI
 ;; ------------------------------------------------------------------
@@ -358,7 +671,6 @@
         (assert-eq "decoded-frames"
                    (list (list FT-XFER-BEGIN 7 (string->utf8 "abc")))
                    frames))))
-  ;; Split frame across two feeds
   (let* ((dec (make-decoder))
          (pkt (encode-frame FT-ACK 9 #vu8(9 0)))
          (part1 (bv-slice pkt 0 4))
@@ -369,7 +681,6 @@
     (call-with-values (lambda () (decoder-feed! dec part2))
       (lambda (f2 _p2)
         (assert-eq "split-part2" (list (list FT-ACK 9 #vu8(9 0))) f2))))
-  ;; Corrupted CRC dropped
   (let* ((dec (make-decoder))
          (pkt (encode-frame FT-ACK 1 #vu8(1 0)))
          (last (- (bytevector-length pkt) 1)))
@@ -377,20 +688,32 @@
     (call-with-values (lambda () (decoder-feed! dec pkt))
       (lambda (frames _plain)
         (assert-eq "bad-crc-dropped" '() frames))))
-  (display "[animula-cli] self-test ok\n"))
+  (when (ble-lib-available?)
+    (ensure-ble-procs))
+  (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
+          (if (ble-lib-available?) "yes" "no")))
 
 (define (usage)
   (display
    (string-append
-    "Usage: animula-cli [-p PORT] [--laco LACO] <command> [args...]\n"
+    "Usage: animula-cli [OPTIONS] <command> [args...]\n"
     "\n"
     "Options:\n"
     "  -p, --port PORT        Serial device (default: /dev/ttyACM0)\n"
+    "  --ble                  Use BlueZ BLE instead of serial port\n"
+    "  --addr ADDR            Target BLE MAC address (auto-scan if omitted)\n"
+    "  --timeout SEC          BLE scan timeout in seconds (default: 6)\n"
+    "  --all                  Include non-Animula devices in scan\n"
     "  --laco LACO            Path to laco compiler (default: laco)\n"
-    "  --self-test            Run codec self-tests without hardware\n"
+    "  --self-test            Run codec and FFI self-tests without hardware\n"
     "  -h, --help             Show this help\n"
     "\n"
-    "Commands:\n"
+    "BLE Commands:\n"
+    "  scan                   Scan for Animula/Alonzo BLE devices\n"
+    "  connect [ADDR]         Scan, connect, and open interactive BLE Listener REPL\n"
+    "  disconnect [ADDR]      Disconnect from BLE device\n"
+    "\n"
+    "Device Commands (work over USB serial or with --ble):\n"
     "  cmd <sexp>             Send a Lisp Listener command (e.g. '(info)')\n"
     "  upload <file.lef> [--name NAME]\n"
     "                         Upload .lef persistently to /SD:\n"
@@ -402,78 +725,122 @@
     "                         Stage image and immediately send (reset) to flash\n")))
 
 (define (parse-args args)
-  (let loop ((xs args) (port "/dev/ttyACM0") (laco "laco") (pos '()))
+  (let loop ((xs args)
+             (port "/dev/ttyACM0")
+             (laco "laco")
+             (use-ble #f)
+             (addr #f)
+             (timeout 6.0)
+             (show-all #f)
+             (pos '()))
     (match xs
-      (() (values port laco (reverse pos)))
+      (() (values port laco use-ble addr timeout show-all (reverse pos)))
       ((or ("-h" . _) ("--help" . _)) (usage) (exit 0))
       (("--self-test" . _) (self-test) (exit 0))
-      (("-p" p . rest) (loop rest p laco pos))
-      (("--port" p . rest) (loop rest p laco pos))
-      (("--laco" l . rest) (loop rest port l pos))
-      ((a . rest) (loop rest port laco (cons a pos))))))
+      (("--ble" . rest) (loop rest port laco #t addr timeout show-all pos))
+      (("--all" . rest) (loop rest port laco use-ble addr timeout #t pos))
+      (("--addr" a . rest) (loop rest port laco #t a timeout show-all pos))
+      (("--timeout" t . rest)
+       (loop rest port laco use-ble addr (string->number t) show-all pos))
+      (("-p" p . rest) (loop rest p laco use-ble addr timeout show-all pos))
+      (("--port" p . rest) (loop rest p laco use-ble addr timeout show-all pos))
+      (("--laco" l . rest) (loop rest port l use-ble addr timeout show-all pos))
+      ((a . rest) (loop rest port laco use-ble addr timeout show-all (cons a pos))))))
+
+(define (run-device-cmd! l laco-bin cmd-args)
+  (match cmd-args
+    (("cmd" expr)
+     (link-send-console! l (string-append expr "\n"))
+     (link-drain-console! l 3.0 0.25))
+    (("upload" file)
+     (let ((data (read-file-bv file))
+           (name (basename file)))
+       (do-transfer! l KIND-LEF-SD data name)
+       (format #t "uploaded ~a bytes -> /SD:/~a~%"
+               (bytevector-length data) name)))
+    (("upload" file "--name" name)
+     (let ((data (read-file-bv file)))
+       (do-transfer! l KIND-LEF-SD data name)
+       (format #t "uploaded ~a bytes -> /SD:/~a~%"
+               (bytevector-length data) name)))
+    (("run-ram" file)
+     (let ((data (read-file-bv file)))
+       (do-transfer! l KIND-LEF-RAM data "")
+       (link-drain-console! l 5.0 0.25)))
+    (("eval" expr)
+     (let ((data (compile-scheme-expr expr laco-bin)))
+       (do-transfer! l KIND-LEF-RAM data "")
+       (link-drain-console! l 5.0 0.25)))
+    (("stage" file)
+     (let ((data (read-file-bv file))
+           (name (basename file)))
+       (do-transfer! l KIND-STAGE data name)
+       (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+               (bytevector-length data) name)))
+    (("stage" file "--name" name)
+     (let ((data (read-file-bv file)))
+       (do-transfer! l KIND-STAGE data name)
+       (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+               (bytevector-length data) name)))
+    (("flash" file)
+     (let ((data (read-file-bv file))
+           (name (basename file)))
+       (do-transfer! l KIND-STAGE data name)
+       (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
+               (bytevector-length data) name)
+       (link-send-console! l "(reset)\n")
+       (link-drain-console! l 2.0 0.2)))
+    (("flash" file "--name" name)
+     (let ((data (read-file-bv file)))
+       (do-transfer! l KIND-STAGE data name)
+       (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
+               (bytevector-length data) name)
+       (link-send-console! l "(reset)\n")
+       (link-drain-console! l 2.0 0.2)))
+    (_
+     (usage)
+     (exit 2))))
 
 (define (main argv)
   (call-with-values (lambda () (parse-args (cdr argv)))
-    (lambda (port-path laco-bin cmd-args)
+    (lambda (port-path laco-bin use-ble addr timeout show-all cmd-args)
       (when (null? cmd-args)
         (usage)
         (exit 2))
-      (let ((s (open-serial port-path)))
-        (dynamic-wind
-          (lambda () #f)
-          (lambda ()
-            (match cmd-args
-              (("cmd" expr)
-               (serial-send! s FT-CONSOLE-RX
-                             (string->utf8 (string-append expr "\n")))
-               (drain-console! s 3.0 0.25))
-              (("upload" file)
-               (let ((data (read-file-bv file))
-                     (name (basename file)))
-                 (do-transfer! s KIND-LEF-SD data name)
-                 (format #t "uploaded ~a bytes -> /SD:/~a~%"
-                         (bytevector-length data) name)))
-              (("upload" file "--name" name)
-               (let ((data (read-file-bv file)))
-                 (do-transfer! s KIND-LEF-SD data name)
-                 (format #t "uploaded ~a bytes -> /SD:/~a~%"
-                         (bytevector-length data) name)))
-              (("run-ram" file)
-               (let ((data (read-file-bv file)))
-                 (do-transfer! s KIND-LEF-RAM data "")
-                 (drain-console! s 5.0 0.25)))
-              (("eval" expr)
-               (let ((data (compile-scheme-expr expr laco-bin)))
-                 (do-transfer! s KIND-LEF-RAM data "")
-                 (drain-console! s 5.0 0.25)))
-              (("stage" file)
-               (let ((data (read-file-bv file))
-                     (name (basename file)))
-                 (do-transfer! s KIND-STAGE data name)
-                 (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
-                         (bytevector-length data) name)))
-              (("stage" file "--name" name)
-               (let ((data (read-file-bv file)))
-                 (do-transfer! s KIND-STAGE data name)
-                 (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
-                         (bytevector-length data) name)))
-              (("flash" file)
-               (let ((data (read-file-bv file))
-                     (name (basename file)))
-                 (do-transfer! s KIND-STAGE data name)
-                 (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
-                         (bytevector-length data) name)
-                 (serial-send! s FT-CONSOLE-RX (string->utf8 "(reset)\n"))
-                 (drain-console! s 2.0 0.2)))
-              (("flash" file "--name" name)
-               (let ((data (read-file-bv file)))
-                 (do-transfer! s KIND-STAGE data name)
-                 (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
-                         (bytevector-length data) name)
-                 (serial-send! s FT-CONSOLE-RX (string->utf8 "(reset)\n"))
-                 (drain-console! s 2.0 0.2)))
-              (_
-               (usage)
-               (exit 2))))
-          (lambda ()
-            (close-serial s)))))))
+      (let ((to-sec (if (and timeout (> timeout 0)) timeout 6.0)))
+        (match cmd-args
+          (("scan")
+           (ble-scan-cmd to-sec show-all))
+          (("disconnect")
+           (let ((rc (ble-call 'disconnect-addr
+                               (if addr (string->pointer addr) %null-pointer))))
+             (when (< rc 0)
+               (error (ble-last-error)))
+             (display "disconnected\n")))
+          (("disconnect" target-addr)
+           (let ((rc (ble-call 'disconnect-addr (string->pointer target-addr))))
+             (when (< rc 0)
+               (error (ble-last-error)))
+             (display "disconnected\n")))
+          (("connect")
+           (let ((l (open-ble-link addr (inexact->exact (floor (* to-sec 1000))))))
+             (dynamic-wind
+               (lambda () #f)
+               (lambda () (ble-repl! l laco-bin))
+               (lambda () (link-close! l)))))
+          (("connect" target-addr)
+           (let ((l (open-ble-link target-addr
+                                   (inexact->exact (floor (* to-sec 1000))))))
+             (dynamic-wind
+               (lambda () #f)
+               (lambda () (ble-repl! l laco-bin))
+               (lambda () (link-close! l)))))
+          (_
+           (let ((l (if use-ble
+                        (open-ble-link addr
+                                       (inexact->exact (floor (* to-sec 1000))))
+                        (open-serial-link port-path))))
+             (dynamic-wind
+               (lambda () #f)
+               (lambda () (run-device-cmd! l laco-bin cmd-args))
+               (lambda () (link-close! l))))))))))

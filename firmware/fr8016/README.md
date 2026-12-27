@@ -39,3 +39,11 @@ sudo ./build/animula-cli cmd '(reset)'
 ```
 On reboot, the Maker Bootloader programs `ble.bin` onto the FR8016HA over SWD
 and deletes both staged files from `/SD:`.
+
+## Wireless BLE Debug & Air-Flashing (Rootless BlueZ via Guile FFI)
+```sh
+./build/animula-cli scan                     # discover Alonzo-XXXX devices
+./build/animula-cli connect                  # auto-scan, connect & open BLE REPL
+./build/animula-cli --ble eval '(+ 20 22)'   # live Scheme eval over BLE
+./build/animula-cli --ble upload app.lef     # persist .lef to /SD: over BLE
+```

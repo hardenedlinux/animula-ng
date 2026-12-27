@@ -101,6 +101,7 @@ SIGN_OBJS := $(patsubst %.c,build/sign$(SUFFIX)/%.o,$(SIGN_SRC))
 GUILE    ?= guile
 BOOMCTL_BIN := build/boomctl$(SUFFIX)/boomctl
 ANIMULA_CLI_BIN := build/animula-cli
+ANIMULA_BLE_LIB := build/libanimula_ble.so
 
 all: $(BUILD)/animula-vm
 
@@ -108,13 +109,24 @@ sign-tool: $(SIGN_BIN)
 
 boomctl: $(BOOMCTL_BIN)
 
-animula-cli: $(ANIMULA_CLI_BIN)
+animula-ble-lib:
+	@mkdir -p build
+	@if pkg-config --exists dbus-1 2>/dev/null; then \
+	  $(CC) -O2 -g -std=c11 -fPIC -shared $(WARN) \
+	    $$(pkg-config --cflags dbus-1) \
+	    tools/animula_ble.c -o $(ANIMULA_BLE_LIB) \
+	    $$(pkg-config --libs dbus-1); \
+	else \
+	  echo "warning: libdbus-1 dev headers not found; building animula-cli without BLE FFI"; \
+	fi
+
+animula-cli: $(ANIMULA_CLI_BIN) animula-ble-lib
 
 $(ANIMULA_CLI_BIN): tools/animula-cli.in
 	@mkdir -p $(dir $@)
 	@guile_bin="$$(command -v $(GUILE) | sed 's://*:/:g')"; \
 	  [ -n "$$guile_bin" ] || { echo "error: $(GUILE) not found in PATH" >&2; exit 1; }; \
-	  sed "s|@GUILE@|$$guile_bin|g" $< > $@.tmp && chmod +x $@.tmp && mv $@.tmp $@
+	  sed -e "s|@GUILE@|$$guile_bin|g" -e "s|@LIBDIR@|$(CURDIR)/build|g" $< > $@.tmp && chmod +x $@.tmp && mv $@.tmp $@
 
 $(BUILD)/animula-vm: $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
@@ -464,7 +476,7 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all sign-tool boomctl animula-cli prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
+.PHONY: all sign-tool boomctl animula-cli animula-ble-lib prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
         kmod kmod-key release release-help kmod-clean \
         alonzo-bootloader alonzo alonzo-ble flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
         clean hooks format laco-helpers
