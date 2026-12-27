@@ -11,8 +11,32 @@
 #include "tf.h"
 #include "update.h"
 
+#include <soc.h>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+
+/*
+ * Reset USB_OTG_FS and pull PA12 (USB_DP) low briefly so the host always sees
+ * a clean detach and re-enumerates /dev/ttyACM0 after DFU :leave or reset.
+ */
+static void usb_force_reenumerate (void)
+{
+  const struct device *gpioa = DEVICE_DT_GET (DT_NODELABEL (gpioa));
+
+  RCC->AHB2RSTR |= RCC_AHB2RSTR_OTGFSRST;
+  k_busy_wait (10);
+  RCC->AHB2RSTR &= ~RCC_AHB2RSTR_OTGFSRST;
+
+  if (device_is_ready (gpioa))
+  {
+    (void)gpio_pin_configure (gpioa, 12, GPIO_OUTPUT_LOW);
+    k_msleep (30);
+    (void)gpio_pin_configure (gpioa, 12, GPIO_INPUT);
+  }
+}
 
 static void error_loop (const char *reason)
 {
@@ -33,6 +57,9 @@ int main (void)
 
   led_init ();
   led_all_off ();
+  led_set (ALONZO_LED_GREEN, true);
+  usb_force_reenumerate ();
+  led_set (ALONZO_LED_GREEN, false);
 
   /*
    * Mount the TF card. If it is absent/unreadable we still boot the

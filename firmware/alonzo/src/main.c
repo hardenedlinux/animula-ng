@@ -1508,6 +1508,8 @@ int main (void)
   g_xfer.crc32 = 0xFFFFFFFFu;
 
   board_io_init ();
+  g_hb_override = true;
+  k_timer_start (&g_hb_timer, K_USEC (200), K_USEC (200));
   k_msleep (5);
 
   /* Hold SW3 (BTN_0 / PA1) at boot to enter USB Disk Mode (amber breathing,
@@ -1528,6 +1530,9 @@ int main (void)
   }
   else
   {
+    /* Start smooth green breathing immediately so power-on never looks dead. */
+    set_hb_mode (&led_green, NULL, 250u);
+
     /* Give a host terminal up to 0.5s to assert DTR; start breathing fast. */
     for (wait_i = 0; wait_i < 5; wait_i++)
     {
@@ -1541,14 +1546,11 @@ int main (void)
     }
 
     st = run_boot_program ();
-    if (status_is_ok (st))
-      set_hb_mode (&led_green, NULL, 250u); /* ~4.0 s smooth green breathing */
-    else
+    if (!status_is_ok (st))
       set_hb_mode (&led_red, NULL, 60u); /* ~0.96 s smooth red pulse */
   }
 
   link_prompt (&g_links[LINK_USB]);
-  k_timer_start (&g_hb_timer, K_USEC (200), K_USEC (200));
 
   while (1)
   {
