@@ -11,6 +11,7 @@
 #include "tf.h"
 
 #include <errno.h>
+#include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 
@@ -52,6 +53,18 @@ int ble_update (void)
     printk ("ble_update: %s missing, keeping ble.bin\n", ALONZO_FLM_PATH);
     return 0;
   }
-  return fr8016_update (ALONZO_BLE_PATH, ALONZO_FLM_PATH);
+  {
+    int rc = fr8016_update (ALONZO_BLE_PATH, ALONZO_FLM_PATH);
+    if (rc < 0)
+    {
+      /* Quarantine failed ble.bin so the board still boots into USB firmware
+       * instead of halting in solid-red error_loop; inspect /SD:/ble.log. */
+      (void)fs_unlink ("/SD:/ble.err");
+      (void)fs_rename (ALONZO_BLE_PATH, "/SD:/ble.err");
+      printk ("ble_update: failed (%d), renamed ble.bin -> ble.err\n", rc);
+      return 0;
+    }
+    return 0;
+  }
 #endif
 }

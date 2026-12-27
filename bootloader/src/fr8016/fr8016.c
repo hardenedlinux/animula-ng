@@ -14,6 +14,7 @@
 #include "tf.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -52,8 +53,32 @@
 #define FR_BLE_EN_NODE DT_ALIAS (ble_en)
 
 /* Cold power-cycle timing (ms) so FR8016HA resets into its boot SWD window. */
-#define FR_POWER_OFF_MS 50
+#define FR_POWER_OFF_MS 120
 #define FR_POWER_ON_SETTLE_MS 30
+
+#define ALONZO_BLE_LOG_PATH "/SD:/ble.log"
+
+static void fr_write_log (const char *stage, int rc)
+{
+  struct fs_file_t log;
+  char buf[64];
+  int n;
+
+  fs_file_t_init (&log);
+  if (fs_open (&log, ALONZO_BLE_LOG_PATH, FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC)
+      != 0)
+  {
+    return;
+  }
+  n = snprintf (buf, sizeof (buf), "stage=%s rc=%d\n", stage, rc);
+  if (n > 0)
+  {
+    size_t len = ((size_t)n >= sizeof (buf)) ? (sizeof (buf) - 1u) : (size_t)n;
+    (void)fs_write (&log, buf, len);
+    (void)fs_sync (&log);
+  }
+  (void)fs_close (&log);
+}
 
 /* One ProgramPage payload, in bytes. Matches page_size of the FR8010H.FLM. */
 #define FR_PAGE_BUF_SIZE 256u
@@ -476,6 +501,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   struct fr_work work;
   uint32_t image_size;
   uint32_t flash_base;
+  const char *stage = "flm_load_elf";
   int rc;
 
   fs_file_t_init (&file);
@@ -484,18 +510,22 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   rc = fr_load_flm (flm_path, &img, &code, &data);
   if (rc != 0)
   {
+    fr_write_log (stage, rc);
     return rc;
   }
 
   /* 2. Disable USART2: PA2/PA3 become SWD GPIOs. */
+  stage = "enter_swd";
   rc = fr_enter_swd ();
   if (rc != 0)
   {
     printk ("fr8016: swd_init failed (%d)\n", rc);
+    fr_write_log (stage, rc);
     return rc;
   }
 
   /* 3. SWD attach: line reset -> DAP -> halt the FR8016HA. */
+  stage = "attach";
   rc = fr_attach ();
   if (rc != 0)
   {
@@ -504,12 +534,14 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 4. Select the FR RAM work area and load the FLM. */
+  stage = "work_layout";
   rc = fr_work_layout (&img, &work);
   if (rc != 0)
   {
     printk ("fr8016: FR RAM window too small (%d)\n", rc);
     goto out_restore;
   }
+  stage = "flm_load";
   rc = flm_load (&img, code, data, &work.rt);
   if (rc != 0)
   {
@@ -518,18 +550,21 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 5. Open the image and validate its size against the FR flash. */
+  stage = "open_ble";
   rc = fs_open (&file, ble_path, FS_O_READ);
   if (rc != 0)
   {
     printk ("fr8016: open %s failed (%d)\n", ble_path, rc);
     goto out_restore;
   }
+  stage = "stat_ble";
   rc = fs_stat (ble_path, &entry);
   if (rc != 0)
   {
     printk ("fr8016: stat failed (%d)\n", rc);
     goto out_close;
   }
+  stage = "size_ble";
   if (entry.size == 0 || entry.size > img.flash_size)
   {
     printk ("fr8016: invalid size %u (max %u)\n", (unsigned int)entry.size,
@@ -541,6 +576,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   flash_base = img.flash_base;
 
   /* 6. Init the flash algorithm. */
+  stage = "flm_init";
   rc = flm_init ();
   if (rc != 0)
   {
@@ -549,6 +585,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 7. Erase the sectors covering the image. */
+  stage = "erase";
   rc = fr_erase (&img, flash_base, image_size);
   if (rc != 0)
   {
@@ -556,6 +593,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 8. Program the image in page_size chunks. */
+  stage = "program";
   rc = fr_program (&img, &file, flash_base, image_size, work.page_buf);
   if (rc != 0)
   {
@@ -563,6 +601,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 9. Verify the written image by reading flash back. */
+  stage = "verify";
   rc = fr_verify (&file, flash_base, image_size);
   if (rc != 0)
   {
@@ -570,6 +609,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 10. Uninit the flash algorithm. */
+  stage = "flm_uninit";
   rc = flm_uninit ();
   if (rc != 0)
   {
@@ -578,12 +618,14 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   }
 
   /* 11. Reset-and-run the FR8016HA on its new firmware. */
+  stage = "cm_reset";
   rc = cm_reset ();
   if (rc != 0)
   {
     printk ("fr8016: reset failed (%d)\n", rc);
     goto out_close;
   }
+  stage = "cm_run";
   rc = cm_run ();
   if (rc != 0)
   {
@@ -595,19 +637,24 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   (void)fr_restore_usart2 ();
 
   /* 12. Success cleanup: both files must be deleted. */
+  stage = "unlink_ble";
   rc = fs_unlink (ble_path);
   if (rc != 0)
   {
     printk ("fr8016: unlink %s failed (%d)\n", ble_path, rc);
+    fr_write_log (stage, rc);
     return rc; /* keep the .FLM too so the pair retries next boot */
   }
+  stage = "unlink_flm";
   rc = fs_unlink (flm_path);
   if (rc != 0)
   {
     printk ("fr8016: unlink %s failed (%d)\n", flm_path, rc);
+    fr_write_log (stage, rc);
     return rc; /* ble.bin is gone; the .FLM is now orphaned (no retry) */
   }
 
+  fr_write_log ("ok", 0);
   printk ("fr8016: success\n");
   return 0;
 
@@ -617,6 +664,7 @@ out_close:
   (void)fs_close (&file);
 out_restore:
   (void)fr_restore_usart2 ();
+  fr_write_log (stage, rc);
   return rc;
 }
 

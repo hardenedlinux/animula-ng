@@ -791,6 +791,49 @@ static void handle_cmd_rm (link_state_t *ls, const char *name)
   link_printf (ls, "(ok (removed . \"%s\"))\n", name);
 }
 
+static void handle_cmd_cat (link_state_t *ls, const char *name)
+{
+  char path[ALONZO_PATH_MAX];
+  struct fs_file_t file;
+  uint8_t buf[512];
+  ssize_t n;
+
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (
+      ls, "(error busy \"usb-disk mode active; run (usb-disk #f) first\")\n");
+    return;
+  }
+
+  if (!tf_ensure_mount ())
+  {
+    link_printf (ls, "(error no-sd \"mount failed (rc=%d)\")\n", g_tf_last_err);
+    return;
+  }
+
+  make_sd_path (path, name);
+  fs_file_t_init (&file);
+  if (fs_open (&file, path, FS_O_READ) != 0)
+  {
+    link_printf (ls, "(error not-found \"%s\")\n", name);
+    return;
+  }
+
+  n = fs_read (&file, buf, sizeof (buf));
+  (void)fs_close (&file);
+  if (n < 0)
+  {
+    link_printf (ls, "(error io \"read failed (%d)\")\n", (int)n);
+    return;
+  }
+  if (n > 0)
+  {
+    link_write_bytes (ls, buf, (size_t)n);
+    if (buf[n - 1] != (uint8_t)'\n')
+      link_write_str (ls, "\n");
+  }
+}
+
 static void handle_cmd_info (link_state_t *ls)
 {
   char uid[25];
@@ -994,8 +1037,8 @@ static void dispatch_line (link_state_t *ls)
   case ALONZO_CMD_HELP:
     link_write_str (
       ls, "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
-          "(rm \"f.lef\") (info) (gc) (gc-stats) (led 'color #t|#f) "
-          "(usb-disk #t|#f) (sd-diag) (reset))\n");
+          "(rm \"f.lef\") (cat \"file\") (info) (gc) (gc-stats) "
+          "(led 'color #t|#f) (usb-disk #t|#f) (sd-diag) (reset))\n");
     break;
   case ALONZO_CMD_LS:
     handle_cmd_ls (ls);
@@ -1008,6 +1051,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_RM:
     handle_cmd_rm (ls, (const char *)cmd.arg);
+    break;
+  case ALONZO_CMD_CAT:
+    handle_cmd_cat (ls, (const char *)cmd.arg);
     break;
   case ALONZO_CMD_INFO:
     handle_cmd_info (ls);

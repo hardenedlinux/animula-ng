@@ -323,7 +323,8 @@ bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out)
     return true;
   }
 
-  if (tok_eq (&cmd, "boot", 4u) || tok_eq (&cmd, "rm", 2u))
+  if (tok_eq (&cmd, "boot", 4u) || tok_eq (&cmd, "rm", 2u)
+      || tok_eq (&cmd, "cat", 3u))
   {
     if (!read_token (&s, &arg1))
       return false;
@@ -331,7 +332,12 @@ bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out)
       return false;
     if (!alonzo_valid_filename (arg1.data, arg1.len))
       return false;
-    out->kind = tok_eq (&cmd, "boot", 4u) ? ALONZO_CMD_BOOT : ALONZO_CMD_RM;
+    if (tok_eq (&cmd, "boot", 4u))
+      out->kind = ALONZO_CMD_BOOT;
+    else if (tok_eq (&cmd, "rm", 2u))
+      out->kind = ALONZO_CMD_RM;
+    else
+      out->kind = ALONZO_CMD_CAT;
     copy_arg (out, &arg1);
     return true;
   }
