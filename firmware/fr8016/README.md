@@ -32,8 +32,10 @@ Output: `build/alonzo/ble/ble.bin`.
 
 ## Stage & Flash via Maker Bootloader (over USB)
 ```sh
-sudo ./tools/alonzo-cli.scm upload-ble build/alonzo/ble/ble.bin /path/to/FR8010H.FLM
-sudo ./tools/alonzo-cli.scm cmd '(reset)'
+make animula-cli
+sudo ./build/animula-cli stage build/alonzo/ble/FR8010H.FLM
+sudo ./build/animula-cli stage build/alonzo/ble/ble.bin
+sudo ./build/animula-cli cmd '(reset)'
 ```
 On reboot, the Maker Bootloader programs `ble.bin` onto the FR8016HA over SWD
 and deletes both staged files from `/SD:`.

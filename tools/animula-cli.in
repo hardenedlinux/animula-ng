@@ -1,15 +1,16 @@
-#!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-or-later
-exec guile --no-auto-compile -e main -s "$0" "$@"
+#!@GUILE@ \
+--no-auto-compile -e main -s
 !#
-;;; Zero-dependency GNU Guile host CLI for the Animula Alonzo board.
+;;; SPDX-License-Identifier: GPL-2.0-or-later
+;;; Zero-dependency GNU Guile host CLI for Animula devices.
 ;;;
-;;; Speaks the unified 0xA1 0x5A framed protocol used over both USB and BLE:
+;;; Speaks the unified 0xA1 0x5A Animula Link protocol (USB and BLE):
 ;;;   cmd <sexp>               Send a Lisp Listener command (e.g. '(info)')
 ;;;   upload <file.lef>        Persistently write .lef to /SD: (kind=0)
 ;;;   run-ram <file.lef>       Execute .lef from RAM without touching /SD: (kind=2)
 ;;;   eval <scheme-expr>       Compile with local laco and execute in RAM (kind=2)
-;;;   upload-fw <firmware.bin> Stage /SD:/firmware.bin for Maker Bootloader (kind=1)
+;;;   stage <file>             Stage firmware/co-processor/FLM image for bootloader (kind=1)
+;;;   flash <file>             Stage image and immediately send (reset) to flash (kind=1)
 
 (use-modules (rnrs bytevectors)
              (ice-9 binary-ports)
@@ -30,7 +31,7 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
 (define FT-NAK #x81)
 
 (define KIND-LEF-SD 0)
-(define KIND-FIRMWARE 1)
+(define KIND-STAGE 1)
 (define KIND-LEF-RAM 2)
 
 ;; ------------------------------------------------------------------
@@ -58,9 +59,6 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
             (bytevector-copy! b 0 out off n))
           (loop (cdr xs) (+ off n)))))
     out))
-
-(define (bv-equal? a b)
-  (equal? a b))
 
 ;; ------------------------------------------------------------------
 ;; CRC16-CCITT-FALSE and CRC32 (IEEE 802.3)
@@ -316,7 +314,7 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
       (wait-ack! s (serial-send! s FT-XFER-END end-bv) 10.0))))
 
 (define (compile-scheme-expr expr laco-bin)
-  (let ((td (mkdtemp "/tmp/alonzo-eval-XXXXXX")))
+  (let ((td (mkdtemp "/tmp/animula-eval-XXXXXX")))
     (dynamic-wind
       (lambda () #f)
       (lambda ()
@@ -379,12 +377,12 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
     (call-with-values (lambda () (decoder-feed! dec pkt))
       (lambda (frames _plain)
         (assert-eq "bad-crc-dropped" '() frames))))
-  (display "[alonzo-cli.scm] self-test ok\n"))
+  (display "[animula-cli] self-test ok\n"))
 
 (define (usage)
   (display
    (string-append
-    "Usage: alonzo-cli.scm [-p PORT] [--laco LACO] <command> [args...]\n"
+    "Usage: animula-cli [-p PORT] [--laco LACO] <command> [args...]\n"
     "\n"
     "Options:\n"
     "  -p, --port PORT        Serial device (default: /dev/ttyACM0)\n"
@@ -398,9 +396,10 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
     "                         Upload .lef persistently to /SD:\n"
     "  run-ram <file.lef>     Execute .lef directly in RAM\n"
     "  eval <scheme-expr>     Compile with laco and execute in RAM\n"
-    "  upload-fw <bin>        Stage /SD:/firmware.bin for Maker Bootloader\n"
-    "  upload-ble <ble.bin> <FR8010H.FLM>\n"
-    "                         Stage BLE image + FLM for Maker Bootloader\n")))
+    "  stage <file> [--name NAME]\n"
+    "                         Stage firmware/co-processor/FLM image for bootloader\n"
+    "  flash <file> [--name NAME]\n"
+    "                         Stage image and immediately send (reset) to flash\n")))
 
 (define (parse-args args)
   (let loop ((xs args) (port "/dev/ttyACM0") (laco "laco") (pos '()))
@@ -447,20 +446,32 @@ exec guile --no-auto-compile -e main -s "$0" "$@"
                (let ((data (compile-scheme-expr expr laco-bin)))
                  (do-transfer! s KIND-LEF-RAM data "")
                  (drain-console! s 5.0 0.25)))
-              (("upload-fw" file)
+              (("stage" file)
+               (let ((data (read-file-bv file))
+                     (name (basename file)))
+                 (do-transfer! s KIND-STAGE data name)
+                 (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+                         (bytevector-length data) name)))
+              (("stage" file "--name" name)
                (let ((data (read-file-bv file)))
-                 (do-transfer! s KIND-FIRMWARE data "firmware.bin")
-                 (format #t "staged ~a bytes -> /SD:/firmware.bin (run '(reset)' to apply)~%"
-                         (bytevector-length data))))
-              (("upload-ble" ble-file flm-file)
-               (let ((flm-data (read-file-bv flm-file))
-                     (ble-data (read-file-bv ble-file)))
-                 (do-transfer! s KIND-FIRMWARE flm-data "FR8010H.FLM")
-                 (format #t "staged ~a bytes -> /SD:/FR8010H.FLM~%"
-                         (bytevector-length flm-data))
-                 (do-transfer! s KIND-FIRMWARE ble-data "ble.bin")
-                 (format #t "staged ~a bytes -> /SD:/ble.bin (run '(reset)' to flash FR8016HA)~%"
-                         (bytevector-length ble-data))))
+                 (do-transfer! s KIND-STAGE data name)
+                 (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+                         (bytevector-length data) name)))
+              (("flash" file)
+               (let ((data (read-file-bv file))
+                     (name (basename file)))
+                 (do-transfer! s KIND-STAGE data name)
+                 (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
+                         (bytevector-length data) name)
+                 (serial-send! s FT-CONSOLE-RX (string->utf8 "(reset)\n"))
+                 (drain-console! s 2.0 0.2)))
+              (("flash" file "--name" name)
+               (let ((data (read-file-bv file)))
+                 (do-transfer! s KIND-STAGE data name)
+                 (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
+                         (bytevector-length data) name)
+                 (serial-send! s FT-CONSOLE-RX (string->utf8 "(reset)\n"))
+                 (drain-console! s 2.0 0.2)))
               (_
                (usage)
                (exit 2))))

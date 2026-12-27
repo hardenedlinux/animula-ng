@@ -7,6 +7,7 @@
 #   make VOS=boom-um        boom layer simulated in userland (kernel tier + signatures)
 #   make sign-tool          build offline signer (build/sign/animula-sign)
 #   make boomctl            build zero-dependency kmod loader CLI (build/boomctl/boomctl)
+#   make animula-cli        generate GNU Guile device CLI (build/animula-cli)
 #   make test               run the laco corpus on linux and boom-um
 #   make asan / ubsan       sanitizer builds + corpus
 #   make fuzz               libFuzzer target for lef loading + verifier
@@ -97,13 +98,23 @@ SIGN_BIN := build/sign$(SUFFIX)/animula-sign
 SIGN_SRC := core/sig.c core/heap.c vos/linux/vos_linux.c sonicboom-lite/src/blake2s.c tools/animula-sign.c
 SIGN_OBJS := $(patsubst %.c,build/sign$(SUFFIX)/%.o,$(SIGN_SRC))
 
+GUILE    ?= guile
 BOOMCTL_BIN := build/boomctl$(SUFFIX)/boomctl
+ANIMULA_CLI_BIN := build/animula-cli
 
 all: $(BUILD)/animula-vm
 
 sign-tool: $(SIGN_BIN)
 
 boomctl: $(BOOMCTL_BIN)
+
+animula-cli: $(ANIMULA_CLI_BIN)
+
+$(ANIMULA_CLI_BIN): tools/animula-cli.in
+	@mkdir -p $(dir $@)
+	@guile_bin="$$(command -v $(GUILE) | sed 's://*:/:g')"; \
+	  [ -n "$$guile_bin" ] || { echo "error: $(GUILE) not found in PATH" >&2; exit 1; }; \
+	  sed "s|@GUILE@|$$guile_bin|g" $< > $@.tmp && chmod +x $@.tmp && mv $@.tmp $@
 
 $(BUILD)/animula-vm: $(OBJS)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
@@ -453,7 +464,7 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all sign-tool boomctl prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
+.PHONY: all sign-tool boomctl animula-cli prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
         kmod kmod-key release release-help kmod-clean \
         alonzo-bootloader alonzo alonzo-ble flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
         clean hooks format laco-helpers
