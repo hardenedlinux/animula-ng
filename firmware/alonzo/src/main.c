@@ -102,7 +102,7 @@ static bool g_tf_mounted;
 static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
-static volatile uint32_t g_hb_step_ms = 100u;
+static volatile uint32_t g_hb_step_ms = 200u;
 
 /* 100 Hz software-PWM breathing curve (max 4/10 duty = gentle, non-glaring). */
 static const uint8_t g_hb_curve[20]
@@ -459,6 +459,11 @@ static void record_gc_stats (const an_vm *vm)
 #endif
 }
 
+static bool status_is_ok (an_status st)
+{
+  return st == AN_OK || st == AN_HALT;
+}
+
 static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
                                    uint32_t len, uint32_t *gc_out,
                                    char *err_out, size_t err_cap)
@@ -500,7 +505,7 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
 
   st = an_vm_run (&g_vm);
 
-  if (st == AN_HALT && g_vm.result.t != AN_T_NONE)
+  if (status_is_ok (st) && g_vm.result.t != AN_T_NONE)
   {
     static const char prefix[] = "=> ";
     static const char nl[] = "\n";
@@ -619,8 +624,9 @@ static void handle_cmd_run (link_state_t *ls, const alonzo_cmd *cmd)
   if (tf_buf)
     os_free (tf_buf);
 
-  if (st == AN_HALT)
-    link_printf (ls, "(ok (status . halt) (gc . %u))\n", (unsigned int)gc);
+  if (status_is_ok (st))
+    link_printf (ls, "(ok (status . %s) (gc . %u))\n", an_status_name (st),
+                 (unsigned int)gc);
   else
     link_printf (ls, "(error %s \"%s\")\n", an_status_name (st), err);
 }
@@ -988,8 +994,9 @@ static void handle_xfer_end (link_state_t *ls, const alonzo_frame *f)
     err[0] = '\0';
     st = run_lef_for_link (ls, ram, len, &gc, err, sizeof (err));
     os_free (ram);
-    if (st == AN_HALT)
-      link_printf (ls, "(ok (status . halt) (gc . %u))\n", (unsigned int)gc);
+    if (status_is_ok (st))
+      link_printf (ls, "(ok (status . %s) (gc . %u))\n", an_status_name (st),
+                   (unsigned int)gc);
     else
       link_printf (ls, "(error %s \"%s\")\n", an_status_name (st), err);
     ls->reply_framed = saved_framed;
@@ -1238,10 +1245,10 @@ int main (void)
   }
 
   st = run_boot_program ();
-  if (st == AN_HALT)
+  if (status_is_ok (st))
   {
     g_hb_led = &led_green;
-    g_hb_step_ms = 100u; /* ~2.0 s smooth green breathing cycle */
+    g_hb_step_ms = 200u; /* ~4.0 s calm green breathing cycle */
   }
   else
   {

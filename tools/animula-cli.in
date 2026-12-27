@@ -10,6 +10,7 @@
 (use-modules (rnrs bytevectors)
              (ice-9 binary-ports)
              (ice-9 match)
+             (ice-9 pretty-print)
              (ice-9 rdelim)
              (system foreign))
 
@@ -271,6 +272,72 @@
     (put-bytevector (current-output-port) bv)
     (force-output (current-output-port))))
 
+(define (pretty-print-line line)
+  (let* ((n (string-length line))
+         (clean (if (and (> n 0) (char=? (string-ref line (- n 1)) #\return))
+                    (substring line 0 (- n 1))
+                    line))
+         (trimmed (string-trim-spaces clean)))
+    (cond
+     ((and (>= (string-length trimmed) 2)
+           (char=? (string-ref trimmed 0) #\()
+           (char=? (string-ref trimmed (- (string-length trimmed) 1)) #\)))
+      (let ((parsed
+             (catch #t
+               (lambda ()
+                 (call-with-input-string trimmed
+                   (lambda (p)
+                     (let ((obj (read p)))
+                       (if (and (not (eof-object? obj))
+                                (eof-object? (read p)))
+                           (cons #t obj)
+                           #f)))))
+               (lambda (_k . _a) #f))))
+        (if parsed
+            (pretty-print (cdr parsed))
+            (begin
+              (display clean)
+              (newline)))))
+     (else
+      (display clean)
+      (newline))))
+  (force-output (current-output-port)))
+
+(define (pretty-print-text s)
+  (let ((len (string-length s)))
+    (let loop ((start 0))
+      (when (< start len)
+        (let ((nl (string-index s #\newline start)))
+          (if nl
+              (begin
+                (pretty-print-line (substring s start nl))
+                (loop (+ nl 1)))
+              (pretty-print-line (substring s start len))))))))
+
+(define (bv-index-u8 bv target start)
+  (let ((len (bytevector-length bv)))
+    (let loop ((i start))
+      (cond
+       ((>= i len) #f)
+       ((= (bytevector-u8-ref bv i) target) i)
+       (else (loop (+ i 1)))))))
+
+(define (console-buf-push! buf-box chunk)
+  (let ((buf (bv-append (vector-ref buf-box 0) chunk)))
+    (let loop ((start 0))
+      (let ((nl (bv-index-u8 buf #x0A start)))
+        (if nl
+            (begin
+              (pretty-print-line (utf8->string (bv-slice buf start nl)))
+              (loop (+ nl 1)))
+            (vector-set! buf-box 0 (bv-slice buf start (bytevector-length buf))))))))
+
+(define (console-buf-flush! buf-box)
+  (let ((rem (vector-ref buf-box 0)))
+    (when (> (bytevector-length rem) 0)
+      (pretty-print-line (utf8->string rem))
+      (vector-set! buf-box 0 #vu8()))))
+
 (define (configure-serial port-path)
   (let ((rc (status:exit-val
              (system* "stty" "-F" port-path "115200" "raw"
@@ -418,7 +485,8 @@
 
 (define (link-drain-console! l timeout-sec idle-gap)
   (let ((deadline (+ (now-sec) timeout-sec))
-        (dec (link-dec l)))
+        (dec (link-dec l))
+        (out-buf (vector #vu8())))
     (let loop ((got-any #f) (last-rx (now-sec)))
       (let ((rem (- deadline (now-sec))))
         (when (> rem 0.0)
@@ -437,7 +505,7 @@
                                   (match f
                                     ((ftype _seq payload)
                                      (when (= ftype FT-CONSOLE-TX)
-                                       (write-stdout-bv payload)
+                                       (console-buf-push! out-buf payload)
                                        (set! saw #t)))))
                                 frames)
                                (if saw
@@ -451,10 +519,11 @@
                  (lambda (chan bv)
                    (if (= chan BLE-CHAN-TX)
                        (begin
-                         (write-stdout-bv bv)
+                         (console-buf-push! out-buf bv)
                          (loop #t (now-sec)))
                        (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
-                         (loop got-any last-rx)))))))))))))
+                         (loop got-any last-rx)))))))))))
+    (console-buf-flush! out-buf)))
 
 ;; ------------------------------------------------------------------
 ;; High-level operations
@@ -491,22 +560,24 @@
       (bytevector-u32-set! end-bv 0 (crc32-ieee data) (endianness little))
       (link-wait-ack! l (link-send-xfer! l FT-XFER-END end-bv) 10.0))))
 
+(define (compile-scheme-in-dir source-text laco-bin td)
+  (let ((scm-path (string-append td "/eval.scm"))
+        (lef-path (string-append td "/eval.lef")))
+    (call-with-output-file scm-path
+      (lambda (p)
+        (display source-text p)
+        (newline p)))
+    (let ((rc (status:exit-val
+               (system* laco-bin "-o" lef-path scm-path))))
+      (unless (and rc (= rc 0))
+        (error "laco compilation failed" rc))
+      (read-file-bv lef-path))))
+
 (define (compile-scheme-expr expr laco-bin)
   (let ((td (mkdtemp "/tmp/animula-eval-XXXXXX")))
     (dynamic-wind
       (lambda () #f)
-      (lambda ()
-        (let ((scm-path (string-append td "/eval.scm"))
-              (lef-path (string-append td "/eval.lef")))
-          (call-with-output-file scm-path
-            (lambda (p)
-              (display expr p)
-              (newline p)))
-          (let ((rc (status:exit-val
-                     (system* laco-bin "-o" lef-path scm-path))))
-            (unless (and rc (= rc 0))
-              (error "laco compilation failed" rc))
-            (read-file-bv lef-path))))
+      (lambda () (compile-scheme-in-dir expr laco-bin td))
       (lambda ()
         (let ((scm-path (string-append td "/eval.scm"))
               (lef-path (string-append td "/eval.lef")))
@@ -524,8 +595,7 @@
       (when (< rc 0)
         (error (ble-last-error)))
       (let ((s (pointer->string (bytevector->pointer buf))))
-        (display s)
-        (newline)))))
+        (pretty-print-text s)))))
 
 (define (ble-print-info l)
   (let ((buf (make-bytevector 256 0)))
@@ -533,9 +603,11 @@
                        (bytevector->pointer buf)
                        (bytevector-length buf))))
       (when (> n 0)
-        (display "device: ")
-        (write-stdout-bv (bv-slice buf 0 n))
-        (newline)))))
+        (let ((s (string-trim-spaces (utf8->string (bv-slice buf 0 n)))))
+          (display "device: ")
+          (when (and (> (string-length s) 0) (char=? (string-ref s 0) #\())
+            (newline))
+          (pretty-print-text s))))))
 
 (define (string-prefix? pfx s)
   (let ((pl (string-length pfx)))
@@ -566,88 +638,226 @@
         (values (substring t 0 sp) (string-trim-spaces (substring t sp len)))
         (values t ""))))
 
-(define (ble-repl! l laco-bin)
-  (ble-print-info l)
-  (display "connected over BLE. Shortcuts: :eval <expr>, :upload <file.lef>, :run-ram <file.lef>, :stage <file>, :quit\n")
-  (display "animula-ble> ")
-  (force-output)
-  (let loop ()
-    (call-with-values (lambda () (ble-poll-once! l 50))
-      (lambda (chan bv)
-        (when (= chan BLE-CHAN-TX)
-          (write-stdout-bv bv))))
-    (if (select-read? (current-input-port) 0.0)
-        (let ((line (read-line (current-input-port))))
-          (cond
-           ((eof-object? line)
-            (newline)
-            #t)
-           (else
-            (let ((trimmed (string-trim-spaces line)))
+;; ------------------------------------------------------------------
+;; Readline & unified interactive REPL (USB CDC ACM + BLE)
+;; ------------------------------------------------------------------
+
+(define (get-readline-api)
+  (if (not (isatty? (current-input-port)))
+      #f
+      (catch #t
+        (lambda ()
+          (let ((m (resolve-interface '(ice-9 readline))))
+            `((readline . ,(module-ref m 'readline))
+              (add-history . ,(module-ref m 'add-history))
+              (read-history . ,(module-ref m 'read-history))
+              (write-history . ,(module-ref m 'write-history)))))
+        (lambda (_k . _a) #f))))
+
+(define (sexp-complete? s)
+  (let ((len (string-length s)))
+    (let loop ((i 0) (depth 0) (in-str #f) (esc #f) (in-comment #f))
+      (if (>= i len)
+          (and (not in-str) (<= depth 0))
+          (let ((c (string-ref s i)))
+            (cond
+             (in-comment
+              (loop (+ i 1) depth #f #f (not (char=? c #\newline))))
+             (in-str
               (cond
-               ((or (string=? trimmed ":quit") (string=? trimmed ":q"))
-                #t)
-               ((string=? trimmed "")
-                (display "animula-ble> ")
-                (force-output)
-                (loop))
-               ((string-prefix? ":eval " trimmed)
-                (catch #t
-                  (lambda ()
-                    (let* ((expr (substring trimmed 6))
-                           (data (compile-scheme-expr expr laco-bin)))
-                      (do-transfer! l KIND-LEF-RAM data "")
-                      (link-drain-console! l 5.0 0.25)))
-                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
-                (display "animula-ble> ")
-                (force-output)
-                (loop))
-               ((string-prefix? ":upload " trimmed)
-                (catch #t
-                  (lambda ()
-                    (call-with-values (lambda () (split-first-word (substring trimmed 8)))
-                      (lambda (file name)
-                        (let ((data (read-file-bv file))
-                              (target (if (string=? name "") (basename file) name)))
-                          (do-transfer! l KIND-LEF-SD data target)
-                          (format #t "uploaded ~a bytes -> /SD:/~a~%"
-                                  (bytevector-length data) target)))))
-                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
-                (display "animula-ble> ")
-                (force-output)
-                (loop))
-               ((string-prefix? ":run-ram " trimmed)
-                (catch #t
-                  (lambda ()
-                    (let* ((file (string-trim-spaces (substring trimmed 9)))
-                           (data (read-file-bv file)))
-                      (do-transfer! l KIND-LEF-RAM data "")
-                      (link-drain-console! l 5.0 0.25)))
-                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
-                (display "animula-ble> ")
-                (force-output)
-                (loop))
-               ((string-prefix? ":stage " trimmed)
-                (catch #t
-                  (lambda ()
-                    (call-with-values (lambda () (split-first-word (substring trimmed 7)))
-                      (lambda (file name)
-                        (let ((data (read-file-bv file))
-                              (target (if (string=? name "") (basename file) name)))
-                          (do-transfer! l KIND-STAGE data target)
-                          (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
-                                  (bytevector-length data) target)))))
-                  (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
-                (display "animula-ble> ")
-                (force-output)
-                (loop))
-               (else
-                (link-send-console! l (string-append trimmed "\n"))
-                (link-drain-console! l 2.5 0.2)
-                (display "animula-ble> ")
-                (force-output)
-                (loop)))))))
-        (loop))))
+               (esc (loop (+ i 1) depth #t #f #f))
+               ((char=? c #\\) (loop (+ i 1) depth #t #t #f))
+               ((char=? c #\") (loop (+ i 1) depth #f #f #f))
+               (else (loop (+ i 1) depth #t #f #f))))
+             ((char=? c #\;)
+              (loop (+ i 1) depth #f #f #t))
+             ((char=? c #\")
+              (loop (+ i 1) depth #t #f #f))
+             ((char=? c #\()
+              (loop (+ i 1) (+ depth 1) #f #f #f))
+             ((char=? c #\))
+              (loop (+ i 1) (- depth 1) #f #f #f))
+             (else
+              (loop (+ i 1) depth #f #f #f))))))))
+
+(define (try-read-single-sexp s)
+  (catch #t
+    (lambda ()
+      (call-with-input-string s
+        (lambda (p)
+          (let ((obj (read p)))
+            (if (and (not (eof-object? obj))
+                     (eof-object? (read p)))
+                (cons #t obj)
+                #f)))))
+    (lambda (_k . _a) #f)))
+
+(define %device-listener-commands
+  '(help ls run boot rm info gc gc-stats led reset))
+
+(define (device-listener-sexp? s)
+  (let ((t (string-trim-spaces s)))
+    (cond
+     ((= (string-length t) 0) #f)
+     ((char=? (string-ref t 0) #\,) #t)
+     (else
+      (let ((parsed (try-read-single-sexp t)))
+        (and parsed
+             (pair? (cdr parsed))
+             (memq (cadr parsed) %device-listener-commands)
+             #t))))))
+
+(define (define-form? s)
+  (let* ((t (string-trim-spaces s))
+         (parsed (try-read-single-sexp t)))
+    (and parsed
+         (pair? (cdr parsed))
+         (eq? (cadr parsed) 'define))))
+
+(define (repl-read-form rl-api prompt cont-prompt)
+  (let ((read-fn (if rl-api
+                     (assq-ref rl-api 'readline)
+                     (lambda (p)
+                       (display p)
+                       (force-output)
+                       (read-line (current-input-port))))))
+    (let loop ((acc #f))
+      (let ((line (read-fn (if acc cont-prompt prompt))))
+        (if (eof-object? line)
+            (if acc acc line)
+            (let ((next (if acc (string-append acc "\n" line) line)))
+              (if (or (string=? (string-trim-spaces next) "")
+                      (let ((t (string-trim-spaces next)))
+                        (and (> (string-length t) 0)
+                             (or (char=? (string-ref t 0) #\:)
+                                 (char=? (string-ref t 0) #\,))))
+                      (sexp-complete? next))
+                  next
+                  (loop next))))))))
+
+(define (animula-repl! l laco-bin)
+  (let* ((rl-api (get-readline-api))
+         (home (getenv "HOME"))
+         (hist-file (and rl-api home (> (string-length home) 0)
+                         (string-append home "/.animula_history")))
+         (prompt (if (eq? (link-kind l) 'ble) "animula-ble> " "animula> "))
+         (cont-prompt "  ... ")
+         (td (mkdtemp "/tmp/animula-repl-XXXXXX"))
+         (session-defs '()))
+    (when hist-file
+      (catch #t
+        (lambda () ((assq-ref rl-api 'read-history) hist-file))
+        (lambda (_k . _a) #f)))
+    (when (eq? (link-kind l) 'ble)
+      (ble-print-info l))
+    (format #t "animula-cli REPL (~a). Scheme exprs auto-compile with laco & run in RAM (define persists in session).~%"
+            (link-kind l))
+    (display "Listener: ,info / (info) / ,ls / ,led ... | Host: :defs, :clear, :upload, :run-ram, :stage, :flash, :quit\n")
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (let loop ()
+          (let ((raw (repl-read-form rl-api prompt cont-prompt)))
+            (cond
+             ((eof-object? raw)
+              (newline)
+              #t)
+             (else
+              (let ((trimmed (string-trim-spaces raw)))
+                (when (and rl-api (> (string-length trimmed) 0))
+                  ((assq-ref rl-api 'add-history) trimmed))
+                (cond
+                 ((string=? trimmed "")
+                  (loop))
+                 ((or (string=? trimmed ":quit") (string=? trimmed ":q")
+                      (string=? trimmed ",quit") (string=? trimmed ",q"))
+                  #t)
+                 ((or (string=? trimmed ":defs") (string=? trimmed ",defs"))
+                  (if (null? session-defs)
+                      (display "(none)\n")
+                      (for-each pretty-print-line session-defs))
+                  (loop))
+                 ((or (string=? trimmed ":clear") (string=? trimmed ",clear"))
+                  (set! session-defs '())
+                  (pretty-print-line "(ok (defs . cleared))")
+                  (loop))
+                 ((string-prefix? ":upload " trimmed)
+                  (catch #t
+                    (lambda ()
+                      (call-with-values (lambda () (split-first-word (substring trimmed 8)))
+                        (lambda (file name)
+                          (let ((data (read-file-bv file))
+                                (target (if (string=? name "") (basename file) name)))
+                            (do-transfer! l KIND-LEF-SD data target)
+                            (format #t "uploaded ~a bytes -> /SD:/~a~%"
+                                    (bytevector-length data) target)))))
+                    (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                  (loop))
+                 ((string-prefix? ":run-ram " trimmed)
+                  (catch #t
+                    (lambda ()
+                      (let* ((file (string-trim-spaces (substring trimmed 9)))
+                             (data (read-file-bv file)))
+                        (do-transfer! l KIND-LEF-RAM data "")
+                        (link-drain-console! l 5.0 0.25)))
+                    (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                  (loop))
+                 ((string-prefix? ":stage " trimmed)
+                  (catch #t
+                    (lambda ()
+                      (call-with-values (lambda () (split-first-word (substring trimmed 7)))
+                        (lambda (file name)
+                          (let ((data (read-file-bv file))
+                                (target (if (string=? name "") (basename file) name)))
+                            (do-transfer! l KIND-STAGE data target)
+                            (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
+                                    (bytevector-length data) target)))))
+                    (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                  (loop))
+                 ((string-prefix? ":flash " trimmed)
+                  (catch #t
+                    (lambda ()
+                      (call-with-values (lambda () (split-first-word (substring trimmed 7)))
+                        (lambda (file name)
+                          (let ((data (read-file-bv file))
+                                (target (if (string=? name "") (basename file) name)))
+                            (do-transfer! l KIND-STAGE data target)
+                            (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
+                                    (bytevector-length data) target)
+                            (link-send-console! l "(reset)\n")
+                            (link-drain-console! l 2.0 0.2)))))
+                    (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                  (loop))
+                 ((device-listener-sexp? trimmed)
+                  (catch #t
+                    (lambda ()
+                      (link-send-console! l (string-append trimmed "\n"))
+                      (link-drain-console! l 3.0 0.25))
+                    (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                  (loop))
+                 (else
+                  (let ((ok? #f))
+                    (catch #t
+                      (lambda ()
+                        (let* ((src (string-join (append session-defs (list trimmed)) "\n"))
+                               (data (compile-scheme-in-dir src laco-bin td)))
+                          (do-transfer! l KIND-LEF-RAM data "")
+                          (link-drain-console! l 5.0 0.25)
+                          (set! ok? #t)))
+                      (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                    (when (and ok? (define-form? trimmed))
+                      (set! session-defs (append session-defs (list trimmed)))))
+                  (loop)))))))))
+      (lambda ()
+        (when hist-file
+          (catch #t
+            (lambda () ((assq-ref rl-api 'write-history) hist-file))
+            (lambda (_k . _a) #f)))
+        (let ((scm-path (string-append td "/eval.scm"))
+              (lef-path (string-append td "/eval.lef")))
+          (when (file-exists? scm-path) (delete-file scm-path))
+          (when (file-exists? lef-path) (delete-file lef-path))
+          (when (file-exists? td) (rmdir td)))))))
 
 ;; ------------------------------------------------------------------
 ;; Self-test & CLI
@@ -688,6 +898,33 @@
     (call-with-values (lambda () (decoder-feed! dec pkt))
       (lambda (frames _plain)
         (assert-eq "bad-crc-dropped" '() frames))))
+  (let ((pp-alist
+         (with-output-to-string
+           (lambda ()
+             (pretty-print-line
+              "((board . alonzo) (mcu . stm32f411) (gc . obg-ng) (pool-kb . 64))"))))
+        (pp-plain
+         (with-output-to-string
+           (lambda ()
+             (pretty-print-line "Hello from animula-ng on Alonzo!")))))
+    (assert-eq "pretty-print-alist-parsed"
+               '((board . alonzo) (mcu . stm32f411) (gc . obg-ng) (pool-kb . 64))
+               (call-with-input-string pp-alist read))
+    (assert-eq "pretty-print-plain-verbatim"
+               "Hello from animula-ng on Alonzo!\n"
+               pp-plain))
+  (assert-eq "sexp-complete-simple" #t (sexp-complete? "(+ 1 2)"))
+  (assert-eq "sexp-complete-unclosed" #f (sexp-complete? "(define (f x)\n  (+ x 1)"))
+  (assert-eq "sexp-complete-str-paren" #t (sexp-complete? "(display \"(\")"))
+  (assert-eq "sexp-complete-str-unclosed" #f (sexp-complete? "(display \"hi)"))
+  (assert-eq "sexp-complete-comment" #t (sexp-complete? "(+ 1 ; (\n 2)"))
+  (assert-eq "listener-comma" #t (device-listener-sexp? ",info"))
+  (assert-eq "listener-info" #t (device-listener-sexp? "(info)"))
+  (assert-eq "listener-led" #t (device-listener-sexp? "(led 'green #t)"))
+  (assert-eq "listener-scheme-expr" #f (device-listener-sexp? "(+ 20 22)"))
+  (assert-eq "define-form-yes" #t (define-form? "(define x 42)"))
+  (assert-eq "define-form-fn" #t (define-form? "(define (sq x) (* x x))"))
+  (assert-eq "define-form-no" #f (define-form? "(+ 20 22)"))
   (when (ble-lib-available?)
     (ensure-ble-procs))
   (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
@@ -714,6 +951,7 @@
     "  disconnect [ADDR]      Disconnect from BLE device\n"
     "\n"
     "Device Commands (work over USB serial or with --ble):\n"
+    "  repl                   Interactive readline REPL (auto-compiles with laco)\n"
     "  cmd <sexp>             Send a Lisp Listener command (e.g. '(info)')\n"
     "  upload <file.lef> [--name NAME]\n"
     "                         Upload .lef persistently to /SD:\n"
@@ -749,6 +987,8 @@
 
 (define (run-device-cmd! l laco-bin cmd-args)
   (match cmd-args
+    (("repl")
+     (animula-repl! l laco-bin))
     (("cmd" expr)
      (link-send-console! l (string-append expr "\n"))
      (link-drain-console! l 3.0 0.25))
@@ -826,14 +1066,14 @@
            (let ((l (open-ble-link addr (inexact->exact (floor (* to-sec 1000))))))
              (dynamic-wind
                (lambda () #f)
-               (lambda () (ble-repl! l laco-bin))
+               (lambda () (animula-repl! l laco-bin))
                (lambda () (link-close! l)))))
           (("connect" target-addr)
            (let ((l (open-ble-link target-addr
                                    (inexact->exact (floor (* to-sec 1000))))))
              (dynamic-wind
                (lambda () #f)
-               (lambda () (ble-repl! l laco-bin))
+               (lambda () (animula-repl! l laco-bin))
                (lambda () (link-close! l)))))
           (_
            (let ((l (if use-ble
