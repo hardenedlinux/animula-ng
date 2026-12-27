@@ -133,16 +133,16 @@
 };
 
 &spi1 {
-	pinctrl-0 = <&spi1_nss_pa4 &spi1_sck_pa5
-		     &spi1_miso_pa6 &spi1_mosi_pa7>;
+	pinctrl-0 = <&spi1_sck_pa5 &spi1_miso_pa6 &spi1_mosi_pa7>;
 	pinctrl-names = "default";
+	cs-gpios = <&gpioa 4 GPIO_ACTIVE_LOW>;
 	status = "okay";
 
 	sdhc0: sdhc@0 {
 		compatible = "zephyr,sdhc-spi-slot";
 		reg = <0>;
-		spi-max-frequency = <24000000>;
-		cd-gpios = <&gpiob 0 GPIO_ACTIVE_HIGH>; /* J3.5 DETECT (U1.18, R15 pull-down) */
+		spi-max-frequency = <12000000>;
+		/* Omit cd-gpios: R15 pulls PB0 to GND; probe card directly over SPI1. */
 		status = "okay";
 
 		mmc {
