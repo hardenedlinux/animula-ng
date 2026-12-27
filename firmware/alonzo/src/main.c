@@ -106,6 +106,7 @@ static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
 static const struct gpio_dt_spec *g_hb_led2;
+static volatile uint8_t g_hb_led2_div = 1u;
 static volatile uint32_t g_hb_step_ticks = 250u;
 
 /*
@@ -134,10 +135,12 @@ static void hb_timer_cb (struct k_timer *timer)
 
   duty = g_hb_curve[g_hb_step];
   {
-    int level = (g_hb_pwm_tick < duty) ? 1 : 0;
-    (void)gpio_pin_set_dt (g_hb_led, level);
+    (void)gpio_pin_set_dt (g_hb_led, (g_hb_pwm_tick < duty) ? 1 : 0);
     if (g_hb_led2 && gpio_is_ready_dt (g_hb_led2))
-      (void)gpio_pin_set_dt (g_hb_led2, level);
+    {
+      uint8_t div = (g_hb_led2_div == 0u) ? 1u : g_hb_led2_div;
+      (void)gpio_pin_set_dt (g_hb_led2, (g_hb_pwm_tick < (duty / div)) ? 1 : 0);
+    }
   }
 
   g_hb_pwm_tick++;
@@ -182,6 +185,8 @@ static void set_hb_mode (const struct gpio_dt_spec *l1,
     (void)gpio_pin_set_dt (&led_blue, 0);
   g_hb_led = l1;
   g_hb_led2 = l2;
+  /* Green diode is ~3x brighter than red; scale down for warm amber mix. */
+  g_hb_led2_div = (l1 == &led_red && l2 == &led_green) ? 3u : 1u;
   g_hb_step_ticks = step_ticks;
   g_hb_override = false;
 }

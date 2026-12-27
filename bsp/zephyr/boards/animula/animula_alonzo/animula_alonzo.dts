@@ -152,7 +152,7 @@
 	sdhc0: sdhc@0 {
 		compatible = "zephyr,sdhc-spi-slot";
 		reg = <0>;
-		spi-max-frequency = <12000000>;
+		spi-max-frequency = <24000000>;
 		/* Omit cd-gpios: R15 pulls PB0 to GND; probe card directly over SPI1. */
 		status = "okay";
 

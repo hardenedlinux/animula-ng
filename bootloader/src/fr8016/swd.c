@@ -116,19 +116,19 @@ static void swd_write_bits (uint32_t value, uint32_t count)
   }
 }
 
-/* Clock in 'count' bits, LSB first (host samples on each rising edge). */
+/* Clock in 'count' bits, LSB first (host samples before each rising edge). */
 static uint32_t swd_read_bits (uint32_t count)
 {
   uint32_t value = 0;
 
   for (uint32_t i = 0; i < count; i++)
   {
-    swclk_set (1);
-    swd_delay ();
     if (swdio_get ())
     {
       value |= 1u << i;
     }
+    swclk_set (1);
+    swd_delay ();
     swclk_set (0);
     swd_delay ();
   }
@@ -212,12 +212,11 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
 
   if (rnw)
   {
-    /* Read: target drives 32 data bits + 1 parity bit immediately after ACK. */
+    /* Read: target drives 32 data bits + 1 parity bit immediately after ACK.
+     * The final clock edge of the parity bit is the target->host turnaround. */
     *data = swd_read_bits (32);
     uint32_t parity = swd_read_bits (1);
 
-    /* Trailing turnaround while SWDIO is released, then host takes it back. */
-    swd_turnaround ();
     rc = swdio_dir_output ();
     if (rc != 0)
     {
@@ -234,8 +233,7 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
   }
   else
   {
-    /* Write: turnaround while SWDIO is released, then host drives data. */
-    swd_turnaround ();
+    /* Write: final clock edge of ACK[2] is the target->host turnaround. */
     rc = swdio_dir_output ();
     if (rc != 0)
     {
