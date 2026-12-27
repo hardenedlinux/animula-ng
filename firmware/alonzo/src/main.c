@@ -107,20 +107,19 @@ static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
 static const struct gpio_dt_spec *g_hb_led2;
 static volatile uint8_t g_hb_led2_div = 1u;
-static volatile uint32_t g_hb_step_ticks = 250u;
+static volatile uint32_t g_hb_step_ticks = 125u;
 
 /*
- * 125 Hz software-PWM breathing LED driven at 200 us tick (5 kHz).
- * 40 PWM levels per cycle, 80-step gamma-corrected curve (max 16/40 = 40%
+ * 100 Hz software-PWM breathing LED driven at 400 us tick (2.5 kHz).
+ * 25 PWM levels per cycle, 80-step gamma-corrected curve (max 10/25 = 40%
  * duty).
  */
-#define HB_PWM_LEVELS 40u
+#define HB_PWM_LEVELS 25u
 static const uint8_t g_hb_curve[80]
-  = {0,  0,  0,  0,  1,  1,  1,  2,  2,  3,  3,  4,  5,  5,  6,  7,
-     8,  9,  10, 11, 12, 13, 14, 14, 15, 15, 16, 16, 16, 16, 16, 15,
-     15, 14, 14, 13, 12, 11, 10, 9,  8,  7,  6,  5,  5,  4,  3,  3,
-     2,  2,  1,  1,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,
-     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0};
+  = {0, 0, 0, 0, 1, 1,  1,  1,  2,  2,  2,  3, 3, 3, 4, 4, 5, 5, 6, 7,
+     7, 8, 8, 9, 9, 10, 10, 10, 10, 10, 10, 9, 9, 8, 8, 7, 7, 6, 5, 5,
+     4, 4, 3, 3, 3, 2,  2,  2,  1,  1,  1,  1, 0, 0, 0, 0, 0, 0, 0, 0,
+     0, 0, 0, 0, 0, 0,  0,  0,  0,  0,  0,  0, 0, 0, 0, 0, 0, 0, 0, 0};
 static uint32_t g_hb_pwm_tick;
 static uint32_t g_hb_step_acc;
 static uint32_t g_hb_step;
@@ -938,7 +937,7 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
       return;
     }
     /* Amber breathing (red + green) keeps blue reserved for BLE. */
-    set_hb_mode (&led_red, &led_green, 250u);
+    set_hb_mode (&led_red, &led_green, 125u);
   }
   else
   {
@@ -950,7 +949,7 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
       link_printf (ls, "(error io \"usb-disk disable failed (%d)\")\n", rc);
       return;
     }
-    set_hb_mode (&led_green, NULL, 250u);
+    set_hb_mode (&led_green, NULL, 125u);
   }
 }
 
@@ -1508,8 +1507,9 @@ int main (void)
   g_xfer.crc32 = 0xFFFFFFFFu;
 
   board_io_init ();
-  g_hb_override = true;
-  k_timer_start (&g_hb_timer, K_USEC (200), K_USEC (200));
+  /* Instant green LED feedback during USB enumeration (zero timer IRQ load). */
+  if (gpio_is_ready_dt (&led_green))
+    (void)gpio_pin_set_dt (&led_green, 1);
   k_msleep (5);
 
   /* Hold SW3 (BTN_0 / PA1) at boot to enter USB Disk Mode (amber breathing,
@@ -1523,16 +1523,13 @@ int main (void)
     drc = disk_access_init ("SD");
     urc = (drc == 0) ? alonzo_usb_set_disk_mode (true) : drc;
     if (urc == 0)
-      set_hb_mode (&led_red, &led_green, 250u); /* ~4.0 s amber breathing */
+      set_hb_mode (&led_red, &led_green, 125u); /* ~4.0 s amber breathing */
     else
-      set_hb_mode (&led_red, NULL, 60u); /* ~0.96 s smooth red pulse */
+      set_hb_mode (&led_red, NULL, 30u); /* ~0.96 s smooth red pulse */
     printk ("animula: usb-disk boot mode status=%d\n", urc);
   }
   else
   {
-    /* Start smooth green breathing immediately so power-on never looks dead. */
-    set_hb_mode (&led_green, NULL, 250u);
-
     /* Give a host terminal up to 0.5s to assert DTR; start breathing fast. */
     for (wait_i = 0; wait_i < 5; wait_i++)
     {
@@ -1546,11 +1543,14 @@ int main (void)
     }
 
     st = run_boot_program ();
-    if (!status_is_ok (st))
-      set_hb_mode (&led_red, NULL, 60u); /* ~0.96 s smooth red pulse */
+    if (status_is_ok (st))
+      set_hb_mode (&led_green, NULL, 125u); /* ~4.0 s smooth green breathing */
+    else
+      set_hb_mode (&led_red, NULL, 30u); /* ~0.96 s smooth red pulse */
   }
 
   link_prompt (&g_links[LINK_USB]);
+  k_timer_start (&g_hb_timer, K_USEC (400), K_USEC (400));
 
   while (1)
   {
