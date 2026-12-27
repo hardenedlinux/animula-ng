@@ -212,11 +212,11 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
 
   if (rnw)
   {
-    /* Read: target drives 32 data bits + 1 parity bit immediately after ACK.
-     * The final clock edge of the parity bit is the target->host turnaround. */
+    /* Read: 8 req + 1 Trn + 3 ACK + 32 data + 1 parity + 1 Trn = 46 clocks. */
     *data = swd_read_bits (32);
     uint32_t parity = swd_read_bits (1);
 
+    swd_turnaround ();
     rc = swdio_dir_output ();
     if (rc != 0)
     {
@@ -233,7 +233,8 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
   }
   else
   {
-    /* Write: final clock edge of ACK[2] is the target->host turnaround. */
+    /* Write: 8 req + 1 Trn + 3 ACK + 1 Trn + 32 data + 1 parity = 46 clocks. */
+    swd_turnaround ();
     rc = swdio_dir_output ();
     if (rc != 0)
     {
