@@ -24,18 +24,19 @@
 	leds {
 		compatible = "gpio-leds";
 
-		/* Verified from alonzo.xml: D2..D5 pin 1 (K) -> GND, pin 2 (A) -> R -> MCU. */
+		/* Verified from manufactured alonzo.kicad_pcb: common-anode D6 (RGB,
+		 * D6.2 = VCC) and D5 (White, D5.2 = VCC) are all active-low. */
 		led_0: led_0 {
-			gpios = <&gpioc 13 GPIO_ACTIVE_HIGH>; /* D2 LED_Red   (U1.2) */
+			gpios = <&gpioc 15 GPIO_ACTIVE_LOW>; /* D6 Red   (U1.4, /LED_0 -> R9 -> D6.1) */
 		};
 		led_1: led_1 {
-			gpios = <&gpioc 14 GPIO_ACTIVE_HIGH>; /* D3 LED_Green (U1.3) */
+			gpios = <&gpioc 14 GPIO_ACTIVE_LOW>; /* D6 Green (U1.3, /LED_1 -> R10 -> D6.4) */
 		};
 		led_2: led_2 {
-			gpios = <&gpioc 15 GPIO_ACTIVE_HIGH>; /* D4 LED_Blue  (U1.4) */
+			gpios = <&gpioc 13 GPIO_ACTIVE_LOW>; /* D6 Blue  (U1.2, /LED_2 -> R11 -> D6.3) */
 		};
 		led_3: led_3 {
-			gpios = <&gpioa 15 GPIO_ACTIVE_HIGH>; /* D5 LED_White (U1.38) */
+			gpios = <&gpioa 15 GPIO_ACTIVE_LOW>; /* D5 White (U1.38, /LED_3 -> R16 -> D5.1) */
 		};
 	};
 
