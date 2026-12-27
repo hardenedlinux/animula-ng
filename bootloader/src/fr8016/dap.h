@@ -28,6 +28,8 @@
 #define DP_ABORT_DAPABORT (1u << 0)
 #define DP_ABORT_STKCMPCLR (1u << 1)
 #define DP_ABORT_STKERRCLR (1u << 2)
+#define DP_ABORT_WDERRCLR (1u << 3)
+#define DP_ABORT_ORUNERRCLR (1u << 4)
 
 /* AP register offsets (low 2 address bits; bank comes from SELECT.APBANKSEL).
  */
@@ -39,10 +41,14 @@
 #define AP_IDR_REG 0x0cu
 #define AP_IDR_BANK 0x0fu
 
-/* MEM-AP CSW: 32-bit word, single address increment. */
+/* MEM-AP CSW: DbgSwEnable + HPROT[1:0] privileged data + single inc + 32-bit.
+ */
 #define CSW_SIZE_32 (0x2u)
 #define CSW_ADDRINC_SINGLE (0x1u << 4)
-#define CSW_WORD (CSW_SIZE_32 | CSW_ADDRINC_SINGLE)
+#define CSW_HPROT_PRIV_DATA (0x3u << 24)
+#define CSW_DBGSWENABLE (1u << 29)
+#define CSW_WORD \
+  (CSW_DBGSWENABLE | CSW_HPROT_PRIV_DATA | CSW_ADDRINC_SINGLE | CSW_SIZE_32)
 
 /*
  * Power up the debug + system domains and select the MEM-AP (bank 0).

@@ -62,7 +62,9 @@ int dap_select (uint8_t apsel, uint8_t apbanksel)
 
 int dap_clear_errors (void)
 {
-  return swd_write_dp (SWD_DP_ABORT, DP_ABORT_STKERRCLR | DP_ABORT_STKCMPCLR);
+  return swd_write_dp (SWD_DP_ABORT, DP_ABORT_STKCMPCLR | DP_ABORT_STKERRCLR
+                                       | DP_ABORT_WDERRCLR
+                                       | DP_ABORT_ORUNERRCLR);
 }
 
 int dap_init (void)

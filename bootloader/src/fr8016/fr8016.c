@@ -249,17 +249,19 @@ static int fr_restore_usart2 (void)
 /*
  * Attach: full SWD line reset, power up the DAP and halt the FR8016HA core.
  */
-static int fr_attach (void)
+static int fr_attach (const char **stage_out)
 {
   uint32_t dpidr = 0u;
   int rc;
 
+  *stage_out = "attach_reset";
   rc = swd_line_reset ();
   if (rc != 0)
   {
     return rc;
   }
   /* ARM ADI v5.2 B4.3.3: DPIDR read is mandatory after every line reset. */
+  *stage_out = "attach_dpidr";
   rc = swd_read_idcode (&dpidr);
   if (rc != 0)
   {
@@ -268,11 +270,13 @@ static int fr_attach (void)
   printk ("fr8016: DPIDR = 0x%08x\n", dpidr);
   g_fr_dpidr = dpidr;
   (void)dap_clear_errors ();
+  *stage_out = "attach_dap_init";
   rc = dap_init ();
   if (rc != 0)
   {
     return rc;
   }
+  *stage_out = "attach_cm_halt";
   return cm_halt ();
 }
 
@@ -526,6 +530,13 @@ int fr8016_update (const char *ble_path, const char *flm_path)
   int rc;
 
   g_fr_dpidr = 0u;
+  for (int i = 0; i < 2; i++)
+  {
+    led_set (ALONZO_LED_RED, true);
+    k_msleep (80);
+    led_set (ALONZO_LED_RED, false);
+    k_msleep (80);
+  }
   led_set (ALONZO_LED_RED, true);
   fs_file_t_init (&file);
 
@@ -549,10 +560,10 @@ int fr8016_update (const char *ble_path, const char *flm_path)
 
   /* 3. SWD attach: line reset -> DAP -> halt the FR8016HA. */
   stage = "attach";
-  rc = fr_attach ();
+  rc = fr_attach (&stage);
   if (rc != 0)
   {
-    printk ("fr8016: attach failed (%d)\n", rc);
+    printk ("fr8016: attach failed (%s: %d)\n", stage, rc);
     goto out_restore;
   }
 
@@ -564,6 +575,7 @@ int fr8016_update (const char *ble_path, const char *flm_path)
     printk ("fr8016: FR RAM window too small (%d)\n", rc);
     goto out_restore;
   }
+  led_toggle (ALONZO_LED_RED);
   stage = "flm_load";
   rc = flm_load (&img, code, data, &work.rt);
   if (rc != 0)
