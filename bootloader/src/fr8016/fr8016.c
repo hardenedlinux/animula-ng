@@ -248,6 +248,7 @@ static int fr_restore_usart2 (void)
  */
 static int fr_attach (void)
 {
+  uint32_t dpidr = 0u;
   int rc;
 
   rc = swd_line_reset ();
@@ -255,6 +256,14 @@ static int fr_attach (void)
   {
     return rc;
   }
+  /* ARM ADI v5.2 B4.3.3: DPIDR read is mandatory after every line reset. */
+  rc = swd_read_idcode (&dpidr);
+  if (rc != 0)
+  {
+    return rc;
+  }
+  printk ("fr8016: DPIDR = 0x%08x\n", dpidr);
+  (void)dap_clear_errors ();
   rc = dap_init ();
   if (rc != 0)
   {

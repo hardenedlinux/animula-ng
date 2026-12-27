@@ -109,6 +109,7 @@ static void swd_write_bits (uint32_t value, uint32_t count)
   for (uint32_t i = 0; i < count; i++)
   {
     swdio_set ((int)((value >> i) & 1u));
+    swd_delay ();
     swclk_set (1);
     swd_delay ();
     swclk_set (0);
@@ -155,13 +156,13 @@ static int swd_parity32 (uint32_t value)
 /*
  * Build the 8-bit SWD request (transmitted LSB first):
  *   bit0 start=1, bit1 APnDP, bit2 RnW, bit3 A2, bit4 A3,
- *   bit5 parity (odd over bits 1..4), bit6 stop=0, bit7 park=1
+ *   bit5 parity (even over bits 1..4), bit6 stop=0, bit7 park=1
  */
 static uint32_t swd_build_request (bool apndp, bool rnw, uint8_t addr)
 {
   uint8_t a2 = (addr >> 2u) & 1u;
   uint8_t a3 = (addr >> 3u) & 1u;
-  uint8_t parity = (apndp ^ rnw ^ a2 ^ a3) ^ 1u;
+  uint8_t parity = (uint8_t)((apndp ? 1u : 0u) ^ (rnw ? 1u : 0u) ^ a2 ^ a3);
 
   return 1u | ((uint32_t)apndp << 1u) | ((uint32_t)rnw << 2u)
          | ((uint32_t)a2 << 3u) | ((uint32_t)a3 << 4u)
@@ -212,18 +213,20 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
 
   if (rnw)
   {
-    /* Read: target drives data; keep SWDIO released. */
-    swd_turnaround ();
+    /* Read: target drives 32 data bits + 1 parity bit immediately after ACK. */
     *data = swd_read_bits (32);
     uint32_t parity = swd_read_bits (1);
 
-    /* Trailing turnaround: host takes the line back. */
+    /* Trailing turnaround while SWDIO is released, then host takes it back. */
+    swd_turnaround ();
     rc = swdio_dir_output ();
     if (rc != 0)
     {
       return rc;
     }
-    swd_turnaround ();
+    swdio_set (0);
+    swclk_cycle ();
+    swclk_cycle ();
 
     if (swd_parity32 (*data) != (int)(parity & 1u))
     {
@@ -232,17 +235,19 @@ static int swd_transaction (bool apndp, bool rnw, uint8_t addr, uint32_t *data)
   }
   else
   {
-    /* Write: host drives data. */
+    /* Write: turnaround while SWDIO is released, then host drives data. */
+    swd_turnaround ();
     rc = swdio_dir_output ();
     if (rc != 0)
     {
       return rc;
     }
-    swd_turnaround ();
     swd_write_bits (*data, 32);
     swd_write_bits ((uint32_t)swd_parity32 (*data), 1);
-    /* Leave SWDIO low (idle) for the next request. */
+    /* Leave SWDIO low (idle) with trailing idle clocks. */
     swdio_set (0);
+    swclk_cycle ();
+    swclk_cycle ();
   }
 
   return 0;
