@@ -204,18 +204,38 @@ static void ble_rx_isr (const struct device *dev, void *user_data)
 {
   ARG_UNUSED (user_data);
 
-  uart_irq_update (dev);
-  if (uart_irq_is_pending (dev) > 0 && uart_irq_rx_ready (dev) > 0)
+  while (uart_irq_update (dev) > 0 && uart_irq_is_pending (dev) > 0)
   {
-    uint8_t tmp[32];
-    int n;
-
-    do
+    if (uart_irq_rx_ready (dev) > 0)
     {
-      n = uart_fifo_read (dev, tmp, sizeof (tmp));
-      if (n > 0)
-        (void)ring_buf_put (&ble_rx_rb, tmp, (uint32_t)n);
-    } while (n == (int)sizeof (tmp));
+      uint8_t tmp[32];
+      int n;
+
+      do
+      {
+        n = uart_fifo_read (dev, tmp, sizeof (tmp));
+        if (n > 0)
+          (void)ring_buf_put (&ble_rx_rb, tmp, (uint32_t)n);
+      } while (n == (int)sizeof (tmp));
+    }
+    else
+    {
+      /* Always clear ORE/FE/NE/PE so STM32F4 USART2 cannot storm IRQs. */
+      (void)uart_err_check (dev);
+      break;
+    }
+  }
+}
+
+static void ble_uart_enable_rx (void)
+{
+  if (!device_is_ready (ble_dev))
+    return;
+  (void)uart_err_check (ble_dev);
+  if (uart_irq_callback_user_data_set (ble_dev, ble_rx_isr, NULL) == 0)
+  {
+    uart_irq_rx_enable (ble_dev);
+    g_ble_uart_ready = true;
   }
 }
 #else
@@ -244,15 +264,6 @@ static void board_io_init (void)
     (void)gpio_pin_configure_dt (&ble_en, GPIO_OUTPUT_ACTIVE);
   if (user_btn.port && gpio_is_ready_dt (&user_btn))
     (void)gpio_pin_configure_dt (&user_btn, GPIO_INPUT);
-
-#if HAS_BLE_UART
-  if (device_is_ready (ble_dev)
-      && uart_irq_callback_user_data_set (ble_dev, ble_rx_isr, NULL) == 0)
-  {
-    uart_irq_rx_enable (ble_dev);
-    g_ble_uart_ready = true;
-  }
-#endif
 }
 
 static const struct device *link_dev (link_id_t id)
@@ -1459,16 +1470,19 @@ static an_status run_boot_program (void)
 
   print_banner ();
 
-  if (read_boot_cfg (cfg_name))
+  if (tf_ensure_mount ())
   {
-    make_sd_path (path, cfg_name);
-    tf_buf = load_lef_from_tf (path, &lef_len);
-    label = path;
-  }
-  if (!tf_buf)
-  {
-    tf_buf = load_lef_from_tf (ALONZO_PROGRAM_PATH, &lef_len);
-    label = ALONZO_PROGRAM_PATH;
+    if (read_boot_cfg (cfg_name))
+    {
+      make_sd_path (path, cfg_name);
+      tf_buf = load_lef_from_tf (path, &lef_len);
+      label = path;
+    }
+    if (!tf_buf)
+    {
+      tf_buf = load_lef_from_tf (ALONZO_PROGRAM_PATH, &lef_len);
+      label = ALONZO_PROGRAM_PATH;
+    }
   }
 
   if (tf_buf)
@@ -1550,6 +1564,9 @@ int main (void)
   }
 
   link_prompt (&g_links[LINK_USB]);
+#if HAS_BLE_UART
+  ble_uart_enable_rx ();
+#endif
   k_timer_start (&g_hb_timer, K_USEC (400), K_USEC (400));
 
   while (1)

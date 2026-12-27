@@ -652,19 +652,12 @@ int fr8016_update (const char *ble_path, const char *flm_path)
     goto out_close;
   }
 
-  /* 11. Reset-and-run the FR8016HA on its new firmware. */
-  stage = "cm_reset";
-  rc = cm_reset ();
+  /* 11. Cold power-cycle the FR8016HA so it boots cleanly with debug off. */
+  stage = "power_cycle";
+  rc = fr_power_cycle ();
   if (rc != 0)
   {
-    printk ("fr8016: reset failed (%d)\n", rc);
-    goto out_close;
-  }
-  stage = "cm_run";
-  rc = cm_run ();
-  if (rc != 0)
-  {
-    printk ("fr8016: run failed (%d)\n", rc);
+    printk ("fr8016: power-cycle failed (%d)\n", rc);
     goto out_close;
   }
 

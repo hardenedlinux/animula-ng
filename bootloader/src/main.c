@@ -59,7 +59,6 @@ int main (void)
   led_all_off ();
   led_set (ALONZO_LED_GREEN, true);
   usb_force_reenumerate ();
-  led_set (ALONZO_LED_GREEN, false);
 
   /*
    * Mount the TF card. If it is absent/unreadable we still boot the

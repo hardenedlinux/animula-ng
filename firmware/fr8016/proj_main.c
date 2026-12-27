@@ -51,27 +51,15 @@ static os_timer_t g_poll_timer;
 static os_timer_t g_info_timer;
 
 static uint8_t g_adv_data[] = {
-  0x02,
-  GAP_ADTVYPE_FLAGS,
-  0x06,
-  0x11,
-  GAP_ADVTYPE_128BIT_COMPLETE,
-  0x01,
-  0x00,
-  0x00,
-  0x00,
-  0x00,
-  0x41,
-  0x4c,
-  0x55,
-  0x4d,
-  0x49,
-  0x4e,
-  0x41,
-  0x01,
-  0x00,
-  0x00,
-  0xa1,
+  0x11, GAP_ADVTYPE_128BIT_COMPLETE,
+  0x01, 0x00,
+  0x00, 0x00,
+  0x00, 0x41,
+  0x4c, 0x55,
+  0x4d, 0x49,
+  0x4e, 0x41,
+  0x01, 0x00,
+  0x00, 0xa1,
 };
 
 static uint8_t g_scan_rsp_data[] = {
@@ -257,6 +245,7 @@ void user_entry_before_ble_init (void)
 void user_entry_after_ble_init (void)
 {
   alonzo_frame_rx_init (&g_stm32_rx);
+  gap_set_dev_name ((uint8_t *)"Alonzo", 6u);
   gap_set_cb_func (app_gap_evt_cb);
   alonzo_gatt_add_service ();
 
