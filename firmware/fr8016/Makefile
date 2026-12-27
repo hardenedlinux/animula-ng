@@ -48,6 +48,7 @@ INC_FOLDERS += \
   $(SDK_ROOT)/components/modules/os/include \
   $(SDK_ROOT)/components/modules/sys/include \
   $(SDK_ROOT)/components/modules/platform/include \
+  $(SDK_ROOT)/components/modules/platform/source \
   $(SDK_ROOT)/components/modules/common/include \
   $(SDK_ROOT)/components/modules/lowpow/include
 
