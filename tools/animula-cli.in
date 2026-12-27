@@ -51,12 +51,27 @@
       (%ble-lib-error (format #f "~a: ~s" key args))
       #f)))
 
+(define (script-dir)
+  (let ((arg0 (if (pair? (command-line)) (car (command-line)) "")))
+    (if (> (string-length arg0) 0)
+        (dirname arg0)
+        ".")))
+
+(define (resolve-laco-bin laco-opt)
+  (if laco-opt
+      laco-opt
+      (let ((sibling (string-append (script-dir) "/laco")))
+        (if (file-exists? sibling)
+            sibling
+            "laco"))))
+
 (define (ble-lib-available?)
   (unless (%ble-lib)
     (let* ((env (getenv "ANIMULA_BLE_LIB"))
            (candidates
             (filter (lambda (x) (and x (> (string-length x) 0)))
                     (list env
+                          (string-append (script-dir) "/libanimula_ble.so")
                           (string-append %ble-libdir "/libanimula_ble.so")
                           "libanimula_ble.so")))
            (handle
@@ -860,6 +875,27 @@
           (when (file-exists? td) (rmdir td)))))))
 
 ;; ------------------------------------------------------------------
+;; Standalone USB DFU flashing (White Mode, no build tree required)
+;; ------------------------------------------------------------------
+
+(define (dfu-spec addr leave?)
+  (if leave?
+      (string-append addr ":leave")
+      addr))
+
+(define (dfu-flash-file! file addr leave? dfu-id)
+  (unless (file-exists? file)
+    (error "firmware file not found" file))
+  (let* ((spec (dfu-spec addr leave?))
+         (rc (status:exit-val
+              (system* "dfu-util" "-d" dfu-id "-a" "0" "-s" spec "-D" file))))
+    (unless (and rc (= rc 0))
+      (error (string-append
+              "dfu-util failed for " file " at " spec
+              "; verify White Mode (white LED on) and permissions (try sudo)")
+             rc))))
+
+;; ------------------------------------------------------------------
 ;; Self-test & CLI
 ;; ------------------------------------------------------------------
 
@@ -926,6 +962,8 @@
   (assert-eq "define-form-yes" #t (define-form? "(define x 42)"))
   (assert-eq "define-form-fn" #t (define-form? "(define (sq x) (* x x))"))
   (assert-eq "define-form-no" #f (define-form? "(+ 20 22)"))
+  (assert-eq "dfu-spec-leave" "0x08020000:leave" (dfu-spec "0x08020000" #t))
+  (assert-eq "dfu-spec-stay" "0x08000000" (dfu-spec "0x08000000" #f))
   (when (ble-lib-available?)
     (ensure-ble-procs))
   (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
@@ -942,9 +980,19 @@
     "  --addr ADDR            Target BLE MAC address (auto-scan if omitted)\n"
     "  --timeout SEC          BLE scan timeout in seconds (default: 6)\n"
     "  --all                  Include non-Animula devices in scan\n"
-    "  --laco LACO            Path to laco compiler (default: laco)\n"
+    "  --laco LACO            Path to laco compiler (default: sibling laco or PATH)\n"
+    "  --dfu                  Use USB DFU for 'flash' (White Mode, no build tree needed)\n"
+    "  --dfu-id VID:PID       USB DFU device ID (default: 0483:df11)\n"
+    "  --offset HEX           Flash address for firmware (default: 0x08020000)\n"
     "  --self-test            Run codec and FFI self-tests without hardware\n"
     "  -h, --help             Show this help\n"
+    "\n"
+    "DFU Flashing Commands (White Mode, no build tree required):\n"
+    "  --dfu flash <fw.bin>   Flash firmware at --offset and reboot\n"
+    "  flash-bootloader <bl.bin>\n"
+    "                         Flash bootloader at 0x08000000 and reboot\n"
+    "  flash-all <bl.bin> <fw.bin>\n"
+    "                         Flash bootloader (0x08000000) then firmware (--offset)\n"
     "\n"
     "BLE Commands:\n"
     "  scan                   Scan for Animula/Alonzo BLE devices\n"
@@ -966,25 +1014,44 @@
 (define (parse-args args)
   (let loop ((xs args)
              (port "/dev/ttyACM0")
-             (laco "laco")
+             (laco #f)
              (use-ble #f)
+             (use-dfu #f)
+             (dfu-id "0483:df11")
+             (offset "0x08020000")
              (addr #f)
              (timeout 6.0)
              (show-all #f)
              (pos '()))
     (match xs
-      (() (values port laco use-ble addr timeout show-all (reverse pos)))
+      (() (values port (resolve-laco-bin laco) use-ble use-dfu dfu-id offset
+                  addr timeout show-all (reverse pos)))
       ((or ("-h" . _) ("--help" . _)) (usage) (exit 0))
       (("--self-test" . _) (self-test) (exit 0))
-      (("--ble" . rest) (loop rest port laco #t addr timeout show-all pos))
-      (("--all" . rest) (loop rest port laco use-ble addr timeout #t pos))
-      (("--addr" a . rest) (loop rest port laco #t a timeout show-all pos))
+      (("--ble" . rest)
+       (loop rest port laco #t use-dfu dfu-id offset addr timeout show-all pos))
+      (("--dfu" . rest)
+       (loop rest port laco use-ble #t dfu-id offset addr timeout show-all pos))
+      (("--dfu-id" id . rest)
+       (loop rest port laco use-ble #t id offset addr timeout show-all pos))
+      (("--offset" off . rest)
+       (loop rest port laco use-ble use-dfu dfu-id off addr timeout show-all pos))
+      (("--all" . rest)
+       (loop rest port laco use-ble use-dfu dfu-id offset addr timeout #t pos))
+      (("--addr" a . rest)
+       (loop rest port laco #t use-dfu dfu-id offset a timeout show-all pos))
       (("--timeout" t . rest)
-       (loop rest port laco use-ble addr (string->number t) show-all pos))
-      (("-p" p . rest) (loop rest p laco use-ble addr timeout show-all pos))
-      (("--port" p . rest) (loop rest p laco use-ble addr timeout show-all pos))
-      (("--laco" l . rest) (loop rest port l use-ble addr timeout show-all pos))
-      ((a . rest) (loop rest port laco use-ble addr timeout show-all (cons a pos))))))
+       (loop rest port laco use-ble use-dfu dfu-id offset addr
+             (string->number t) show-all pos))
+      (("-p" p . rest)
+       (loop rest p laco use-ble use-dfu dfu-id offset addr timeout show-all pos))
+      (("--port" p . rest)
+       (loop rest p laco use-ble use-dfu dfu-id offset addr timeout show-all pos))
+      (("--laco" l . rest)
+       (loop rest port l use-ble use-dfu dfu-id offset addr timeout show-all pos))
+      ((a . rest)
+       (loop rest port laco use-ble use-dfu dfu-id offset addr timeout show-all
+             (cons a pos))))))
 
 (define (run-device-cmd! l laco-bin cmd-args)
   (match cmd-args
@@ -1044,12 +1111,27 @@
 
 (define (main argv)
   (call-with-values (lambda () (parse-args (cdr argv)))
-    (lambda (port-path laco-bin use-ble addr timeout show-all cmd-args)
+    (lambda (port-path laco-bin use-ble use-dfu dfu-id offset addr timeout show-all cmd-args)
       (when (null? cmd-args)
         (usage)
         (exit 2))
       (let ((to-sec (if (and timeout (> timeout 0)) timeout 6.0)))
         (match cmd-args
+          (("flash-bootloader" file)
+           (dfu-flash-file! file "0x08000000" #t dfu-id))
+          (("flash-all" bl-file fw-file)
+           (dfu-flash-file! bl-file "0x08000000" #f dfu-id)
+           (dfu-flash-file! fw-file offset #t dfu-id))
+          (("flash" file)
+           (if use-dfu
+               (dfu-flash-file! file offset #t dfu-id)
+               (let ((l (if use-ble
+                            (open-ble-link addr (inexact->exact (floor (* to-sec 1000))))
+                            (open-serial-link port-path))))
+                 (dynamic-wind
+                   (lambda () #f)
+                   (lambda () (run-device-cmd! l laco-bin cmd-args))
+                   (lambda () (link-close! l))))))
           (("scan")
            (ble-scan-cmd to-sec show-all))
           (("disconnect")
