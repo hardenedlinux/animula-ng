@@ -99,10 +99,44 @@ static gc_stats_t g_gc_stats;
 static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
 static uint8_t g_cap[ALONZO_CAP_BYTES];
 static bool g_tf_mounted;
-static bool g_hb_override;
+static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
-static int g_hb_ms = 500;
+static volatile uint32_t g_hb_step_ms = 100u;
+
+/* 100 Hz software-PWM breathing curve (max 4/10 duty = gentle, non-glaring). */
+static const uint8_t g_hb_curve[20]
+  = {0, 0, 1, 1, 2, 2, 3, 4, 4, 4, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0};
+static uint32_t g_hb_pwm_tick;
+static uint32_t g_hb_ms_acc;
+static uint32_t g_hb_step;
+
+static void hb_timer_cb (struct k_timer *timer)
+{
+  uint8_t duty;
+  ARG_UNUSED (timer);
+
+  if (g_hb_override || !g_hb_led || !gpio_is_ready_dt (g_hb_led))
+    return;
+
+  duty = g_hb_curve[g_hb_step];
+  (void)gpio_pin_set_dt (g_hb_led, (g_hb_pwm_tick < duty) ? 1 : 0);
+
+  g_hb_pwm_tick++;
+  if (g_hb_pwm_tick >= 10u)
+    g_hb_pwm_tick = 0u;
+
+  g_hb_ms_acc++;
+  if (g_hb_ms_acc >= g_hb_step_ms)
+  {
+    g_hb_ms_acc = 0u;
+    g_hb_step++;
+    if (g_hb_step >= (uint32_t)sizeof (g_hb_curve))
+      g_hb_step = 0u;
+  }
+}
+
+K_TIMER_DEFINE (g_hb_timer, hb_timer_cb, NULL);
 
 static const struct gpio_dt_spec led_red
   = GPIO_DT_SPEC_GET (DT_ALIAS (led0), gpios);
@@ -698,6 +732,13 @@ static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
     name = "blue";
     break;
   case ALONZO_LED_WHITE:
+    if (cmd->led_on)
+    {
+      link_write_str (
+        ls,
+        "(error reserved \"white LED is reserved for White Mode (DFU)\")\n");
+      return;
+    }
     spec = &led_white;
     name = "white";
     break;
@@ -1175,7 +1216,6 @@ int main (void)
 {
   an_status st;
   int wait_i;
-  int64_t last_hb_ms;
 
   g_links[LINK_USB].id = LINK_USB;
   alonzo_frame_rx_init (&g_links[LINK_USB].rx);
@@ -1201,21 +1241,19 @@ int main (void)
   if (st == AN_HALT)
   {
     g_hb_led = &led_green;
-    g_hb_ms = 500;
+    g_hb_step_ms = 100u; /* ~2.0 s smooth green breathing cycle */
   }
   else
   {
     g_hb_led = &led_red;
-    g_hb_ms = 150;
+    g_hb_step_ms = 35u; /* ~0.7 s soft red pulse */
   }
 
   link_prompt (&g_links[LINK_USB]);
-  last_hb_ms = k_uptime_get ();
+  k_timer_start (&g_hb_timer, K_MSEC (1), K_MSEC (1));
 
   while (1)
   {
-    int64_t now;
-
     if (!g_had_dtr && console_dtr_active ())
     {
       g_had_dtr = true;
@@ -1225,14 +1263,6 @@ int main (void)
     }
 
     poll_links ();
-
-    now = k_uptime_get ();
-    if (!g_hb_override && (now - last_hb_ms) >= g_hb_ms)
-    {
-      last_hb_ms = now;
-      if (gpio_is_ready_dt (g_hb_led))
-        (void)gpio_pin_toggle_dt (g_hb_led);
-    }
 
     k_msleep (2);
   }

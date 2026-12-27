@@ -24,11 +24,20 @@
  */
 #define LED_RED_NODE DT_ALIAS (led0)
 #define LED_GREEN_NODE DT_ALIAS (led1)
+#define LED_BLUE_NODE DT_ALIAS (led2)
+#define LED_WHITE_NODE DT_ALIAS (led3)
 
 static const struct gpio_dt_spec led_specs[ALONZO_LED_COUNT] = {
   [ALONZO_LED_RED] = GPIO_DT_SPEC_GET (LED_RED_NODE, gpios),
   [ALONZO_LED_GREEN] = GPIO_DT_SPEC_GET (LED_GREEN_NODE, gpios),
 };
+
+/* Blue and White are never lit by the bootloader; White (PA15) is reserved
+ * strictly for ROM DFU White Mode, so both are driven inactive at entry. */
+static const struct gpio_dt_spec led_blue
+  = GPIO_DT_SPEC_GET (LED_BLUE_NODE, gpios);
+static const struct gpio_dt_spec led_white
+  = GPIO_DT_SPEC_GET (LED_WHITE_NODE, gpios);
 
 void led_init (void)
 {
@@ -42,6 +51,10 @@ void led_init (void)
     }
     gpio_pin_configure_dt (spec, GPIO_OUTPUT_INACTIVE);
   }
+  if (gpio_is_ready_dt (&led_blue))
+    (void)gpio_pin_configure_dt (&led_blue, GPIO_OUTPUT_INACTIVE);
+  if (gpio_is_ready_dt (&led_white))
+    (void)gpio_pin_configure_dt (&led_white, GPIO_OUTPUT_INACTIVE);
 }
 
 void led_set (enum alonzo_led_id id, bool on)
@@ -82,4 +95,8 @@ void led_all_off (void)
   {
     led_set ((enum alonzo_led_id)i, false);
   }
+  if (gpio_is_ready_dt (&led_blue))
+    (void)gpio_pin_set_dt (&led_blue, 0);
+  if (gpio_is_ready_dt (&led_white))
+    (void)gpio_pin_set_dt (&led_white, 0);
 }
