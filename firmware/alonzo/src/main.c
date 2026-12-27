@@ -368,6 +368,35 @@ static void link_prompt (link_state_t *ls)
     link_write_str (ls, "alonzo> ");
 }
 
+/*
+ * Zephyr 4.5.1 sdhc_spi_init_card() sets SPI_CS_ACTIVE_HIGH during the initial
+ * 80 clocks, which spi_context_cs_control() does not invert to hold CS high.
+ * Clock 10 dummy 0xFF bytes manually at 400 kHz with CS deasserted (high)
+ * before handing control to FatFs/sdmmc.
+ */
+static void sd_spi_wakeup (void)
+{
+  const struct device *spi1 = DEVICE_DT_GET (DT_NODELABEL (spi1));
+  const struct gpio_dt_spec cs
+    = GPIO_DT_SPEC_GET (DT_NODELABEL (spi1), cs_gpios);
+  static const uint8_t ff10[10]
+    = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+  struct spi_config cfg;
+  struct spi_buf tx = {.buf = (void *)ff10, .len = sizeof (ff10)};
+  struct spi_buf_set txs = {.buffers = &tx, .count = 1u};
+
+  if (!device_is_ready (spi1) || !gpio_is_ready_dt (&cs))
+    return;
+
+  memset (&cfg, 0, sizeof (cfg));
+  cfg.frequency = 400000u;
+  cfg.operation = SPI_WORD_SET (8);
+
+  (void)gpio_pin_configure_dt (&cs, GPIO_OUTPUT_INACTIVE);
+  k_msleep (5);
+  (void)spi_write (spi1, &cfg, &txs);
+}
+
 static bool tf_ensure_mount (void)
 {
   int rc;
@@ -376,6 +405,7 @@ static bool tf_ensure_mount (void)
     return false;
   if (g_tf_mounted)
     return true;
+  sd_spi_wakeup ();
   rc = fs_mount (&tf_mp);
   if (rc == 0)
   {
@@ -844,6 +874,7 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
   {
     int drc;
     tf_release_mount ();
+    sd_spi_wakeup ();
     drc = disk_access_init ("SD");
     if (drc != 0)
     {
@@ -907,12 +938,7 @@ static void handle_cmd_sd_diag (link_state_t *ls)
 
   if (device_is_ready (spi1) && gpio_is_ready_dt (&cs))
   {
-    struct spi_config cfg = {
-      .frequency = 400000u,
-      .operation = SPI_WORD_SET (8) | SPI_OP_MODE_MASTER,
-      .slave = 0u,
-      .cs = {0},
-    };
+    struct spi_config cfg;
     struct spi_buf tx_init = {.buf = (void *)ff10, .len = sizeof (ff10)};
     struct spi_buf_set txs_init = {.buffers = &tx_init, .count = 1u};
     struct spi_buf tx_cmd = {.buf = (void *)cmd0, .len = sizeof (cmd0)};
@@ -921,6 +947,10 @@ static void handle_cmd_sd_diag (link_state_t *ls)
     struct spi_buf_set txs_poll = {.buffers = &tx_poll, .count = 1u};
     struct spi_buf rx_poll = {.buf = rx, .len = sizeof (rx)};
     struct spi_buf_set rxs_poll = {.buffers = &rx_poll, .count = 1u};
+
+    memset (&cfg, 0, sizeof (cfg));
+    cfg.frequency = 400000u;
+    cfg.operation = SPI_WORD_SET (8);
 
     (void)gpio_pin_configure_dt (&cs, GPIO_OUTPUT_INACTIVE);
     k_msleep (5);
@@ -1427,14 +1457,18 @@ int main (void)
   g_xfer.crc32 = 0xFFFFFFFFu;
 
   board_io_init ();
+  k_msleep (5);
 
-  /* Hold SW2 at boot to enter USB Disk Mode (amber breathing, keeps blue for
-   * BLE). */
+  /* Hold SW3 (BTN_0 / PA1) at boot to enter USB Disk Mode (amber breathing,
+   * keeps blue for BLE). */
   if (user_btn.port && gpio_is_ready_dt (&user_btn)
       && gpio_pin_get_dt (&user_btn) > 0)
   {
-    int drc = disk_access_init ("SD");
-    int urc = (drc == 0) ? alonzo_usb_set_disk_mode (true) : drc;
+    int drc;
+    int urc;
+    sd_spi_wakeup ();
+    drc = disk_access_init ("SD");
+    urc = (drc == 0) ? alonzo_usb_set_disk_mode (true) : drc;
     if (urc == 0)
       set_hb_mode (&led_red, &led_green, 250u); /* ~4.0 s amber breathing */
     else
