@@ -1,0 +1,410 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal protocol model of the Animula Link 0xA1 0x5A framed transfer engine
+;; (firmware/alonzo/src/main.c g_xfer) and BLE discovery/connect rules
+;; (tools/animula-cli.in and tools/animula_ble.c).
+;;
+;; Verification-only model: proves zero leaked transfer handles/RAM/temp files,
+;; strict size and firmware-name whitelists, USB Disk Mode exclusivity,
+;; strict ANIMULA Service UUID tagging, and unambiguous multi-device connect.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-link"))
+
+  (enum LinkId
+    LinkUsb
+    LinkBle)
+
+  (enum XferKind
+    LefSd
+    Firmware
+    LefRam)
+
+  (enum XferStatus
+    Idle
+    Receiving)
+
+  (enum FwTarget
+    FwNone
+    FwAppBin
+    FwBleBin
+    FwFlm
+    FwOther)
+
+  (entity XferController
+    (field status XferStatus)
+    (field owner LinkId)
+    (field kind XferKind)
+    (field fw-target FwTarget)
+    (field total-size (Int :min 0 :max 393216))
+    (field received (Int :min 0 :max 393216))
+    (field file-open Bool)
+    (field tmp-exists Bool)
+    (field ram-alloc Bool)
+    (field tf-mounted Bool)
+    (field usb-disk-mode Bool)
+    (field committed-count (Int :min 0)))
+
+  (state-machine XferController status
+    (:initial Idle)
+    (Idle Receiving)
+    (Receiving Idle))
+
+  (entity BleNode
+    (field has-animula-uuid Bool)
+    (field in-range Bool)
+    (field connected Bool))
+
+  (fn visible-animula-count () (Int :min 0)
+    (count BleNode (d) :where (and (. d in-range) (. d has-animula-uuid))))
+
+  (fn connected-ble-count () (Int :min 0)
+    (count BleNode (d) :where (. d connected)))
+
+  ;; 1. Idle controller holds no RAM buffer, open file handle, or temp file.
+  (invariant idle-no-leaked-resources
+    (forall ((x XferController))
+      (=> (= (. x status) Idle)
+          (and (not (. x file-open))
+               (not (. x tmp-exists))
+               (not (. x ram-alloc))
+               (= (. x total-size) 0)
+               (= (. x received) 0)
+               (= (. x fw-target) FwNone)))))
+
+  ;; 2. Active RAM transfer holds RAM only, no TF handle, and stays in 1..16384 B.
+  (invariant receiving-ram-resources
+    (forall ((x XferController))
+      (=> (and (= (. x status) Receiving) (= (. x kind) LefRam))
+          (and (. x ram-alloc)
+               (not (. x file-open))
+               (not (. x tmp-exists))
+               (>= (. x total-size) 1)
+               (<= (. x total-size) 16384)
+               (<= (. x received) (. x total-size))))))
+
+  ;; 3. Active SD/firmware transfer holds an open temp file on mounted TF outside USB Disk Mode.
+  (invariant receiving-sd-resources
+    (forall ((x XferController))
+      (=> (and (= (. x status) Receiving) (in (. x kind) LefSd Firmware))
+          (and (not (. x ram-alloc))
+               (. x file-open)
+               (. x tmp-exists)
+               (. x tf-mounted)
+               (not (. x usb-disk-mode))
+               (>= (. x total-size) 1)
+               (<= (. x received) (. x total-size))))))
+
+  ;; 4. Both SD and RAM LEF transfers enforce the 16 KiB limit.
+  (invariant lef-size-cap
+    (forall ((x XferController))
+      (=> (and (= (. x status) Receiving) (in (. x kind) LefSd LefRam))
+          (<= (. x total-size) 16384))))
+
+  ;; 5. Firmware transfers accept only whitelisted update filenames.
+  (invariant firmware-whitelist
+    (forall ((x XferController))
+      (=> (and (= (. x status) Receiving) (= (. x kind) Firmware))
+          (in (. x fw-target) FwAppBin FwBleBin FwFlm))))
+
+  ;; 6. USB Disk Mode excludes FatFs mounts and SD temp files.
+  (invariant usb-disk-excludes-tf-and-sd-xfer
+    (forall ((x XferController))
+      (=> (. x usb-disk-mode)
+          (and (not (. x tf-mounted))
+               (not (. x file-open))
+               (not (. x tmp-exists))))))
+
+  ;; 7. Only devices advertising the open ANIMULA 128-bit Service UUID may connect.
+  (invariant only-animula-tag-connected
+    (forall ((d BleNode))
+      (=> (. d connected) (. d has-animula-uuid))))
+
+  ;; 8. Host CLI maintains at most one active BLE connection.
+  (invariant at-most-one-ble-connection
+    (<= (connected-ble-count) 1))
+
+  (action init-controller
+    (returns (Ref XferController))
+    (ensures (= (. result status) Idle))
+    (body
+      (let ((x (new XferController
+                    (status Idle)
+                    (owner LinkUsb)
+                    (kind LefSd)
+                    (fw-target FwNone)
+                    (total-size 0)
+                    (received 0)
+                    (file-open false)
+                    (tmp-exists false)
+                    (ram-alloc false)
+                    (tf-mounted false)
+                    (usb-disk-mode false)
+                    (committed-count 0))))
+        (return x))))
+
+  ;; XFER_BEGIN for ephemeral RAM LEF execution.
+  (action xfer-begin-ram
+    (params (x (Ref XferController)) (link LinkId) (size (Int :min 0 :max 393216)) (alloc-ok Bool))
+    (aborts invalid-size out-of-memory)
+    (ensures
+      (= (. x status) Receiving)
+      (= (. x owner) link)
+      (= (. x kind) LefRam)
+      (. x ram-alloc)
+      (= (. x received) 0))
+    (body
+      ;; Match main.c:1133: clean up any previously active transfer first.
+      (set! (. x file-open) false)
+      (set! (. x tmp-exists) false)
+      (set! (. x ram-alloc) false)
+      (set! (. x total-size) 0)
+      (set! (. x received) 0)
+      (set! (. x fw-target) FwNone)
+      (when (= (. x status) Receiving)
+        (set! (. x status) Idle))
+      (when (or (< size 1) (> size 16384))
+        (abort invalid-size))
+      (unless alloc-ok
+        (abort out-of-memory))
+      (set! (. x owner) link)
+      (set! (. x kind) LefRam)
+      (set! (. x total-size) size)
+      (set! (. x received) 0)
+      (set! (. x ram-alloc) true)
+      (set! (. x status) Receiving)))
+
+  ;; XFER_BEGIN for persistent /SD: .lef upload.
+  (action xfer-begin-sd
+    (params (x (Ref XferController)) (link LinkId) (size (Int :min 0 :max 393216)) (fs-ok Bool))
+    (aborts invalid-size usb-disk-active fs-error)
+    (ensures
+      (= (. x status) Receiving)
+      (= (. x owner) link)
+      (= (. x kind) LefSd)
+      (. x file-open)
+      (. x tmp-exists)
+      (= (. x received) 0))
+    (body
+      (set! (. x file-open) false)
+      (set! (. x tmp-exists) false)
+      (set! (. x ram-alloc) false)
+      (set! (. x total-size) 0)
+      (set! (. x received) 0)
+      (set! (. x fw-target) FwNone)
+      (when (= (. x status) Receiving)
+        (set! (. x status) Idle))
+      (when (or (< size 1) (> size 16384))
+        (abort invalid-size))
+      (when (. x usb-disk-mode)
+        (abort usb-disk-active))
+      (unless fs-ok
+        (abort fs-error))
+      (set! (. x tf-mounted) true)
+      (set! (. x owner) link)
+      (set! (. x kind) LefSd)
+      (set! (. x total-size) size)
+      (set! (. x received) 0)
+      (set! (. x file-open) true)
+      (set! (. x tmp-exists) true)
+      (set! (. x status) Receiving)))
+
+  ;; XFER_BEGIN for whitelisted firmware/FLM staging to /SD:.
+  (action xfer-begin-firmware
+    (params
+      (x (Ref XferController))
+      (link LinkId)
+      (target FwTarget)
+      (size (Int :min 0 :max 393216))
+      (fs-ok Bool))
+    (aborts invalid-size usb-disk-active invalid-fw-name fs-error)
+    (ensures
+      (= (. x status) Receiving)
+      (= (. x owner) link)
+      (= (. x kind) Firmware)
+      (= (. x fw-target) target)
+      (in (. x fw-target) FwAppBin FwBleBin FwFlm))
+    (body
+      (set! (. x file-open) false)
+      (set! (. x tmp-exists) false)
+      (set! (. x ram-alloc) false)
+      (set! (. x total-size) 0)
+      (set! (. x received) 0)
+      (set! (. x fw-target) FwNone)
+      (when (= (. x status) Receiving)
+        (set! (. x status) Idle))
+      (when (< size 1)
+        (abort invalid-size))
+      (when (. x usb-disk-mode)
+        (abort usb-disk-active))
+      (unless (in target FwAppBin FwBleBin FwFlm)
+        (abort invalid-fw-name))
+      (unless fs-ok
+        (abort fs-error))
+      (set! (. x tf-mounted) true)
+      (set! (. x owner) link)
+      (set! (. x kind) Firmware)
+      (set! (. x fw-target) target)
+      (set! (. x total-size) size)
+      (set! (. x received) 0)
+      (set! (. x file-open) true)
+      (set! (. x tmp-exists) true)
+      (set! (. x status) Receiving)))
+
+  ;; XFER_DATA: sequential offset check; cleans up all resources on SD write error.
+  (action xfer-data
+    (params
+      (x (Ref XferController))
+      (link LinkId)
+      (offset (Int :min 0 :max 393216))
+      (chunk-len (Int :min 0 :max 240))
+      (write-ok Bool))
+    (aborts wrong-state bad-offset)
+    (ensures
+      (=> (and (= (. x status) Receiving) write-ok)
+          (= (. x received) (+ (old (. x received)) chunk-len)))
+      (=> (not write-ok)
+          (= (. x status) Idle)))
+    (body
+      (unless (and (= (. x status) Receiving) (= (. x owner) link))
+        (abort wrong-state))
+      (when (or (!= offset (. x received))
+                (> chunk-len (- (. x total-size) (. x received))))
+        (abort bad-offset))
+      (if (and (in (. x kind) LefSd Firmware) (not write-ok))
+          (then
+            (set! (. x file-open) false)
+            (set! (. x tmp-exists) false)
+            (set! (. x ram-alloc) false)
+            (set! (. x total-size) 0)
+            (set! (. x received) 0)
+            (set! (. x fw-target) FwNone)
+            (set! (. x status) Idle))
+          (else
+            (if write-ok
+                (then
+                  (set! (. x received) (+ (. x received) chunk-len)))
+                (else
+                  (set! (. x file-open) false)
+                  (set! (. x tmp-exists) false)
+                  (set! (. x ram-alloc) false)
+                  (set! (. x total-size) 0)
+                  (set! (. x received) 0)
+                  (set! (. x fw-target) FwNone)
+                  (set! (. x status) Idle)))))))
+
+  ;; XFER_END: commits only on exact length, matching CRC32, and successful sync/rename.
+  (action xfer-end
+    (params
+      (x (Ref XferController))
+      (link LinkId)
+      (crc-ok Bool)
+      (commit-ok Bool))
+    (aborts wrong-state)
+    (ensures
+      (= (. x status) Idle)
+      (not (. x file-open))
+      (not (. x tmp-exists))
+      (not (. x ram-alloc))
+      (=> (= (. x committed-count) (+ (old (. x committed-count)) 1))
+          (and (= (old (. x received)) (old (. x total-size))) crc-ok commit-ok)))
+    (body
+      (unless (and (= (. x status) Receiving) (= (. x owner) link))
+        (abort wrong-state))
+      (when (and (= (. x received) (. x total-size)) crc-ok commit-ok)
+        (set! (. x committed-count) (+ (. x committed-count) 1)))
+      (set! (. x file-open) false)
+      (set! (. x tmp-exists) false)
+      (set! (. x ram-alloc) false)
+      (set! (. x total-size) 0)
+      (set! (. x received) 0)
+      (set! (. x fw-target) FwNone)
+      (set! (. x status) Idle)))
+
+  ;; XFER_ABORT: releases handles, RAM, and temp file if owned by the caller link.
+  (action xfer-abort
+    (params (x (Ref XferController)) (link LinkId))
+    (ensures
+      (=> (and (= (old (. x status)) Receiving) (= (old (. x owner)) link))
+          (and (= (. x status) Idle)
+               (not (. x file-open))
+               (not (. x tmp-exists))
+               (not (. x ram-alloc)))))
+    (body
+      (when (and (= (. x status) Receiving) (= (. x owner) link))
+        (set! (. x file-open) false)
+        (set! (. x tmp-exists) false)
+        (set! (. x ram-alloc) false)
+        (set! (. x total-size) 0)
+        (set! (. x received) 0)
+        (set! (. x fw-target) FwNone)
+        (set! (. x status) Idle))))
+
+  ;; (usb-disk #t|#f): rejected while a transfer is active; unmounts TF on enable.
+  (action toggle-usb-disk
+    (params (x (Ref XferController)) (enable Bool))
+    (aborts xfer-in-progress)
+    (ensures
+      (= (. x usb-disk-mode) enable)
+      (=> enable (not (. x tf-mounted))))
+    (body
+      (when (!= (. x status) Idle)
+        (abort xfer-in-progress))
+      (when enable
+        (set! (. x tf-mounted) false))
+      (set! (. x usb-disk-mode) enable)))
+
+  ;; Record a BLE peripheral seen during scanning.
+  (action ble-discover-node
+    (params (has-animula-uuid Bool) (in-range Bool))
+    (returns (Ref BleNode))
+    (ensures (not (. result connected)))
+    (body
+      (let ((d (new BleNode
+                    (has-animula-uuid has-animula-uuid)
+                    (in-range in-range)
+                    (connected false))))
+        (return d))))
+
+  ;; `animula-cli connect` with no address: auto-connects only if exactly 1 Animula node is visible.
+  (action ble-connect-auto
+    (params (d (Ref BleNode)))
+    (aborts already-connected not-animula-device not-in-range ambiguous-multiple-devices)
+    (ensures
+      (. d connected)
+      (. d has-animula-uuid)
+      (= (visible-animula-count) 1)
+      (= (connected-ble-count) 1))
+    (body
+      (when (> (connected-ble-count) 0)
+        (abort already-connected))
+      (unless (. d has-animula-uuid)
+        (abort not-animula-device))
+      (unless (. d in-range)
+        (abort not-in-range))
+      (unless (= (visible-animula-count) 1)
+        (abort ambiguous-multiple-devices))
+      (set! (. d connected) true)))
+
+  ;; `animula-cli connect <ADDR>`: works with multiple nodes visible, enforces ANIMULA UUID tag.
+  (action ble-connect-explicit
+    (params (d (Ref BleNode)))
+    (aborts already-connected not-animula-device not-in-range)
+    (ensures
+      (. d connected)
+      (. d has-animula-uuid)
+      (= (connected-ble-count) 1))
+    (body
+      (when (> (connected-ble-count) 0)
+        (abort already-connected))
+      (unless (. d has-animula-uuid)
+        (abort not-animula-device))
+      (unless (. d in-range)
+        (abort not-in-range))
+      (set! (. d connected) true)))
+
+  (action ble-disconnect
+    (params (d (Ref BleNode)))
+    (ensures (not (. d connected)))
+    (body
+      (set! (. d connected) false))))

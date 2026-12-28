@@ -10,6 +10,7 @@ They are complementary analyses, not a proof of the complete VM semantics.
 make verify          # every job except the slow ones
 make cbmc            # CBMC jobs only
 make eva             # Eva jobs only
+make writ            # Writ + Z3 Alonzo lifecycle and link protocol specs
 make verify-slow     # eva:interp
 make eva-baseline    # accept the current Eva alarms (see TRIAGE.md)
 verify/run.sh --list
@@ -56,6 +57,12 @@ CBMC is bounded model checking. Unwinding assertions are on, so a bound
 that is too small fails the job instead of hiding paths. A pass means the
 bounds, pointer, overflow, conversion and division checks hold for every
 input within the stated size. All five jobs currently pass.
+
+## Writ protocol and lifecycle proofs
+
+State-machine proofs for the Alonzo board lifecycle and the Animula Link
+protocol live under `verify/writ/` (`make writ`). See `verify/writ/README.md`
+for the proved invariants, source mappings, and Mermaid state diagrams.
 
 ## Eva results
 

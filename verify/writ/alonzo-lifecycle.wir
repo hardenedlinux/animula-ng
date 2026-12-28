@@ -1,0 +1,642 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal lifecycle model of the Animula Alonzo board (STM32F411RE + FR8016HA
+;; BLE co-processor + microSD/TF card).
+;;
+;; Verification-only model: captures state transitions, LED contracts, SWD/UART
+;; muxing safety, USB Disk Mode exclusivity, and power-loss recovery across
+;; bootloader/src/{main,update,firmware_update,ble_update}.c,
+;; bootloader/src/fr8016/fr8016.c, firmware/alonzo/src/{main,usb_mode}.c, and
+;; firmware/fr8016/proj_main.c.
+
+(writ-ir (version 0 1)
+  (meta (name "alonzo-lifecycle"))
+
+  (enum BootPhase
+    RomDfu
+    BootInit
+    FwErasing
+    FwWriting
+    BleSwdAttach
+    BleErasing
+    BleProgramming
+    BleVerifying
+    BootError
+    RuntimeNormal
+    RuntimeUsbDisk)
+
+  (enum LedState
+    LedOff
+    WhiteSteady
+    GreenSteady
+    RedBlinkFast
+    RedBlinkSlow
+    RedSteady
+    GreenBreath
+    RedPulse
+    AmberBreath
+    BlueBreath)
+
+  (enum BleState
+    BleOff
+    BleSwdDebug
+    BleAdvertising
+    BleConnected)
+
+  (enum LedColor
+    ColorRed
+    ColorGreen
+    ColorBlue
+    ColorWhite)
+
+  (entity AlonzoBoard
+    (field phase BootPhase)
+    (field led LedState)
+    (field ble BleState)
+    (field swd-attached Bool)
+    (field ble-debug-en Bool)
+    (field pa12-usb-af Bool)
+    (field usart2-err-cleared Bool)
+    (field usart2-irq-enabled Bool)
+    (field tf-present Bool)
+    (field tf-fw-bin Bool)
+    (field tf-ble-bin Bool)
+    (field tf-flm Bool)
+    (field tf-ble-err Bool)
+    (field fw-tf-mounted Bool)
+    (field usb-disk-mode Bool)
+    (field app-valid Bool)
+    (field ble-verified Bool))
+
+  (state-machine AlonzoBoard phase
+    (:initial BootInit)
+    ;; ROM DFU entry and exit (PA15 White Mode)
+    (BootInit RomDfu)
+    (RuntimeNormal RomDfu)
+    (RuntimeUsbDisk RomDfu)
+    (BootError RomDfu)
+    (RomDfu BootInit)
+    ;; STM32 application firmware update (priority over BLE update)
+    (BootInit FwErasing)
+    (FwErasing FwWriting)
+    (FwWriting BootInit)
+    (FwErasing BootInit)
+    (FwErasing BootError)
+    (FwWriting BootError)
+    ;; FR8016HA BLE update over SWD with read-back verify
+    (BootInit BleSwdAttach)
+    (BleSwdAttach BleErasing)
+    (BleErasing BleProgramming)
+    (BleProgramming BleVerifying)
+    (BleVerifying BootInit)
+    (BleSwdAttach BootInit)
+    (BleErasing BootInit)
+    (BleProgramming BootInit)
+    ;; Boot jump, error halt, runtime USB disk switching, and reset
+    (BootInit RuntimeNormal)
+    (BootInit RuntimeUsbDisk)
+    (BootInit BootError)
+    (RuntimeNormal RuntimeUsbDisk)
+    (RuntimeUsbDisk RuntimeNormal)
+    (RuntimeNormal BootInit)
+    (RuntimeUsbDisk BootInit)
+    (BootError BootInit))
+
+  ;; 1. White LED is strictly reserved for STM32 ROM DFU White Mode.
+  (invariant white-led-strictly-dfu
+    (forall ((b AlonzoBoard))
+      (= (= (. b led) WhiteSteady) (= (. b phase) RomDfu))))
+
+  ;; 2. Erase and program phases blink pure red fast (never mixed with green).
+  (invariant flashing-led-pure-red
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) FwErasing FwWriting BleSwdAttach BleErasing BleProgramming)
+          (= (. b led) RedBlinkFast))))
+
+  ;; 3. BLE read-back verification blinks pure red slow (~1 Hz).
+  (invariant verifying-led-red-slow
+    (forall ((b AlonzoBoard))
+      (=> (= (. b phase) BleVerifying)
+          (= (. b led) RedBlinkSlow))))
+
+  ;; 4. USB Disk Mode exclusively owns the TF card and breathes amber.
+  (invariant usb-disk-exclusive-tf
+    (forall ((b AlonzoBoard))
+      (=> (. b usb-disk-mode)
+          (and (= (. b phase) RuntimeUsbDisk)
+               (not (. b fw-tf-mounted))
+               (= (. b led) AmberBreath)))))
+
+  ;; 5. Running firmware never leaves SWD attached or FR8016 C_DEBUGEN latched.
+  (invariant runtime-no-swd-or-debug
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) RuntimeNormal RuntimeUsbDisk)
+          (and (not (. b swd-attached))
+               (not (. b ble-debug-en))))))
+
+  ;; 6. BLE stays alive (advertising or connected) whenever runtime is active.
+  (invariant runtime-ble-keepalive
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) RuntimeNormal RuntimeUsbDisk)
+          (in (. b ble) BleAdvertising BleConnected))))
+
+  ;; 7. Blue breathing LED is reserved for an active BLE connection in normal mode.
+  (invariant blue-led-only-when-ble-connected
+    (forall ((b AlonzoBoard))
+      (=> (= (. b led) BlueBreath)
+          (and (= (. b phase) RuntimeNormal)
+               (= (. b ble) BleConnected)))))
+
+  ;; 8. PA12 USB AF10 stays intact in runtime and USART2 errors are cleared before IRQ enable.
+  (invariant runtime-usb-and-usart2-safe
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) RuntimeNormal RuntimeUsbDisk)
+          (and (. b pa12-usb-af)
+               (=> (. b usart2-irq-enabled) (. b usart2-err-cleared))))))
+
+  ;; 9. BLE staged files remain on TF until verification completes; firmware.bin runs first.
+  (invariant ble-flashing-keeps-staged-files
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) BleSwdAttach BleErasing BleProgramming BleVerifying)
+          (and (. b tf-present)
+               (. b tf-ble-bin)
+               (. b tf-flm)
+               (not (. b tf-fw-bin))
+               (. b swd-attached)))))
+
+  ;; 10. firmware.bin stays on TF throughout erase and write with SWD detached.
+  (invariant fw-flashing-keeps-staged-file
+    (forall ((b AlonzoBoard))
+      (=> (in (. b phase) FwErasing FwWriting)
+          (and (. b tf-present)
+               (. b tf-fw-bin)
+               (not (. b swd-attached))))))
+
+  ;; 11. ble-verified is only raised during the BleVerifying phase.
+  (invariant ble-verified-only-in-verify
+    (forall ((b AlonzoBoard))
+      (=> (. b ble-verified)
+          (= (. b phase) BleVerifying))))
+
+  ;; 12. Bootloader error loop displays steady red with SWD released.
+  (invariant error-loop-solid-red
+    (forall ((b AlonzoBoard))
+      (=> (= (. b phase) BootError)
+          (and (= (. b led) RedSteady)
+               (not (. b swd-attached))))))
+
+  ;; Power on a board entering Maker Bootloader.
+  (action power-on-board
+    (params
+      (tf-present Bool)
+      (tf-fw-bin Bool)
+      (tf-ble-bin Bool)
+      (tf-flm Bool)
+      (app-valid Bool))
+    (returns (Ref AlonzoBoard))
+    (requires
+      (=> tf-fw-bin tf-present)
+      (=> tf-ble-bin tf-present)
+      (=> tf-flm tf-present))
+    (ensures (= (. result phase) BootInit))
+    (body
+      (let ((b (new AlonzoBoard
+                    (phase BootInit)
+                    (led GreenSteady)
+                    (ble BleOff)
+                    (swd-attached false)
+                    (ble-debug-en false)
+                    (pa12-usb-af false)
+                    (usart2-err-cleared false)
+                    (usart2-irq-enabled false)
+                    (tf-present tf-present)
+                    (tf-fw-bin tf-fw-bin)
+                    (tf-ble-bin tf-ble-bin)
+                    (tf-flm tf-flm)
+                    (tf-ble-err false)
+                    (fw-tf-mounted false)
+                    (usb-disk-mode false)
+                    (app-valid app-valid)
+                    (ble-verified false))))
+        (return b))))
+
+  ;; Enter STM32 ROM DFU White Mode (PA15) from any non-flashing phase.
+  (action enter-rom-dfu
+    (params (b (Ref AlonzoBoard)))
+    (aborts invalid-phase)
+    (ensures
+      (= (. b phase) RomDfu)
+      (= (. b led) WhiteSteady))
+    (body
+      (unless (in (. b phase) BootInit RuntimeNormal RuntimeUsbDisk BootError)
+        (abort invalid-phase))
+      (set! (. b phase) RomDfu)
+      (set! (. b led) WhiteSteady)
+      (set! (. b ble) BleOff)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) false)
+      (set! (. b usart2-irq-enabled) false)
+      (set! (. b usart2-err-cleared) false)
+      (set! (. b pa12-usb-af) false)))
+
+  ;; Complete DFU flash and leave back into Maker Bootloader.
+  (action dfu-flash-and-leave
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootInit)
+      (. b app-valid))
+    (body
+      (unless (= (. b phase) RomDfu) (abort wrong-phase))
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)
+      (set! (. b app-valid) true)))
+
+  ;; Start STM32 application firmware update (clears green LED before red blink).
+  (action fw-update-start
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase no-fw-file)
+    (ensures
+      (= (. b phase) FwErasing)
+      (= (. b led) RedBlinkFast))
+    (body
+      (unless (= (. b phase) BootInit) (abort wrong-phase))
+      (unless (and (. b tf-present) (. b tf-fw-bin)) (abort no-fw-file))
+      (set! (. b swd-attached) false)
+      (set! (. b phase) FwErasing)
+      (set! (. b led) RedBlinkFast)
+      (set! (. b app-valid) false)))
+
+  ;; Transition from erasing app sectors to writing chunks.
+  (action fw-update-write
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) FwWriting)
+      (= (. b led) RedBlinkFast))
+    (body
+      (unless (= (. b phase) FwErasing) (abort wrong-phase))
+      (set! (. b phase) FwWriting)
+      (set! (. b led) RedBlinkFast)))
+
+  ;; Complete firmware write: unlink firmware.bin only after writing finishes.
+  (action fw-update-finish
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootInit)
+      (not (. b tf-fw-bin))
+      (. b app-valid))
+    (body
+      (unless (= (. b phase) FwWriting) (abort wrong-phase))
+      (set! (. b tf-fw-bin) false)
+      (set! (. b app-valid) true)
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)))
+
+  ;; Firmware update error halts in solid red while keeping firmware.bin for retry.
+  (action fw-update-fail
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootError)
+      (= (. b led) RedSteady)
+      (. b tf-fw-bin))
+    (body
+      (unless (in (. b phase) FwErasing FwWriting) (abort wrong-phase))
+      (set! (. b phase) BootError)
+      (set! (. b led) RedSteady)))
+
+  ;; Power loss during firmware erase/write returns to BootInit with firmware.bin kept.
+  (action fw-power-loss
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootInit)
+      (. b tf-fw-bin))
+    (body
+      (unless (in (. b phase) FwErasing FwWriting) (abort wrong-phase))
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)
+      (set! (. b ble) BleOff)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) false)
+      (set! (. b pa12-usb-af) false)
+      (set! (. b usart2-irq-enabled) false)
+      (set! (. b usart2-err-cleared) false)))
+
+  ;; Start FR8016HA BLE SWD update only after firmware.bin is absent and both files exist.
+  (action ble-update-start
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase fw-pending missing-ble-pair)
+    (ensures
+      (= (. b phase) BleSwdAttach)
+      (= (. b led) RedBlinkFast)
+      (. b swd-attached))
+    (body
+      (unless (= (. b phase) BootInit) (abort wrong-phase))
+      (when (. b tf-fw-bin) (abort fw-pending))
+      (unless (and (. b tf-present) (. b tf-ble-bin) (. b tf-flm))
+        (abort missing-ble-pair))
+      (set! (. b phase) BleSwdAttach)
+      (set! (. b led) RedBlinkFast)
+      (set! (. b ble) BleSwdDebug)
+      (set! (. b swd-attached) true)
+      (set! (. b ble-debug-en) true)
+      (set! (. b ble-verified) false)))
+
+  (action ble-update-erase
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BleErasing)
+      (= (. b led) RedBlinkFast))
+    (body
+      (unless (= (. b phase) BleSwdAttach) (abort wrong-phase))
+      (set! (. b phase) BleErasing)
+      (set! (. b led) RedBlinkFast)))
+
+  (action ble-update-program
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BleProgramming)
+      (= (. b led) RedBlinkFast))
+    (body
+      (unless (= (. b phase) BleErasing) (abort wrong-phase))
+      (set! (. b phase) BleProgramming)
+      (set! (. b led) RedBlinkFast)))
+
+  (action ble-update-verify-start
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BleVerifying)
+      (= (. b led) RedBlinkSlow))
+    (body
+      (unless (= (. b phase) BleProgramming) (abort wrong-phase))
+      (set! (. b phase) BleVerifying)
+      (set! (. b led) RedBlinkSlow)
+      (set! (. b ble-verified) false)))
+
+  (action ble-update-verify-pass
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BleVerifying)
+      (. b ble-verified))
+    (body
+      (unless (= (. b phase) BleVerifying) (abort wrong-phase))
+      (set! (. b ble-verified) true)))
+
+  ;; Power-cycle FR8016HA (clearing C_DEBUGEN), restore USART2, and unlink both files.
+  (action ble-update-finish
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase not-verified)
+    (ensures
+      (= (. b phase) BootInit)
+      (not (. b swd-attached))
+      (not (. b ble-debug-en))
+      (not (. b tf-ble-bin))
+      (not (. b tf-flm)))
+    (body
+      (unless (= (. b phase) BleVerifying) (abort wrong-phase))
+      (unless (. b ble-verified) (abort not-verified))
+      (set! (. b ble-verified) false)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b ble) BleOff)
+      (set! (. b tf-ble-bin) false)
+      (set! (. b tf-flm) false)
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)))
+
+  ;; Quarantine failed ble.bin -> ble.err so board still boots USB without looping.
+  (action ble-update-fail-quarantine
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootInit)
+      (not (. b swd-attached))
+      (not (. b ble-debug-en))
+      (not (. b tf-ble-bin))
+      (. b tf-ble-err))
+    (body
+      (unless (in (. b phase) BleSwdAttach BleErasing BleProgramming BleVerifying)
+        (abort wrong-phase))
+      (set! (. b ble-verified) false)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b ble) BleOff)
+      (set! (. b tf-ble-bin) false)
+      (set! (. b tf-ble-err) true)
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)))
+
+  ;; Unplugging during BLE update returns to BootInit with staged files intact for retry.
+  (action ble-power-loss
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) BootInit)
+      (. b tf-ble-bin)
+      (. b tf-flm))
+    (body
+      (unless (in (. b phase) BleSwdAttach BleErasing BleProgramming BleVerifying)
+        (abort wrong-phase))
+      (set! (. b ble-verified) false)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b ble) BleOff)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) false)
+      (set! (. b pa12-usb-af) false)
+      (set! (. b usart2-irq-enabled) false)
+      (set! (. b usart2-err-cleared) false)
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)))
+
+  ;; Jump to STM32 application runtime once no update is pending.
+  (action boot-jump-runtime
+    (params (b (Ref AlonzoBoard)) (boot-prog-ok Bool))
+    (aborts wrong-phase update-pending no-valid-app)
+    (ensures
+      (= (. b phase) RuntimeNormal)
+      (. b pa12-usb-af)
+      (. b usart2-err-cleared)
+      (. b usart2-irq-enabled)
+      (= (. b ble) BleAdvertising))
+    (body
+      (unless (= (. b phase) BootInit) (abort wrong-phase))
+      (when (and (. b tf-present) (or (. b tf-fw-bin) (and (. b tf-ble-bin) (. b tf-flm))))
+        (abort update-pending))
+      (unless (. b app-valid) (abort no-valid-app))
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b pa12-usb-af) true)
+      (set! (. b usart2-err-cleared) true)
+      (set! (. b usart2-irq-enabled) true)
+      (set! (. b ble) BleAdvertising)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) false)
+      (set! (. b phase) RuntimeNormal)
+      (if boot-prog-ok
+          (then (set! (. b led) GreenBreath))
+          (else (set! (. b led) RedPulse)))))
+
+  ;; Hold SW3 at boot to jump directly into USB Mass Storage Disk Mode.
+  (action boot-jump-usb-disk
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase update-pending no-valid-app no-tf-card)
+    (ensures
+      (= (. b phase) RuntimeUsbDisk)
+      (. b usb-disk-mode)
+      (not (. b fw-tf-mounted))
+      (= (. b led) AmberBreath))
+    (body
+      (unless (= (. b phase) BootInit) (abort wrong-phase))
+      (when (and (. b tf-present) (or (. b tf-fw-bin) (and (. b tf-ble-bin) (. b tf-flm))))
+        (abort update-pending))
+      (unless (. b app-valid) (abort no-valid-app))
+      (unless (. b tf-present) (abort no-tf-card))
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b pa12-usb-af) true)
+      (set! (. b usart2-err-cleared) true)
+      (set! (. b usart2-irq-enabled) true)
+      (set! (. b ble) BleAdvertising)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) true)
+      (set! (. b phase) RuntimeUsbDisk)
+      (set! (. b led) AmberBreath)))
+
+  ;; Halt in solid-red error loop if no valid application exists after updates.
+  (action boot-halt-no-app
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase app-is-valid)
+    (ensures
+      (= (. b phase) BootError)
+      (= (. b led) RedSteady))
+    (body
+      (unless (= (. b phase) BootInit) (abort wrong-phase))
+      (when (. b app-valid) (abort app-is-valid))
+      (set! (. b swd-attached) false)
+      (set! (. b phase) BootError)
+      (set! (. b led) RedSteady)))
+
+  (action runtime-mount-tf
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase usb-disk-active no-tf-card)
+    (ensures (. b fw-tf-mounted))
+    (body
+      (unless (= (. b phase) RuntimeNormal) (abort wrong-phase))
+      (when (. b usb-disk-mode) (abort usb-disk-active))
+      (unless (. b tf-present) (abort no-tf-card))
+      (set! (. b fw-tf-mounted) true)))
+
+  (action runtime-unmount-tf
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures (not (. b fw-tf-mounted)))
+    (body
+      (unless (= (. b phase) RuntimeNormal) (abort wrong-phase))
+      (set! (. b fw-tf-mounted) false)))
+
+  ;; (usb-disk #t): unmount FatFs first so host MSC has exclusive card access.
+  (action runtime-enter-usb-disk
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase no-tf-card)
+    (ensures
+      (= (. b phase) RuntimeUsbDisk)
+      (. b usb-disk-mode)
+      (not (. b fw-tf-mounted))
+      (= (. b led) AmberBreath))
+    (body
+      (unless (= (. b phase) RuntimeNormal) (abort wrong-phase))
+      (unless (. b tf-present) (abort no-tf-card))
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) true)
+      (set! (. b phase) RuntimeUsbDisk)
+      (set! (. b led) AmberBreath)))
+
+  ;; (usb-disk #f): release MSC and return to normal green breathing.
+  (action runtime-exit-usb-disk
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures
+      (= (. b phase) RuntimeNormal)
+      (not (. b usb-disk-mode))
+      (= (. b led) GreenBreath))
+    (body
+      (unless (= (. b phase) RuntimeUsbDisk) (abort wrong-phase))
+      (set! (. b usb-disk-mode) false)
+      (set! (. b phase) RuntimeNormal)
+      (set! (. b led) GreenBreath)))
+
+  (action runtime-ble-connect
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures (= (. b ble) BleConnected))
+    (body
+      (unless (in (. b phase) RuntimeNormal RuntimeUsbDisk) (abort wrong-phase))
+      (set! (. b ble) BleConnected)
+      (when (= (. b phase) RuntimeNormal)
+        (set! (. b led) BlueBreath))))
+
+  ;; On disconnect FR8016HA immediately restarts advertising (keep-alive).
+  (action runtime-ble-disconnect
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures (= (. b ble) BleAdvertising))
+    (body
+      (unless (in (. b phase) RuntimeNormal RuntimeUsbDisk) (abort wrong-phase))
+      (set! (. b ble) BleAdvertising)
+      (when (= (. b phase) RuntimeNormal)
+        (set! (. b led) GreenBreath))))
+
+  ;; GAP_EVT_ADV_END restarts advertising when not connected (keep-alive).
+  (action runtime-ble-adv-end
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures (in (. b ble) BleAdvertising BleConnected))
+    (body
+      (unless (in (. b phase) RuntimeNormal RuntimeUsbDisk) (abort wrong-phase))
+      (when (= (. b ble) BleAdvertising)
+        (set! (. b ble) BleAdvertising))))
+
+  ;; (led 'color #t|#f): refuses turning on the white LED outside ROM DFU.
+  (action runtime-led-cmd
+    (params (b (Ref AlonzoBoard)) (color LedColor) (on Bool))
+    (aborts wrong-phase white-led-reserved)
+    (body
+      (unless (= (. b phase) RuntimeNormal) (abort wrong-phase))
+      (when (and (= color ColorWhite) on) (abort white-led-reserved))
+      (when (and (= color ColorBlue) on (= (. b ble) BleConnected))
+        (set! (. b led) BlueBreath))
+      (when (and (= color ColorGreen) on)
+        (set! (. b led) GreenBreath))
+      (when (and (= color ColorRed) on)
+        (set! (. b led) RedPulse))))
+
+  ;; Cold reset from runtime or error loop re-enters Maker Bootloader.
+  (action runtime-soft-reset
+    (params (b (Ref AlonzoBoard)))
+    (aborts wrong-phase)
+    (ensures (= (. b phase) BootInit))
+    (body
+      (unless (in (. b phase) RuntimeNormal RuntimeUsbDisk BootError)
+        (abort wrong-phase))
+      (set! (. b phase) BootInit)
+      (set! (. b led) GreenSteady)
+      (set! (. b ble) BleOff)
+      (set! (. b swd-attached) false)
+      (set! (. b ble-debug-en) false)
+      (set! (. b fw-tf-mounted) false)
+      (set! (. b usb-disk-mode) false)
+      (set! (. b pa12-usb-af) false)
+      (set! (. b usart2-irq-enabled) false)
+      (set! (. b usart2-err-cleared) false))))

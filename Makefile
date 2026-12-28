@@ -13,6 +13,7 @@
 #   make fuzz               libFuzzer target for lef loading + verifier
 #   make eva                Frama-C Eva on the core
 #   make cbmc               CBMC bounded checks on the lef decoder
+#   make writ               Writ + Z3 state-machine proofs for Alonzo lifecycle and link protocol
 #   make kmod KDIR=...      Linux kernel module (vos/boom; warns if built unsigned)
 #   make kmod-key           generate a local keypair under build/keys/
 #   make release ...        build signed-enforcing animula_boom.ko & sign LEFS (run bare for help)
@@ -260,6 +261,12 @@ eva-baseline:
 cbmc:
 	verify/run.sh cbmc
 
+WRIT ?= writ
+writ:
+	$(WRIT) check verify/writ/alonzo-lifecycle.wir verify/writ/animula-link.wir
+	$(WRIT) verify verify/writ/alonzo-lifecycle.wir --summary
+	$(WRIT) verify verify/writ/animula-link.wir --summary
+
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build
 kmod:
@@ -476,7 +483,7 @@ format:
 clean:
 	rm -rf build
 
-.PHONY: all sign-tool boomctl animula-cli animula-ble-lib prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc \
+.PHONY: all sign-tool boomctl animula-cli animula-ble-lib prim-table test test-switch asan ubsan fuzz fuzz-run verify verify-slow eva eva-baseline cbmc writ \
         kmod kmod-key release release-help kmod-clean \
         alonzo-bootloader alonzo alonzo-ble flash alonzo-flash alonzo-flash-bootloader alonzo-flash-all \
         clean hooks format laco-helpers
