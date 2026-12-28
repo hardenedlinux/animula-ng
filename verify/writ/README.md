@@ -31,6 +31,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | --- | ---: | ---: | ---: | ---: | --- |
 | `verify/writ/alonzo-lifecycle.wir` | 616 | 616 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-link.wir` | 260 | 260 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 

@@ -911,6 +911,16 @@ static void an_trace (an_vm *vm, uint8_t op, uint8_t a, uint16_t b)
 }
 #endif
 
+#if !defined(AN_KERNEL)
+static void actor_detach_irqs (an_vm *vm, uint8_t pid);
+static void actor_reset_all (an_vm *vm);
+static bool actor_deliver (an_vm *vm, uint32_t pid, an_obj msg);
+static void actor_drain_events (an_vm *vm, uint32_t wait_ms);
+static an_status actor_schedule (an_vm *vm);
+static an_status actor_finish_current (an_vm *vm, an_obj res);
+static an_status actor_spawn_impl (an_vm *vm, an_obj thunk, uint32_t next_pc);
+#endif
+
 static an_status run (an_vm *vm)
 {
   const uint32_t *ir = vm->prog->ir;
@@ -987,7 +997,19 @@ fetch:
       NEXT;
     }
     if (vm->pc == AN_PC_HALT)
+    {
+#if !defined(AN_KERNEL)
+      an_obj res = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
+      if (vm->booted && vm->actor_stacks != NULL)
+      {
+        st = actor_finish_current (vm, res);
+        if (st == AN_OK)
+          NEXT;
+        return st;
+      }
+#endif
       return AN_HALT;
+    }
     return vm_fail (vm, AN_E_INTERNAL, "pc out of range", vm->pc);
   }
   w = ir[vm->pc];
@@ -1105,11 +1127,25 @@ do_tcall:
 
   CASE (OP_JMP)
   vm->pc = b;
+#if !defined(AN_KERNEL)
+  if (vm->booted && vm->actor_count > 1u && --vm->actor_quantum == 0u)
+  {
+    vm->actors[vm->cur_actor].state = AN_ACTOR_READY;
+    CHECK (actor_schedule (vm));
+  }
+#endif
   NEXT;
 
   CASE (OP_FJMP)
   CHECK (pop (vm, &o));
   vm->pc = an_is_false (o) ? (uint32_t)b : vm->pc + 1u;
+#if !defined(AN_KERNEL)
+  if (vm->booted && vm->actor_count > 1u && --vm->actor_quantum == 0u)
+  {
+    vm->actors[vm->cur_actor].state = AN_ACTOR_READY;
+    CHECK (actor_schedule (vm));
+  }
+#endif
   NEXT;
 
   CASE (OP_PRIM)
@@ -1138,6 +1174,117 @@ do_tcall:
     case 201:
       CHECK (start_wrapped (vm, AN_FK_GUARD, vm->pc + 1u));
       NEXT;
+    case 26: /* usleep: suspend current actor when >1 actors exist */
+      if (vm->booted && vm->actor_count > 1u)
+      {
+        int32_t us;
+        CHECK (pop (vm, &o));
+        if (o.t != AN_T_INT)
+          return vm_fail (vm, AN_E_TYPE, "usleep expects integer", o.t);
+        us = an_int_val (o);
+        if (us < 0)
+          return vm_fail (vm, AN_E_RANGE, "usleep negative", (uint32_t)us);
+        vm->actors[vm->cur_actor].wake_ns
+          = os_time_ns () + (uint64_t)us * 1000u;
+        vm->actors[vm->cur_actor].state = AN_ACTOR_BLOCKED_TIMER;
+        vm->pc++;
+        CHECK (actor_schedule (vm));
+        NEXT;
+      }
+      break;
+    case 206: /* actor-spawn (thunk) */
+      CHECK (pop (vm, &o));
+      CHECK (actor_spawn_impl (vm, o, vm->pc + 1u));
+      NEXT;
+    case 207: /* actor-self () */
+      CHECK (push (vm, an_int ((int32_t)vm->cur_actor)));
+      vm->pc++;
+      NEXT;
+    case 208: /* actor-send! (pid msg) */
+    {
+      an_obj pid_obj;
+      CHECK (pop (vm, &o));
+      CHECK (pop (vm, &pid_obj));
+      if (pid_obj.t != AN_T_INT)
+        return vm_fail (vm, AN_E_TYPE, "actor-send! expects integer pid",
+                        pid_obj.t);
+      if (an_int_val (pid_obj) < 0)
+        CHECK (push (vm, an_false ()));
+      else
+        CHECK (push (
+          vm, an_bool (actor_deliver (vm, (uint32_t)an_int_val (pid_obj), o))));
+      vm->pc++;
+      NEXT;
+    }
+    case 209: /* actor-recv! (timeout-ms) */
+    {
+      int32_t to_ms;
+      an_actor *ac = &vm->actors[vm->cur_actor];
+      CHECK (pop (vm, &o));
+      if (o.t != AN_T_INT)
+        return vm_fail (vm, AN_E_TYPE, "actor-recv! expects integer timeout",
+                        o.t);
+      to_ms = an_int_val (o);
+      actor_drain_events (vm, 0u);
+      if (ac->mbox_count > 0u)
+      {
+        an_obj msg = ac->mbox[ac->mbox_head];
+        ac->mbox_head = (uint8_t)((ac->mbox_head + 1u) % AN_MAILBOX_CAP);
+        ac->mbox_count--;
+        CHECK (push (vm, msg));
+        vm->pc++;
+        NEXT;
+      }
+      if (to_ms == 0)
+      {
+        CHECK (push (vm, an_false ()));
+        vm->pc++;
+        NEXT;
+      }
+      ac->wake_ns
+        = (to_ms > 0) ? (os_time_ns () + (uint64_t)to_ms * 1000000u) : 0u;
+      ac->state = AN_ACTOR_BLOCKED_RECV;
+      vm->pc++;
+      CHECK (actor_schedule (vm));
+      NEXT;
+    }
+    case 210: /* actor-yield! () */
+      CHECK (push (vm, an_unspec ()));
+      vm->pc++;
+      if (vm->booted && vm->actor_count > 1u)
+      {
+        vm->actors[vm->cur_actor].state = AN_ACTOR_READY;
+        CHECK (actor_schedule (vm));
+      }
+      NEXT;
+    case 211: /* actor-watch-irq! (pin flags) */
+    {
+      an_obj flags_obj, pin_obj;
+      int32_t pin, flags, rc;
+      CHECK (pop (vm, &flags_obj));
+      CHECK (pop (vm, &pin_obj));
+      if (pin_obj.t != AN_T_INT || flags_obj.t != AN_T_INT)
+        return vm_fail (vm, AN_E_TYPE, "actor-watch-irq! expects integers",
+                        pin_obj.t);
+      pin = an_int_val (pin_obj);
+      flags = an_int_val (flags_obj);
+      if (pin < 0 || pin >= 32 || flags < 0)
+        return vm_fail (vm, AN_E_RANGE, "actor-watch-irq! range",
+                        (uint32_t)pin);
+      rc = os_irq_watch ((uint32_t)pin, (uint32_t)flags, vm->cur_actor);
+      if (rc == AN_VOS_ENOTSUP)
+        return vm_fail (vm, AN_E_UNSUPPORTED, "actor-watch-irq!", b);
+      if (rc == AN_VOS_OK)
+      {
+        if (flags == 0)
+          vm->actors[vm->cur_actor].irq_watch_mask &= ~(1u << (uint32_t)pin);
+        else
+          vm->actors[vm->cur_actor].irq_watch_mask |= (1u << (uint32_t)pin);
+      }
+      CHECK (push (vm, an_bool (rc == AN_VOS_OK)));
+      vm->pc++;
+      NEXT;
+    }
 #endif
     case 46:
       CHECK (pop (vm, &o));
@@ -1312,6 +1459,16 @@ do_tcall:
   NEXT;
 
   CASE (OP_HALT)
+#if !defined(AN_KERNEL)
+  if (vm->booted && vm->actor_stacks != NULL)
+  {
+    an_obj res = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
+    st = actor_finish_current (vm, res);
+    if (st == AN_OK)
+      NEXT;
+    return st;
+  }
+#endif
   return AN_HALT;
 
   DISPATCH_END
@@ -1341,6 +1498,21 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
     an_vm_fini (vm);
     return AN_E_NOMEM;
   }
+#if !defined(AN_KERNEL)
+  vm->main_stack = vm->stack;
+  vm->main_stack_cap = vm->stack_cap;
+  if (cfg->tier == AN_TIER_FULL)
+  {
+    vm->actor_stacks = (an_obj *)os_malloc ((size_t)(AN_MAX_ACTORS - 1u)
+                                            * AN_ACTOR_STACK * sizeof (an_obj));
+    if (vm->actor_stacks == NULL)
+    {
+      an_vm_fini (vm);
+      return AN_E_NOMEM;
+    }
+  }
+  actor_reset_all (vm);
+#endif
   /*@ loop variant n - i; */
   for (i = 0; i < n; i++)
     vm->globals[i] = an_unspec ();
@@ -1357,8 +1529,22 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
 
 void an_vm_fini (an_vm *vm)
 {
+#if !defined(AN_KERNEL)
+  {
+    uint32_t i;
+    for (i = 0u; i < AN_MAX_ACTORS; i++)
+      actor_detach_irqs (vm, (uint8_t)i);
+  }
+  if (vm->actor_stacks)
+    os_free (vm->actor_stacks);
+  if (vm->main_stack)
+    os_free (vm->main_stack);
+  vm->actor_stacks = NULL;
+  vm->main_stack = NULL;
+#else
   if (vm->stack)
     os_free (vm->stack);
+#endif
   if (vm->globals)
     os_free (vm->globals);
   if (vm->heap)
@@ -1407,6 +1593,317 @@ static void reset_regs (an_vm *vm, uint32_t entry)
  * text, irritants: '()), so Scheme code can catch errors such as
  * (car '()).  Errors of the VM's own limits (budget, stack, depth, heap)
  * and internal errors are never caught. */
+#if !defined(AN_KERNEL)
+/* ---------------------------------------------------------------- */
+/* Lightweight actors (one-shot fixed stacklets + bounded mailboxes) */
+/* ---------------------------------------------------------------- */
+
+static void actor_save (an_vm *vm)
+{
+  an_actor *ac = &vm->actors[vm->cur_actor];
+  ac->stack = vm->stack;
+  ac->stack_cap = vm->stack_cap;
+  ac->pc = vm->pc;
+  ac->sp = vm->sp;
+  ac->fp = vm->fp;
+  ac->base = vm->base;
+  ac->clo = vm->clo;
+  ac->depth = vm->depth;
+}
+
+static void actor_load (an_vm *vm, uint8_t pid)
+{
+  an_actor *ac = &vm->actors[pid];
+  vm->cur_actor = pid;
+  vm->stack = ac->stack;
+  vm->stack_cap = ac->stack_cap;
+  vm->pc = ac->pc;
+  vm->sp = ac->sp;
+  vm->fp = ac->fp;
+  vm->base = ac->base;
+  vm->clo = ac->clo;
+  vm->depth = ac->depth;
+  ac->state = AN_ACTOR_RUNNING;
+  vm->actor_quantum = AN_ACTOR_QUANTUM;
+}
+
+static void actor_detach_irqs (an_vm *vm, uint8_t pid)
+{
+  uint32_t mask = vm->actors[pid].irq_watch_mask;
+  uint32_t pin;
+  for (pin = 0u; pin < 32u && mask != 0u; pin++)
+  {
+    if (mask & (1u << pin))
+    {
+      (void)os_irq_watch (pin, AN_IRQ_NONE, 0u);
+      mask &= ~(1u << pin);
+    }
+  }
+  vm->actors[pid].irq_watch_mask = 0u;
+}
+
+static void actor_reset_all (an_vm *vm)
+{
+  uint32_t i;
+  for (i = 0u; i < AN_MAX_ACTORS; i++)
+  {
+    actor_detach_irqs (vm, (uint8_t)i);
+    vm->actors[i].state = AN_ACTOR_DEAD;
+    vm->actors[i].mbox_head = 0u;
+    vm->actors[i].mbox_count = 0u;
+    vm->actors[i].wake_ns = 0u;
+    vm->actors[i].pc = 0u;
+    vm->actors[i].sp = 0u;
+    vm->actors[i].fp = AN_NOFP;
+    vm->actors[i].base = 0u;
+    vm->actors[i].clo = 0u;
+    vm->actors[i].depth = 0u;
+    if (i == 0u)
+    {
+      vm->actors[0].stack = vm->main_stack;
+      vm->actors[0].stack_cap = vm->main_stack_cap;
+    }
+    else if (vm->actor_stacks != NULL)
+    {
+      vm->actors[i].stack = vm->actor_stacks + (i - 1u) * AN_ACTOR_STACK;
+      vm->actors[i].stack_cap = AN_ACTOR_STACK;
+    }
+  }
+  vm->stack = vm->main_stack;
+  vm->stack_cap = vm->main_stack_cap;
+  vm->cur_actor = 0u;
+  vm->actors[0].state = AN_ACTOR_RUNNING;
+  vm->actor_count = 1u;
+  vm->actor_quantum = AN_ACTOR_QUANTUM;
+  vm->main_done = false;
+  vm->main_result = an_unspec ();
+}
+
+static bool actor_deliver (an_vm *vm, uint32_t pid, an_obj msg)
+{
+  an_actor *ac;
+  if (pid >= AN_MAX_ACTORS)
+    return false;
+  ac = &vm->actors[pid];
+  if (ac->state == AN_ACTOR_DEAD)
+    return false;
+  if (ac->state == AN_ACTOR_BLOCKED_RECV)
+  {
+    if (ac->sp >= ac->stack_cap)
+      return false;
+    ac->stack[ac->sp++] = msg;
+    ac->wake_ns = 0u;
+    ac->state = AN_ACTOR_READY;
+    return true;
+  }
+  if (ac->mbox_count >= AN_MAILBOX_CAP)
+    return false;
+  ac->mbox[((uint32_t)ac->mbox_head + ac->mbox_count) % AN_MAILBOX_CAP] = msg;
+  ac->mbox_count++;
+  return true;
+}
+
+static void actor_drain_events (an_vm *vm, uint32_t wait_ms)
+{
+  uint32_t pid = 0u, pin = 0u, edge = 0u;
+  uint64_t now;
+  uint32_t i;
+
+  if (os_event_pop (&pid, &pin, &edge, wait_ms) == 1)
+  {
+    int32_t packed = (int32_t)((pin << 8) | (edge & 0xFFu));
+    (void)actor_deliver (vm, pid, an_int (packed));
+    while (os_event_pop (&pid, &pin, &edge, 0u) == 1)
+    {
+      packed = (int32_t)((pin << 8) | (edge & 0xFFu));
+      (void)actor_deliver (vm, pid, an_int (packed));
+    }
+  }
+
+  now = os_time_ns ();
+  for (i = 0u; i < AN_MAX_ACTORS; i++)
+  {
+    an_actor *ac = &vm->actors[i];
+    if ((ac->state == AN_ACTOR_BLOCKED_TIMER
+         || ac->state == AN_ACTOR_BLOCKED_RECV)
+        && ac->wake_ns != 0u && now >= ac->wake_ns)
+    {
+      an_obj val
+        = (ac->state == AN_ACTOR_BLOCKED_RECV) ? an_false () : an_unspec ();
+      if (ac->sp < ac->stack_cap)
+        ac->stack[ac->sp++] = val;
+      ac->wake_ns = 0u;
+      ac->state = AN_ACTOR_READY;
+    }
+  }
+}
+
+/* Switch to the next READY actor.  Returns AN_OK when switched, AN_HALT when
+ * all actors have exited, or an error on deadlock. */
+static an_status actor_schedule (an_vm *vm)
+{
+  uint32_t start = vm->cur_actor;
+  uint32_t k, i;
+
+  actor_save (vm);
+
+  for (;;)
+  {
+    bool has_live = false;
+    bool has_timer = false;
+    bool has_irq = false;
+    uint64_t now, min_wait_ns = 0u;
+    uint32_t wait_ms;
+
+    actor_drain_events (vm, 0u);
+
+    for (k = 1u; k <= AN_MAX_ACTORS; k++)
+    {
+      uint8_t pid = (uint8_t)((start + k) % AN_MAX_ACTORS);
+      if (vm->actors[pid].state == AN_ACTOR_READY)
+      {
+        actor_load (vm, pid);
+        return AN_OK;
+      }
+    }
+
+    now = os_time_ns ();
+    for (i = 0u; i < AN_MAX_ACTORS; i++)
+    {
+      an_actor *ac = &vm->actors[i];
+      if (ac->state == AN_ACTOR_DEAD)
+        continue;
+      has_live = true;
+      if (ac->irq_watch_mask != 0u)
+        has_irq = true;
+      if (ac->wake_ns != 0u)
+      {
+        uint64_t rem = (ac->wake_ns > now) ? (ac->wake_ns - now) : 0u;
+        if (!has_timer || rem < min_wait_ns)
+        {
+          min_wait_ns = rem;
+          has_timer = true;
+        }
+      }
+    }
+
+    if (!has_live)
+    {
+      vm->result = vm->main_result;
+      return AN_HALT;
+    }
+    if (!has_timer && !has_irq)
+      return vm_fail (vm, AN_E_INTERNAL, "actor deadlock", 0);
+
+    if (has_timer)
+    {
+      uint64_t ms = (min_wait_ns + 999999u) / 1000000u;
+      if (ms == 0u)
+        ms = 1u;
+      if (ms > 20u)
+        ms = 20u;
+      wait_ms = (uint32_t)ms;
+    }
+    else
+    {
+      wait_ms = 20u;
+    }
+    actor_drain_events (vm, wait_ms);
+  }
+}
+
+static an_status actor_finish_current (an_vm *vm, an_obj res)
+{
+  uint8_t pid = vm->cur_actor;
+  actor_detach_irqs (vm, pid);
+  vm->actors[pid].state = AN_ACTOR_DEAD;
+  vm->actors[pid].mbox_count = 0u;
+  vm->actors[pid].mbox_head = 0u;
+  if (vm->actor_count > 0u)
+    vm->actor_count--;
+  if (pid == 0u)
+  {
+    vm->main_done = true;
+    vm->main_result = res;
+  }
+  if (vm->actor_count == 0u)
+  {
+    vm->result = vm->main_result;
+    return AN_HALT;
+  }
+  return actor_schedule (vm);
+}
+
+static an_status actor_spawn_impl (an_vm *vm, an_obj thunk, uint32_t next_pc)
+{
+  uint8_t caller = vm->cur_actor;
+  uint8_t pid = 0u;
+  uint32_t i;
+  an_status st;
+
+  if (vm->actor_stacks == NULL)
+    return vm_fail (vm, AN_E_UNSUPPORTED, "actors disabled", 0);
+  if (thunk.t != AN_T_PROC && thunk.t != AN_T_CLOSURE)
+    return vm_fail (vm, AN_E_TYPE, "actor-spawn expects procedure", thunk.t);
+
+  for (i = 1u; i < AN_MAX_ACTORS; i++)
+  {
+    if (vm->actors[i].state == AN_ACTOR_DEAD)
+    {
+      pid = (uint8_t)i;
+      break;
+    }
+  }
+  if (pid == 0u)
+    return push (vm, an_false ());
+
+  if (!an_push_root (vm, thunk))
+    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+
+  /* Advance caller past OP_PRIM and leave its stack ready for the pid return.
+   */
+  vm->pc = next_pc;
+  actor_save (vm);
+  vm->actors[caller].state = AN_ACTOR_READY;
+
+  /* Bootstrap spawned actor on its fixed stacklet with AN_FK_TOP -> AN_PC_HALT.
+   */
+  vm->actors[pid].mbox_head = 0u;
+  vm->actors[pid].mbox_count = 0u;
+  vm->actors[pid].irq_watch_mask = 0u;
+  vm->actors[pid].wake_ns = 0u;
+  vm->actors[pid].sp = 0u;
+  vm->actors[pid].fp = AN_NOFP;
+  vm->actors[pid].base = 0u;
+  vm->actors[pid].clo = 0u;
+  vm->actors[pid].depth = 0u;
+  vm->actors[pid].pc = 0u;
+  actor_load (vm, pid);
+
+  st = push_fh (vm, AN_FK_TOP, AN_PC_HALT);
+  if (st == AN_OK)
+    st = push (vm, an_mk (AN_T_PRIM, 0, 14));
+  if (st == AN_OK)
+    st = call_at (vm, thunk, 0u, 1u);
+
+  if (st != AN_OK)
+  {
+    vm->actors[pid].state = AN_ACTOR_DEAD;
+    actor_load (vm, caller);
+    an_pop_roots (vm, 1);
+    return st;
+  }
+
+  actor_save (vm);
+  vm->actors[pid].state = AN_ACTOR_READY;
+  vm->actor_count++;
+
+  actor_load (vm, caller);
+  an_pop_roots (vm, 1);
+  return push (vm, an_int ((int32_t)pid));
+}
+#endif
+
 static an_status run_catching (an_vm *vm)
 {
 #if defined(AN_KERNEL)
@@ -1526,6 +2023,9 @@ an_status an_vm_event (an_vm *vm, const uint8_t *in, uint32_t len,
   vm->event_sexp = parsed;
 
   reset_regs (vm, p->fns[p->fn_main].entry);
+#if !defined(AN_KERNEL)
+  actor_reset_all (vm);
+#endif
   st = run_catching (vm);
   vm->event_in = NULL;
   vm->event_in_len = 0u;
@@ -1533,7 +2033,14 @@ an_status an_vm_event (an_vm *vm, const uint8_t *in, uint32_t len,
   if (st == AN_HALT)
   {
     st = AN_OK;
+#if !defined(AN_KERNEL)
+    if (vm->main_done)
+      vm->result = vm->main_result;
+    else
+      vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
+#else
     vm->result = (vm->sp > 0u) ? vm->stack[vm->sp - 1u] : an_unspec ();
+#endif
   }
   else
   {

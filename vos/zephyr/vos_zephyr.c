@@ -515,3 +515,112 @@ int32_t os_reset (void)
   sys_reboot (SYS_REBOOT_COLD);
   return AN_VOS_OK;
 }
+
+/* --------------------------------------------------------------------------
+ * Hardware IRQ event queue (top-half ISR -> bounded k_msgq -> Actor VM).
+ * -------------------------------------------------------------------------- */
+
+typedef struct
+{
+  uint32_t pid;
+  uint32_t pin;
+  uint32_t edge;
+} an_irq_ev_t;
+
+K_MSGQ_DEFINE (an_irq_msgq, sizeof (an_irq_ev_t), 32, 4);
+
+static struct gpio_callback an_gpio_cbs[ARRAY_SIZE (zephyr_gpio_tab)];
+static uint32_t an_gpio_cb_pid[ARRAY_SIZE (zephyr_gpio_tab)];
+static bool an_gpio_cb_attached[ARRAY_SIZE (zephyr_gpio_tab)];
+static uint32_t an_irq_dropped;
+
+static void zephyr_gpio_isr (const struct device *port,
+                             struct gpio_callback *cb, uint32_t pins)
+{
+  size_t idx = (size_t)(cb - an_gpio_cbs);
+  const struct gpio_dt_spec *spec;
+  an_irq_ev_t ev;
+  int lvl;
+
+  ARG_UNUSED (port);
+  if (idx >= ARRAY_SIZE (zephyr_gpio_tab))
+    return;
+  spec = &zephyr_gpio_tab[idx];
+  if ((pins & BIT (spec->pin)) == 0u)
+    return;
+
+  lvl = gpio_pin_get_dt (spec);
+  ev.pid = an_gpio_cb_pid[idx];
+  ev.pin = (uint32_t)idx;
+  ev.edge = (lvl > 0) ? AN_IRQ_RISING : AN_IRQ_FALLING;
+
+  if (k_msgq_put (&an_irq_msgq, &ev, K_NO_WAIT) != 0)
+    an_irq_dropped++;
+}
+
+int32_t os_irq_watch (uint32_t pin, uint32_t flags, uint32_t target_pid)
+{
+  const struct gpio_dt_spec *spec = gpio_lookup (pin);
+  gpio_flags_t zint;
+  int rc;
+
+  if (!spec)
+    return AN_VOS_ENOENT;
+
+  if (flags == AN_IRQ_NONE)
+  {
+    (void)gpio_pin_interrupt_configure_dt (spec, GPIO_INT_DISABLE);
+    if (an_gpio_cb_attached[pin])
+    {
+      (void)gpio_remove_callback (spec->port, &an_gpio_cbs[pin]);
+      an_gpio_cb_attached[pin] = false;
+    }
+    return AN_VOS_OK;
+  }
+
+  if ((flags & AN_IRQ_BOTH) == AN_IRQ_BOTH)
+    zint = GPIO_INT_EDGE_BOTH;
+  else if (flags & AN_IRQ_RISING)
+    zint = GPIO_INT_EDGE_TO_ACTIVE;
+  else if (flags & AN_IRQ_FALLING)
+    zint = GPIO_INT_EDGE_TO_INACTIVE;
+  else
+    return AN_VOS_EINVAL;
+
+  an_gpio_cb_pid[pin] = target_pid;
+  if (!an_gpio_cb_attached[pin])
+  {
+    gpio_init_callback (&an_gpio_cbs[pin], zephyr_gpio_isr, BIT (spec->pin));
+    rc = gpio_add_callback (spec->port, &an_gpio_cbs[pin]);
+    if (rc != 0)
+      return AN_VOS_EIO;
+    an_gpio_cb_attached[pin] = true;
+  }
+
+  rc = gpio_pin_interrupt_configure_dt (spec, zint);
+  if (rc != 0)
+  {
+    (void)gpio_remove_callback (spec->port, &an_gpio_cbs[pin]);
+    an_gpio_cb_attached[pin] = false;
+    return AN_VOS_EIO;
+  }
+  return AN_VOS_OK;
+}
+
+int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
+                      uint32_t timeout_ms)
+{
+  an_irq_ev_t ev;
+  k_timeout_t to = (timeout_ms == 0u) ? K_NO_WAIT : K_MSEC (timeout_ms);
+  int rc = k_msgq_get (&an_irq_msgq, &ev, to);
+
+  if (rc != 0)
+    return 0;
+  if (pid_out)
+    *pid_out = ev.pid;
+  if (pin_out)
+    *pin_out = ev.pin;
+  if (edge_out)
+    *edge_out = ev.edge;
+  return 1;
+}

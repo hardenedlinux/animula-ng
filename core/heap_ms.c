@@ -425,6 +425,40 @@ void an_gc (an_vm *vm)
     mark_ref (vm, vm->clo);
     drain (vm);
   }
+#if !defined(AN_KERNEL)
+  {
+    uint32_t a, m;
+    for (a = 0u; a < AN_MAX_ACTORS; a++)
+    {
+      const an_actor *ac = &vm->actors[a];
+      if (ac->state == AN_ACTOR_DEAD)
+        continue;
+      if (a != (uint32_t)vm->cur_actor)
+      {
+        if (ac->stack != NULL)
+        {
+          uint32_t lim = (ac->sp < ac->stack_cap) ? ac->sp : ac->stack_cap;
+          for (i = 0u; i < lim; i++)
+          {
+            mark_obj (vm, ac->stack[i]);
+            drain (vm);
+          }
+        }
+        if (ac->clo != 0u)
+        {
+          mark_ref (vm, ac->clo);
+          drain (vm);
+        }
+      }
+      for (m = 0u; m < ac->mbox_count && m < AN_MAILBOX_CAP; m++)
+      {
+        uint32_t idx = ((uint32_t)ac->mbox_head + m) % AN_MAILBOX_CAP;
+        mark_obj (vm, ac->mbox[idx]);
+        drain (vm);
+      }
+    }
+  }
+#endif
   /*@ loop variant vm->heap_words - passes; */
   while (vm->mark_overflow && passes < vm->heap_words)
   {

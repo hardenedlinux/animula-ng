@@ -981,6 +981,12 @@ bool an_prim_implemented (uint16_t pn)
 #if !defined(AN_KERNEL)
   case 200: /* call-with-values */
   case 201: /* %guard */
+  case 206: /* actor-spawn */
+  case 207: /* actor-self */
+  case 208: /* actor-send! */
+  case 209: /* actor-recv! */
+  case 210: /* actor-yield! */
+  case 211: /* actor-watch-irq! */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)

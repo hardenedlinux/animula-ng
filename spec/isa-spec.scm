@@ -430,7 +430,19 @@
   (prim 202 exact       (arity 1) (full check) (kernel check) (runtime "integral when inexact"))
   (prim 203 inexact     (arity 1) (full check) (kernel reject) (note "float32"))
   (prim 204 char->integer (arity 1) (full check) (kernel check))
-  (prim 205 integer->char (arity 1) (full check) (kernel check) (runtime "0..#x10FFFF")))
+  (prim 205 integer->char (arity 1) (full check) (kernel check) (runtime "0..#x10FFFF"))
+  (prim 206 actor-spawn (arity 1) (full check) (kernel reject)
+        (note "spawn a lightweight actor running thunk on a fixed one-shot stacklet; returns pid or #f"))
+  (prim 207 actor-self  (arity 0) (full allow) (kernel reject)
+        (note "return the current actor pid"))
+  (prim 208 actor-send! (arity 2) (full check) (kernel reject)
+        (note "(actor-send! pid msg): enqueue msg into pid's mailbox; returns #t or #f"))
+  (prim 209 actor-recv! (arity 1) (full check) (kernel reject)
+        (note "(actor-recv! timeout-ms): pop next msg or suspend current actor (<0 forever, 0 poll, >0 ms)"))
+  (prim 210 actor-yield! (arity 0) (full allow) (kernel reject)
+        (note "cooperatively yield to the next ready actor"))
+  (prim 211 actor-watch-irq! (arity 2) (full check) (kernel reject)
+        (note "(actor-watch-irq! pin flags): route GPIO edge IRQs as integer messages to the current actor")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).

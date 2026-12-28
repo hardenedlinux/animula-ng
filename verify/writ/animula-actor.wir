@@ -1,0 +1,170 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal verification model of the Animula-NG lightweight Actor scheduler
+;; (one-shot fixed stacklets, bounded mailboxes, and hardware IRQ watches).
+;;
+;; Verification-only model: proves single-running-actor mutual exclusion,
+;; bounded mailboxes, clean teardown of dead actors (zero leaked IRQ watches
+;; or queued messages), and empty mailbox whenever blocked in recv!.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-actor"))
+
+  (enum ActorState
+    Dead
+    Ready
+    Running
+    BlockedRecv
+    BlockedTimer)
+
+  (entity Actor
+    (field state ActorState)
+    (field mbox-count (Int :min 0 :max 8))
+    (field has-irq-watch Bool))
+
+  (state-machine Actor state
+    (:initial Dead)
+    (Dead Ready)
+    (Ready Running)
+    (Running Ready)
+    (Running BlockedRecv)
+    (Running BlockedTimer)
+    (BlockedRecv Ready)
+    (BlockedTimer Ready)
+    (Running Dead))
+
+  (fn running-count () (Int :min 0)
+    (count Actor (a) :where (= (. a state) Running)))
+
+  ;; 1. Single-threaded VM runs at most one actor at any instant.
+  (invariant at-most-one-running
+    (<= (running-count) 1))
+
+  ;; 2. Dead actors hold no queued messages and no active IRQ watch.
+  (invariant dead-actor-clean
+    (forall ((a Actor))
+      (=> (= (. a state) Dead)
+          (and (= (. a mbox-count) 0)
+               (not (. a has-irq-watch))))))
+
+  ;; 3. An actor waiting inside recv! must have an empty mailbox.
+  (invariant blocked-recv-empty-mbox
+    (forall ((a Actor))
+      (=> (= (. a state) BlockedRecv)
+          (= (. a mbox-count) 0))))
+
+  ;; 4. Every mailbox stays bounded at 8 messages.
+  (invariant mbox-bounded
+    (forall ((a Actor))
+      (<= (. a mbox-count) 8)))
+
+  (action alloc-dead-actor
+    (returns (Ref Actor))
+    (ensures (= (. result state) Dead))
+    (body
+      (let ((a (new Actor (state Dead) (mbox-count 0) (has-irq-watch false))))
+        (return a))))
+
+  (action spawn-actor
+    (params (a (Ref Actor)))
+    (aborts not-dead)
+    (ensures (= (. a state) Ready))
+    (body
+      (unless (= (. a state) Dead) (abort not-dead))
+      (set! (. a mbox-count) 0)
+      (set! (. a has-irq-watch) false)
+      (set! (. a state) Ready)))
+
+  (action dispatch-actor
+    (params (a (Ref Actor)))
+    (aborts not-ready another-running)
+    (ensures (= (. a state) Running))
+    (body
+      (unless (= (. a state) Ready) (abort not-ready))
+      (when (> (running-count) 0) (abort another-running))
+      (set! (. a state) Running)))
+
+  (action yield-actor
+    (params (a (Ref Actor)))
+    (aborts not-running)
+    (ensures (= (. a state) Ready))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (set! (. a state) Ready)))
+
+  (action sleep-actor
+    (params (a (Ref Actor)))
+    (aborts not-running)
+    (ensures (= (. a state) BlockedTimer))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (set! (. a state) BlockedTimer)))
+
+  (action wake-timer
+    (params (a (Ref Actor)))
+    (aborts not-sleeping)
+    (ensures (= (. a state) Ready))
+    (body
+      (unless (= (. a state) BlockedTimer) (abort not-sleeping))
+      (set! (. a state) Ready)))
+
+  (action recv-wait
+    (params (a (Ref Actor)))
+    (aborts not-running mbox-not-empty)
+    (ensures (= (. a state) BlockedRecv))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (when (> (. a mbox-count) 0) (abort mbox-not-empty))
+      (set! (. a state) BlockedRecv)))
+
+  (action recv-pop
+    (params (a (Ref Actor)))
+    (aborts not-running mbox-empty)
+    (ensures (= (. a mbox-count) (- (old (. a mbox-count)) 1)))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (when (= (. a mbox-count) 0) (abort mbox-empty))
+      (set! (. a mbox-count) (- (. a mbox-count) 1))))
+
+  (action recv-timeout
+    (params (a (Ref Actor)))
+    (aborts not-blocked-recv)
+    (ensures (= (. a state) Ready))
+    (body
+      (unless (= (. a state) BlockedRecv) (abort not-blocked-recv))
+      (set! (. a state) Ready)))
+
+  (action deliver-msg
+    (params (a (Ref Actor)))
+    (aborts actor-dead mbox-full)
+    (ensures
+      (=> (= (old (. a state)) BlockedRecv)
+          (and (= (. a state) Ready) (= (. a mbox-count) 0))))
+    (body
+      (when (= (. a state) Dead) (abort actor-dead))
+      (if (= (. a state) BlockedRecv)
+          (then (set! (. a state) Ready))
+          (else
+            (when (>= (. a mbox-count) 8) (abort mbox-full))
+            (set! (. a mbox-count) (+ (. a mbox-count) 1))))))
+
+  (action watch-irq
+    (params (a (Ref Actor)) (enable Bool))
+    (aborts not-running)
+    (ensures (= (. a has-irq-watch) enable))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (set! (. a has-irq-watch) enable)))
+
+  (action exit-actor
+    (params (a (Ref Actor)))
+    (aborts not-running)
+    (ensures
+      (= (. a state) Dead)
+      (= (. a mbox-count) 0)
+      (not (. a has-irq-watch)))
+    (body
+      (unless (= (. a state) Running) (abort not-running))
+      (set! (. a mbox-count) 0)
+      (set! (. a has-irq-watch) false)
+      (set! (. a state) Dead))))

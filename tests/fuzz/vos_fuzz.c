@@ -117,4 +117,20 @@ int32_t os_reset (void)
 {
   return AN_VOS_ENOTSUP;
 }
+int32_t os_irq_watch (uint32_t pin, uint32_t flags, uint32_t target_pid)
+{
+  (void)pin;
+  (void)flags;
+  (void)target_pid;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
+                      uint32_t timeout_ms)
+{
+  (void)pid_out;
+  (void)pin_out;
+  (void)edge_out;
+  (void)timeout_ms;
+  return 0;
+}
 #endif

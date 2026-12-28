@@ -503,6 +503,33 @@ static void shade_roots (an_vm *vm)
     shade_obj (vm, vm->roots[i]);
   if (vm->clo != 0u)
     shade_ref (vm, vm->clo);
+#if !defined(AN_KERNEL)
+  {
+    uint32_t a, m;
+    for (a = 0u; a < AN_MAX_ACTORS; a++)
+    {
+      const an_actor *ac = &vm->actors[a];
+      if (ac->state == AN_ACTOR_DEAD)
+        continue;
+      if (a != (uint32_t)vm->cur_actor)
+      {
+        if (ac->stack != NULL)
+        {
+          uint32_t lim = (ac->sp < ac->stack_cap) ? ac->sp : ac->stack_cap;
+          for (i = 0u; i < lim; i++)
+            shade_obj (vm, ac->stack[i]);
+        }
+        if (ac->clo != 0u)
+          shade_ref (vm, ac->clo);
+      }
+      for (m = 0u; m < ac->mbox_count && m < AN_MAILBOX_CAP; m++)
+      {
+        uint32_t idx = ((uint32_t)ac->mbox_head + m) % AN_MAILBOX_CAP;
+        shade_obj (vm, ac->mbox[idx]);
+      }
+    }
+  }
+#endif
 }
 
 static void shade_rem_set (an_vm *vm)

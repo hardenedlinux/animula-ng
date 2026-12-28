@@ -382,6 +382,41 @@ enum
 #define AN_PC_RESUME 0xFFFFFFF0u
 #define AN_PC_HALT 0xFFFFFFF1u
 
+#if !defined(AN_KERNEL)
+#define AN_MAX_ACTORS 8u
+#define AN_ACTOR_STACK 128u
+#define AN_MAILBOX_CAP 8u
+#define AN_ACTOR_QUANTUM 64u
+
+enum an_actor_state
+{
+  AN_ACTOR_DEAD = 0,
+  AN_ACTOR_READY = 1,
+  AN_ACTOR_RUNNING = 2,
+  AN_ACTOR_BLOCKED_RECV = 3,
+  AN_ACTOR_BLOCKED_TIMER = 4
+};
+
+typedef struct an_actor
+{
+  uint8_t state;
+  uint8_t mbox_head;
+  uint8_t mbox_count;
+  uint8_t pad;
+  uint32_t irq_watch_mask;
+  an_obj *stack;
+  uint32_t stack_cap;
+  uint32_t pc;
+  uint32_t sp;
+  uint32_t fp;
+  uint32_t base;
+  uint32_t clo;
+  uint32_t depth;
+  uint64_t wake_ns;
+  an_obj mbox[AN_MAILBOX_CAP];
+} an_actor;
+#endif
+
 typedef struct an_vm
 {
   an_prog *prog;
@@ -468,6 +503,17 @@ typedef struct an_vm
   an_status status;
   an_obj result; /* top of stack when main halts */
   char errmsg[AN_ERRMSG];
+#if !defined(AN_KERNEL)
+  an_obj *main_stack;
+  uint32_t main_stack_cap;
+  an_obj *actor_stacks;
+  an_actor actors[AN_MAX_ACTORS];
+  uint8_t cur_actor;
+  uint8_t actor_count;
+  uint16_t actor_quantum;
+  bool main_done;
+  an_obj main_result;
+#endif
 } an_vm;
 
 /* ------------------------------------------------------------------ */

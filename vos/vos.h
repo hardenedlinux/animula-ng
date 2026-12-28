@@ -83,6 +83,21 @@ int32_t os_i2c_write (uint32_t bus, uint8_t addr, const uint8_t *buf,
 int32_t os_spi_transceive (uint32_t bus, int32_t cs_pin, const uint8_t *tx,
                            size_t tx_len, uint8_t *rx, size_t rx_len);
 int32_t os_reset (void);
+
+/* Hardware IRQ edge flags for os_irq_watch / actor-watch-irq!. */
+#define AN_IRQ_NONE 0x00u
+#define AN_IRQ_RISING 0x01u
+#define AN_IRQ_FALLING 0x02u
+#define AN_IRQ_BOTH 0x03u
+
+/* Route edge IRQs for `pin' into the event queue tagged with `target_pid'.
+ * Passing flags == AN_IRQ_NONE disables and detaches the watch. */
+int32_t os_irq_watch (uint32_t pin, uint32_t flags, uint32_t target_pid);
+
+/* Pop the next hardware event from the queue, waiting up to `timeout_ms'.
+ * Returns 1 if an event was written, 0 on timeout/empty, or negative err. */
+int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
+                      uint32_t timeout_ms);
 #endif
 
 #endif /* ANIMULA_VOS_H */
