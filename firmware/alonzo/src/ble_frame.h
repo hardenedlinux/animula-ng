@@ -35,6 +35,7 @@
 /* Frame types */
 #define ALONZO_FT_CONSOLE_TX 0x01u
 #define ALONZO_FT_CONSOLE_RX 0x02u
+#define ALONZO_FT_LINK_STATE 0x03u
 #define ALONZO_FT_XFER_BEGIN 0x10u
 #define ALONZO_FT_XFER_DATA 0x11u
 #define ALONZO_FT_XFER_END 0x12u

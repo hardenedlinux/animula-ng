@@ -563,19 +563,22 @@
       (set! (. b phase) RuntimeUsbDisk)
       (set! (. b led) AmberBreath)))
 
-  ;; (usb-disk #f): release MSC and return to normal green breathing.
+  ;; (usb-disk #f): release MSC and return to blue (if BLE connected) or green breathing.
   (action runtime-exit-usb-disk
     (params (b (Ref AlonzoBoard)))
     (aborts wrong-phase)
     (ensures
       (= (. b phase) RuntimeNormal)
       (not (. b usb-disk-mode))
-      (= (. b led) GreenBreath))
+      (=> (= (. b ble) BleConnected) (= (. b led) BlueBreath))
+      (=> (!= (. b ble) BleConnected) (= (. b led) GreenBreath)))
     (body
       (unless (= (. b phase) RuntimeUsbDisk) (abort wrong-phase))
       (set! (. b usb-disk-mode) false)
       (set! (. b phase) RuntimeNormal)
-      (set! (. b led) GreenBreath)))
+      (if (= (. b ble) BleConnected)
+          (then (set! (. b led) BlueBreath))
+          (else (set! (. b led) GreenBreath)))))
 
   (action runtime-ble-connect
     (params (b (Ref AlonzoBoard)))

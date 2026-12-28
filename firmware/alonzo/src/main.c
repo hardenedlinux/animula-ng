@@ -102,6 +102,7 @@ static gc_stats_t g_gc_stats;
 static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
 static uint8_t g_cap[ALONZO_CAP_BYTES];
 static bool g_tf_mounted;
+static bool g_ble_connected;
 static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
@@ -963,7 +964,7 @@ static void handle_cmd_usb_disk (link_state_t *ls, bool enable)
       link_printf (ls, "(error io \"usb-disk disable failed (%d)\")\n", rc);
       return;
     }
-    set_hb_mode (&led_green, NULL, 125u);
+    set_hb_mode (g_ble_connected ? &led_blue : &led_green, NULL, 125u);
   }
 }
 
@@ -1343,6 +1344,15 @@ static void handle_frame (link_state_t *ls)
     ls->reply_framed = saved;
     break;
   }
+
+  case ALONZO_FT_LINK_STATE:
+    if (ls->id == LINK_BLE && f->len >= 1u)
+    {
+      g_ble_connected = (f->payload[0] != 0u);
+      if (!alonzo_usb_is_disk_mode ())
+        set_hb_mode (g_ble_connected ? &led_blue : &led_green, NULL, 125u);
+    }
+    break;
 
   case ALONZO_FT_XFER_BEGIN:
     handle_xfer_begin (ls, f);

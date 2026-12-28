@@ -111,6 +111,18 @@ static void start_advertising (void)
   gap_start_advertising (0);
 }
 
+static void notify_stm32_link_state (bool connected)
+{
+  uint8_t payload[1];
+  uint8_t wire[ALONZO_FRAME_MAX_WIRE];
+  size_t wlen;
+
+  payload[0] = connected ? 1u : 0u;
+  wlen = alonzo_frame_encode (wire, ALONZO_FT_LINK_STATE, 0u, payload, 1u);
+  if (wlen > 0u)
+    alonzo_gatt_uart_send_bytes (wire, (uint16_t)wlen);
+}
+
 static void app_gap_evt_cb (gap_event_t *p_event)
 {
   switch (p_event->type)
@@ -121,6 +133,7 @@ static void app_gap_evt_cb (gap_event_t *p_event)
 
   case GAP_EVT_SLAVE_CONNECT:
     alonzo_gatt_set_connected (p_event->param.slave_connect.conidx);
+    notify_stm32_link_state (true);
     gatt_mtu_exchange_req (p_event->param.slave_connect.conidx);
     gap_conn_param_update (p_event->param.slave_connect.conidx, 6, 12, 0, 500);
     break;
@@ -131,6 +144,7 @@ static void app_gap_evt_cb (gap_event_t *p_event)
 
   case GAP_EVT_DISCONNECT:
     alonzo_gatt_set_disconnected ();
+    notify_stm32_link_state (false);
     start_advertising ();
     break;
 

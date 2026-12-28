@@ -55,7 +55,6 @@ typedef struct
   bool has_rssi;
   bool connected;
   bool has_animula_uuid;
-  bool has_animula_name;
 } dev_entry_t;
 
 static char g_err[256];
@@ -105,20 +104,6 @@ static bool str_eq_ci (const char *a, const char *b)
     b++;
   }
   return *a == '\0' && *b == '\0';
-}
-
-static bool str_prefix_ci (const char *s, const char *pfx)
-{
-  if (!s || !pfx)
-    return false;
-  while (*pfx)
-  {
-    if (tolower ((unsigned char)*s) != tolower ((unsigned char)*pfx))
-      return false;
-    s++;
-    pfx++;
-  }
-  return true;
 }
 
 static void copy_str (char *dst, size_t cap, const char *src)
@@ -329,12 +314,7 @@ static void parse_device_props (DBusMessageIter *props, dev_entry_t *d)
       const char *s = NULL;
       dbus_message_iter_get_basic (&var, &s);
       if (d->name[0] == '\0' || strcmp (key, "Name") == 0)
-      {
         copy_str (d->name, sizeof (d->name), s);
-        if (str_prefix_ci (d->name, "Alonzo-")
-            || str_prefix_ci (d->name, "Animula-"))
-          d->has_animula_name = true;
-      }
     }
     else if (key && strcmp (key, "RSSI") == 0
              && dbus_message_iter_get_arg_type (&var) == DBUS_TYPE_INT16)
@@ -421,7 +401,7 @@ static size_t collect_devices (DBusConnection *conn, dev_entry_t *out,
 
 static bool is_animula_device (const dev_entry_t *d)
 {
-  return d->has_animula_uuid || d->has_animula_name;
+  return d->has_animula_uuid;
 }
 
 static void append_sexp_str (char *out, size_t cap, size_t *pos, const char *s)

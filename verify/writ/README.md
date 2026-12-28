@@ -29,7 +29,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 
 | spec | obligations | proved | failed | unknown | solver |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `verify/writ/alonzo-lifecycle.wir` | 613 | 613 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/alonzo-lifecycle.wir` | 616 | 616 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-link.wir` | 260 | 260 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
@@ -70,10 +70,9 @@ and connection rules.
 | `only-animula-tag-connected` | Connected BLE nodes must advertise the open `ANIMULA` 128-bit Service UUID | `tools/animula_ble.c`, `firmware/fr8016/proj_main.c` | Connecting to unrelated BLE devices by name heuristic |
 | `at-most-one-ble-connection` | Host CLI keeps at most one active BLE connection | `tools/animula-cli.in` (`open-ble-link`, `resolve-ble-target`) | Ambiguous multi-device auto-connect or duplicate active links |
 
-Note on `only-animula-tag-connected`: the model captures the target protocol
-contract (strict matching on Service UUID
-`a1000001-414e-494d-554c-410000000001`). Removing the legacy name heuristic in
-`tools/animula_ble.c` aligns the host scanner with this invariant.
+Note on `only-animula-tag-connected`: `tools/animula_ble.c` matches strictly on
+the open `ANIMULA` Service UUID (`a1000001-414e-494d-554c-410000000001`) with no
+name heuristic.
 
 ## State diagrams
 
