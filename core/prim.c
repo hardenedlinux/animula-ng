@@ -988,16 +988,28 @@ bool an_prim_implemented (uint16_t pn)
     return true;
 #endif
 #if !defined(AN_KERNEL)
-  case 6:  /* display */
-  case 7:  /* apply */
-  case 18: /* for-each */
-  case 19: /* map */
-  case 26: /* usleep */
-  case 30: /* get-board-id */
-  case 34: /* read-char */
-  case 35: /* read-string */
-  case 36: /* read-line */
-  case 45: /* with-exception-handler */
+  case 6:   /* display */
+  case 7:   /* apply */
+  case 18:  /* for-each */
+  case 19:  /* map */
+  case 26:  /* usleep */
+  case 27:  /* device-configure! */
+  case 28:  /* gpio-set! */
+  case 29:  /* gpio-toggle! */
+  case 30:  /* get-board-id */
+  case 34:  /* read-char */
+  case 35:  /* read-string */
+  case 36:  /* read-line */
+  case 38:  /* i2c-read-byte! */
+  case 39:  /* i2c-write-byte! */
+  case 42:  /* spi-transceive! */
+  case 43:  /* i2c-read-list! */
+  case 44:  /* i2c-write-list! */
+  case 45:  /* with-exception-handler */
+  case 70:  /* i2c-read-bytevector! */
+  case 79:  /* i2c-write-bytevector! */
+  case 106: /* gpio-get */
+  case 107: /* vm-reset! */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -1131,6 +1143,277 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       return AN_E_UNSUPPORTED;
     if (rc != AN_VOS_OK)
       return AN_E_RANGE;
+    *out = an_unspec ();
+    return AN_OK;
+  }
+  case 27: /* device-configure! (packed = (pin << 8) | flags) */
+  {
+    int32_t packed, rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    packed = an_int_val (a);
+    if (packed < 0)
+      return AN_E_RANGE;
+    rc = os_gpio_configure ((uint32_t)packed >> 8, (uint32_t)packed & 0xFFu);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 28: /* gpio-set! (pin val) */
+  {
+    int32_t rc;
+    bool high;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    if (b.t == AN_T_BOOL)
+      high = (b.v != 0u);
+    else if (b.t == AN_T_INT)
+      high = (an_int_val (b) != 0);
+    else
+      return AN_E_TYPE;
+    rc = os_gpio_set ((uint32_t)an_int_val (a), high);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 29: /* gpio-toggle! (pin) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    rc = os_gpio_toggle ((uint32_t)an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 38: /* i2c-read-byte! (bus addr reg) */
+  {
+    uint8_t val = 0u;
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F
+        || an_int_val (c) < 0 || an_int_val (c) > 0xFF)
+      return AN_E_RANGE;
+    rc = os_i2c_read_reg ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b),
+                          (uint8_t)an_int_val (c), &val);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc == AN_VOS_OK) ? an_int ((int32_t)val) : an_false ();
+    return AN_OK;
+  }
+  case 39: /* i2c-write-byte! (bus addr reg val) */
+  {
+    an_obj d = args[3];
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT
+        || d.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F
+        || an_int_val (c) < 0 || an_int_val (c) > 0xFF || an_int_val (d) < 0
+        || an_int_val (d) > 0xFF)
+      return AN_E_RANGE;
+    rc = os_i2c_write_reg ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b),
+                           (uint8_t)an_int_val (c), (uint8_t)an_int_val (d));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 42: /* spi-transceive! (bus cs-pin tx-bv rx-len) */
+  {
+    an_obj d = args[3];
+    uint8_t tx_buf[256];
+    uint8_t rx_buf[256];
+    int32_t cs_pin = -1;
+    uint32_t tx_len, rx_len, i;
+    int32_t rc;
+    if (a.t != AN_T_INT || !is_bv (c) || d.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (b.t == AN_T_BOOL && b.v == 0u)
+      cs_pin = -1;
+    else if (b.t == AN_T_INT && an_int_val (b) >= 0)
+      cs_pin = an_int_val (b);
+    else if (b.t == AN_T_INT)
+      return AN_E_RANGE;
+    else
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (d) < 0 || an_int_val (d) > 256)
+      return AN_E_RANGE;
+    tx_len = an_seq_len (vm, c);
+    if (tx_len > 256u)
+      return AN_E_RANGE;
+    rx_len = (uint32_t)an_int_val (d);
+    for (i = 0u; i < tx_len; i++)
+      tx_buf[i] = an_seq_byte (vm, c, i);
+    rc = os_spi_transceive ((uint32_t)an_int_val (a), cs_pin, tx_buf, tx_len,
+                            rx_buf, rx_len);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc != AN_VOS_OK)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, rx_len);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, rx_len, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < rx_len; i++)
+      an_heap_set_byte (vm, out->v, i, rx_buf[i]);
+    return AN_OK;
+  }
+  case 43: /* i2c-read-list! (bus addr len) */
+  {
+    uint8_t buf[256];
+    uint32_t len, i;
+    int32_t rc;
+    an_obj lst = an_null ();
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F
+        || an_int_val (c) < 0 || an_int_val (c) > 256)
+      return AN_E_RANGE;
+    len = (uint32_t)an_int_val (c);
+    rc = os_i2c_read ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b), buf,
+                      len);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc != AN_VOS_OK)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, len);
+    if (st != AN_OK)
+      return st;
+    if (!an_push_root (vm, lst))
+      return AN_E_INTERNAL;
+    for (i = len; i > 0u; i--)
+    {
+      an_obj node;
+      st = an_cons (vm, an_int ((int32_t)buf[i - 1u]), lst, &node);
+      if (st != AN_OK)
+      {
+        an_pop_roots (vm, 1);
+        return st;
+      }
+      lst = node;
+      vm->roots[vm->nroots - 1u] = lst;
+    }
+    an_pop_roots (vm, 1);
+    *out = lst;
+    return AN_OK;
+  }
+  case 44: /* i2c-write-list! (bus addr byte-list) */
+  {
+    uint8_t buf[256];
+    uint32_t len = 0u;
+    an_obj cur = c;
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F)
+      return AN_E_RANGE;
+    while (cur.t == AN_T_PAIR)
+    {
+      an_obj hd = an_car (vm, cur);
+      if (len >= 256u)
+        return AN_E_RANGE;
+      if (hd.t != AN_T_INT)
+        return AN_E_TYPE;
+      if (an_int_val (hd) < 0 || an_int_val (hd) > 0xFF)
+        return AN_E_RANGE;
+      buf[len++] = (uint8_t)an_int_val (hd);
+      cur = an_cdr (vm, cur);
+    }
+    if (cur.t != AN_T_NULL)
+      return AN_E_TYPE;
+    rc = os_i2c_write ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b), buf,
+                       len);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 70: /* i2c-read-bytevector! (bus addr len) */
+  {
+    uint8_t buf[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F
+        || an_int_val (c) < 0 || an_int_val (c) > 256)
+      return AN_E_RANGE;
+    len = (uint32_t)an_int_val (c);
+    rc = os_i2c_read ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b), buf,
+                      len);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc != AN_VOS_OK)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, len);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, len, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < len; i++)
+      an_heap_set_byte (vm, out->v, i, buf[i]);
+    return AN_OK;
+  }
+  case 79: /* i2c-write-bytevector! (bus addr bv) */
+  {
+    uint8_t buf[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || !is_bv (c))
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (b) > 0x7F)
+      return AN_E_RANGE;
+    len = an_seq_len (vm, c);
+    if (len > 256u)
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      buf[i] = an_seq_byte (vm, c, i);
+    rc = os_i2c_write ((uint32_t)an_int_val (a), (uint8_t)an_int_val (b), buf,
+                       len);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 106: /* gpio-get (pin) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    rc = os_gpio_get ((uint32_t)an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc < 0)
+      return AN_E_RANGE;
+    *out = an_bool (rc != 0);
+    return AN_OK;
+  }
+  case 107: /* vm-reset! () */
+  {
+    int32_t rc = os_reset ();
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
     *out = an_unspec ();
     return AN_OK;
   }

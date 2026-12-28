@@ -11,11 +11,21 @@
 #include "../boom/boom_pool.h"
 #include "../vos.h"
 
+#include <string.h>
+
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#if defined(CONFIG_I2C)
+#include <zephyr/drivers/i2c.h>
+#endif
+#if defined(CONFIG_SPI)
+#include <zephyr/drivers/spi.h>
+#endif
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/ring_buffer.h>
 
 #ifndef CONFIG_ANIMULA_POOL_KB
@@ -218,4 +228,290 @@ const char *os_board_id (void)
 #else
   return "zephyr-generic";
 #endif
+}
+
+/* --------------------------------------------------------------------------
+ * Integer-indexed peripheral table (O(1), zero symbol allocation).
+ *
+ * GPIO indices (Alonzo):
+ *   0 = led0 (red)    1 = led1 (green)  2 = led2 (blue)  3 = sw0 (user btn)
+ *   4 = PB8           5 = PB9           6 = PB5          7 = PB6
+ *   8 = PB7
+ *   NOTE: led3 (white LED / PA15) is intentionally excluded to preserve the
+ *   DFU White Mode invariant.
+ *
+ * I2C bus indices: 2 = i2c2, 3 = i2c3 (0 and 1 are NULL).
+ * SPI bus indices: 2 = spi2 (1 is NULL to protect TF card spi1).
+ * -------------------------------------------------------------------------- */
+
+static void (*g_led_hook) (uint32_t pin);
+
+void vos_zephyr_set_led_hook (void (*cb) (uint32_t pin))
+{
+  g_led_hook = cb;
+}
+
+static const struct gpio_dt_spec zephyr_gpio_tab[] = {
+  GPIO_DT_SPEC_GET_OR (DT_ALIAS (led0), gpios, {0}),
+  GPIO_DT_SPEC_GET_OR (DT_ALIAS (led1), gpios, {0}),
+  GPIO_DT_SPEC_GET_OR (DT_ALIAS (led2), gpios, {0}),
+  GPIO_DT_SPEC_GET_OR (DT_ALIAS (sw0), gpios, {0}),
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(gpiob), okay)
+  {DEVICE_DT_GET (DT_NODELABEL (gpiob)), 8u, 0u},
+  {DEVICE_DT_GET (DT_NODELABEL (gpiob)), 9u, 0u},
+  {DEVICE_DT_GET (DT_NODELABEL (gpiob)), 5u, 0u},
+  {DEVICE_DT_GET (DT_NODELABEL (gpiob)), 6u, 0u},
+  {DEVICE_DT_GET (DT_NODELABEL (gpiob)), 7u, 0u},
+#endif
+};
+
+static const struct gpio_dt_spec *gpio_lookup (uint32_t pin)
+{
+  const struct gpio_dt_spec *spec;
+
+  if (pin >= (uint32_t)ARRAY_SIZE (zephyr_gpio_tab))
+    return NULL;
+  spec = &zephyr_gpio_tab[pin];
+  if (!spec->port || !gpio_is_ready_dt (spec))
+    return NULL;
+  return spec;
+}
+
+int32_t os_gpio_configure (uint32_t pin, uint32_t flags)
+{
+  const struct gpio_dt_spec *spec = gpio_lookup (pin);
+  gpio_flags_t zflags = 0;
+
+  if (!spec)
+    return AN_VOS_ENOENT;
+
+  if (flags & AN_GPIO_OUTPUT)
+    zflags |= (flags & AN_GPIO_INIT_HIGH) ? GPIO_OUTPUT_ACTIVE
+                                          : GPIO_OUTPUT_INACTIVE;
+  else
+    zflags |= GPIO_INPUT;
+
+  if (flags & AN_GPIO_PULL_UP)
+    zflags |= GPIO_PULL_UP;
+  if (flags & AN_GPIO_PULL_DOWN)
+    zflags |= GPIO_PULL_DOWN;
+  if (flags & AN_GPIO_ACTIVE_LOW)
+    zflags |= GPIO_ACTIVE_LOW;
+
+  if (pin <= 2u && (flags & AN_GPIO_OUTPUT) && g_led_hook)
+    g_led_hook (pin);
+
+  return (gpio_pin_configure_dt (spec, zflags) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+
+int32_t os_gpio_set (uint32_t pin, bool high)
+{
+  const struct gpio_dt_spec *spec = gpio_lookup (pin);
+
+  if (!spec)
+    return AN_VOS_ENOENT;
+  if (pin <= 2u && g_led_hook)
+    g_led_hook (pin);
+  return (gpio_pin_set_dt (spec, high ? 1 : 0) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+
+int32_t os_gpio_toggle (uint32_t pin)
+{
+  const struct gpio_dt_spec *spec = gpio_lookup (pin);
+
+  if (!spec)
+    return AN_VOS_ENOENT;
+  if (pin <= 2u && g_led_hook)
+    g_led_hook (pin);
+  return (gpio_pin_toggle_dt (spec) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+
+int32_t os_gpio_get (uint32_t pin)
+{
+  const struct gpio_dt_spec *spec = gpio_lookup (pin);
+  int v;
+
+  if (!spec)
+    return AN_VOS_ENOENT;
+  v = gpio_pin_get_dt (spec);
+  if (v < 0)
+    return AN_VOS_EIO;
+  return (v > 0) ? 1 : 0;
+}
+
+#if defined(CONFIG_I2C)
+static const struct device *const zephyr_i2c_tab[] = {
+  NULL,
+  NULL,
+  DEVICE_DT_GET_OR_NULL (DT_NODELABEL (i2c2)),
+  DEVICE_DT_GET_OR_NULL (DT_NODELABEL (i2c3)),
+};
+
+static const struct device *i2c_lookup (uint32_t bus)
+{
+  const struct device *dev;
+
+  if (bus >= (uint32_t)ARRAY_SIZE (zephyr_i2c_tab))
+    return NULL;
+  dev = zephyr_i2c_tab[bus];
+  if (!dev || !device_is_ready (dev))
+    return NULL;
+  return dev;
+}
+
+int32_t os_i2c_read_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t *out)
+{
+  const struct device *dev = i2c_lookup (bus);
+
+  if (!dev || !out)
+    return dev ? AN_VOS_EINVAL : AN_VOS_ENOENT;
+  return (i2c_reg_read_byte (dev, addr, reg, out) == 0) ? AN_VOS_OK
+                                                        : AN_VOS_EIO;
+}
+
+int32_t os_i2c_write_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t val)
+{
+  const struct device *dev = i2c_lookup (bus);
+
+  if (!dev)
+    return AN_VOS_ENOENT;
+  return (i2c_reg_write_byte (dev, addr, reg, val) == 0) ? AN_VOS_OK
+                                                         : AN_VOS_EIO;
+}
+
+int32_t os_i2c_read (uint32_t bus, uint8_t addr, uint8_t *buf, size_t len)
+{
+  const struct device *dev = i2c_lookup (bus);
+
+  if (!dev)
+    return AN_VOS_ENOENT;
+  if (len == 0u)
+    return AN_VOS_OK;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  return (i2c_read (dev, buf, len, addr) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+
+int32_t os_i2c_write (uint32_t bus, uint8_t addr, const uint8_t *buf,
+                      size_t len)
+{
+  const struct device *dev = i2c_lookup (bus);
+
+  if (!dev)
+    return AN_VOS_ENOENT;
+  if (len > 0u && !buf)
+    return AN_VOS_EINVAL;
+  return (i2c_write (dev, buf, len, addr) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+#else
+int32_t os_i2c_read_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t *out)
+{
+  (void)bus;
+  (void)addr;
+  (void)reg;
+  (void)out;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_write_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t val)
+{
+  (void)bus;
+  (void)addr;
+  (void)reg;
+  (void)val;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_read (uint32_t bus, uint8_t addr, uint8_t *buf, size_t len)
+{
+  (void)bus;
+  (void)addr;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_write (uint32_t bus, uint8_t addr, const uint8_t *buf,
+                      size_t len)
+{
+  (void)bus;
+  (void)addr;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+#endif
+
+#if defined(CONFIG_SPI)
+static const struct device *const zephyr_spi_tab[] = {
+  NULL,
+  NULL, /* spi1 is reserved for the onboard microSD/TF card */
+  DEVICE_DT_GET_OR_NULL (DT_NODELABEL (spi2)),
+};
+
+static const struct device *spi_lookup (uint32_t bus)
+{
+  const struct device *dev;
+
+  if (bus >= (uint32_t)ARRAY_SIZE (zephyr_spi_tab))
+    return NULL;
+  dev = zephyr_spi_tab[bus];
+  if (!dev || !device_is_ready (dev))
+    return NULL;
+  return dev;
+}
+
+int32_t os_spi_transceive (uint32_t bus, int32_t cs_pin, const uint8_t *tx,
+                           size_t tx_len, uint8_t *rx, size_t rx_len)
+{
+  const struct device *dev = spi_lookup (bus);
+  const struct gpio_dt_spec *cs = NULL;
+  struct spi_config cfg;
+  struct spi_buf txb = {.buf = (void *)tx, .len = tx_len};
+  struct spi_buf rxb = {.buf = rx, .len = rx_len};
+  struct spi_buf_set txs = {.buffers = &txb, .count = (tx_len > 0u) ? 1u : 0u};
+  struct spi_buf_set rxs = {.buffers = &rxb, .count = (rx_len > 0u) ? 1u : 0u};
+  int rc;
+
+  if (!dev)
+    return AN_VOS_ENOENT;
+  if (cs_pin >= 0)
+  {
+    cs = gpio_lookup ((uint32_t)cs_pin);
+    if (!cs)
+      return AN_VOS_ENOENT;
+  }
+
+  memset (&cfg, 0, sizeof (cfg));
+  cfg.frequency = 1000000u;
+  cfg.operation = SPI_WORD_SET (8) | SPI_OP_MODE_MASTER | SPI_TRANSFER_MSB;
+
+  if (cs)
+    (void)gpio_pin_set_dt (cs, 1);
+  rc = spi_transceive (dev, &cfg, (tx_len > 0u) ? &txs : NULL,
+                       (rx_len > 0u) ? &rxs : NULL);
+  if (cs)
+    (void)gpio_pin_set_dt (cs, 0);
+
+  return (rc == 0) ? AN_VOS_OK : AN_VOS_EIO;
+}
+#else
+int32_t os_spi_transceive (uint32_t bus, int32_t cs_pin, const uint8_t *tx,
+                           size_t tx_len, uint8_t *rx, size_t rx_len)
+{
+  (void)bus;
+  (void)cs_pin;
+  (void)tx;
+  (void)tx_len;
+  (void)rx;
+  (void)rx_len;
+  return AN_VOS_ENOTSUP;
+}
+#endif
+
+int32_t os_reset (void)
+{
+  k_msleep (20);
+  sys_reboot (SYS_REBOOT_COLD);
+  return AN_VOS_OK;
 }

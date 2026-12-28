@@ -91,3 +91,85 @@ const char *os_board_id (void)
 {
   return "linux-host";
 }
+
+#if !defined(AN_KERNEL)
+int32_t os_gpio_configure (uint32_t pin, uint32_t flags)
+{
+  (void)pin;
+  (void)flags;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_gpio_set (uint32_t pin, bool high)
+{
+  (void)pin;
+  (void)high;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_gpio_toggle (uint32_t pin)
+{
+  (void)pin;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_gpio_get (uint32_t pin)
+{
+  (void)pin;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_read_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t *out)
+{
+  (void)bus;
+  (void)addr;
+  (void)reg;
+  (void)out;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_write_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t val)
+{
+  (void)bus;
+  (void)addr;
+  (void)reg;
+  (void)val;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_read (uint32_t bus, uint8_t addr, uint8_t *buf, size_t len)
+{
+  (void)bus;
+  (void)addr;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_i2c_write (uint32_t bus, uint8_t addr, const uint8_t *buf,
+                      size_t len)
+{
+  (void)bus;
+  (void)addr;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_spi_transceive (uint32_t bus, int32_t cs_pin, const uint8_t *tx,
+                           size_t tx_len, uint8_t *rx, size_t rx_len)
+{
+  (void)bus;
+  (void)cs_pin;
+  (void)tx;
+  (void)tx_len;
+  (void)rx;
+  (void)rx_len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_reset (void)
+{
+  return AN_VOS_ENOTSUP;
+}
+#endif

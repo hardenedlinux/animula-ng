@@ -60,4 +60,29 @@ const char *os_platform (void);
 /* Board / hardware identifier, for (get-board-id). */
 const char *os_board_id (void);
 
+#if !defined(AN_KERNEL)
+/* GPIO configure flag bits (low 8 bits of packed (pin << 8) | flags). */
+#define AN_GPIO_INPUT 0x00u
+#define AN_GPIO_OUTPUT 0x01u
+#define AN_GPIO_PULL_UP 0x02u
+#define AN_GPIO_PULL_DOWN 0x04u
+#define AN_GPIO_ACTIVE_LOW 0x08u
+#define AN_GPIO_INIT_HIGH 0x10u
+
+/* Optional peripheral hooks (integer-indexed board tables; return
+ * AN_VOS_ENOTSUP on hosts without hardware I/O). */
+int32_t os_gpio_configure (uint32_t pin, uint32_t flags);
+int32_t os_gpio_set (uint32_t pin, bool high);
+int32_t os_gpio_toggle (uint32_t pin);
+int32_t os_gpio_get (uint32_t pin);
+int32_t os_i2c_read_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t *out);
+int32_t os_i2c_write_reg (uint32_t bus, uint8_t addr, uint8_t reg, uint8_t val);
+int32_t os_i2c_read (uint32_t bus, uint8_t addr, uint8_t *buf, size_t len);
+int32_t os_i2c_write (uint32_t bus, uint8_t addr, const uint8_t *buf,
+                      size_t len);
+int32_t os_spi_transceive (uint32_t bus, int32_t cs_pin, const uint8_t *tx,
+                           size_t tx_len, uint8_t *rx, size_t rx_len);
+int32_t os_reset (void);
+#endif
+
 #endif /* ANIMULA_VOS_H */

@@ -253,6 +253,12 @@ static struct fs_mount_t tf_mp = {
   .fs_data = &tf_fatfs,
 };
 
+static void on_vm_led_write (uint32_t pin)
+{
+  ARG_UNUSED (pin);
+  g_hb_override = true;
+}
+
 static void board_io_init (void)
 {
   if (gpio_is_ready_dt (&led_red))
@@ -1534,6 +1540,7 @@ int main (void)
   g_xfer.crc32 = 0xFFFFFFFFu;
 
   board_io_init ();
+  vos_zephyr_set_led_hook (on_vm_led_write);
   /* Instant green LED feedback during USB enumeration (zero timer IRQ load). */
   if (gpio_is_ready_dt (&led_green))
     (void)gpio_pin_set_dt (&led_green, 1);

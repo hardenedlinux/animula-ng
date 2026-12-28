@@ -12,5 +12,6 @@
 void vos_zephyr_pool_stats (size_t *used, size_t *peak);
 void vos_zephyr_tx_capture_begin (uint8_t *buf, size_t cap);
 size_t vos_zephyr_tx_capture_end (void);
+void vos_zephyr_set_led_hook (void (*cb) (uint32_t pin));
 
 #endif /* ANIMULA_VOS_ZEPHYR_H */
