@@ -883,6 +883,12 @@
                   next
                   (loop next))))))))
 
+(define (default-stage-name file)
+  (let ((base (basename file)))
+    (if (string=? base "zephyr.bin")
+        "firmware.bin"
+        base)))
+
 (define (animula-repl! l laco-bin)
   (let* ((rl-api (get-readline-api))
          (home (getenv "HOME"))
@@ -960,7 +966,7 @@
                             (call-with-values (lambda () (split-first-word (substring trimmed 7)))
                               (lambda (file name)
                                 (let ((data (read-file-bv file))
-                                      (target (if (string=? name "") (basename file) name)))
+                                      (target (if (string=? name "") (default-stage-name file) name)))
                                   (do-transfer! l KIND-STAGE data target)
                                   (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
                                           (bytevector-length data) target)))))
@@ -972,7 +978,7 @@
                             (call-with-values (lambda () (split-first-word (substring trimmed 7)))
                               (lambda (file name)
                                 (let ((data (read-file-bv file))
-                                      (target (if (string=? name "") (basename file) name)))
+                                      (target (if (string=? name "") (default-stage-name file) name)))
                                   (do-transfer! l KIND-STAGE data target)
                                   (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
                                           (bytevector-length data) target)
@@ -1103,6 +1109,10 @@
   (assert-eq "define-form-no" #f (define-form? "(+ 20 22)"))
   (assert-eq "dfu-spec-leave" "0x08020000:leave" (dfu-spec "0x08020000" #t))
   (assert-eq "dfu-spec-stay" "0x08000000" (dfu-spec "0x08000000" #f))
+  (assert-eq "stage-name-zephyr" "firmware.bin"
+             (default-stage-name "build/alonzo/firmware-obg/zephyr/zephyr.bin"))
+  (assert-eq "stage-name-ble" "ble.bin"
+             (default-stage-name "build/alonzo/ble/ble.bin"))
   (assert-eq "ble-mac-upper" #t (ble-mac-addr? "C0:4E:9C:0C:99:91"))
   (assert-eq "ble-mac-lower" #t (ble-mac-addr? "c0:4e:9c:0c:99:91"))
   (assert-eq "ble-mac-name" #f (ble-mac-addr? "Alonzo-9991"))
@@ -1234,7 +1244,7 @@
        (link-drain-console! l 5.0 0.25)))
     (("stage" file)
      (let ((data (read-file-bv file))
-           (name (basename file)))
+           (name (default-stage-name file)))
        (do-transfer! l KIND-STAGE data name)
        (format #t "staged ~a bytes -> /SD:/~a (run '(reset)' to apply)~%"
                (bytevector-length data) name)))
@@ -1245,7 +1255,7 @@
                (bytevector-length data) name)))
     (("flash" file)
      (let ((data (read-file-bv file))
-           (name (basename file)))
+           (name (default-stage-name file)))
        (do-transfer! l KIND-STAGE data name)
        (format #t "flashing ~a bytes -> /SD:/~a (sending reset)...~%"
                (bytevector-length data) name)
