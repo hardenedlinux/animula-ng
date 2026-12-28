@@ -34,6 +34,7 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/sys/ring_buffer.h>
 
+#define ALONZO_FW_VERSION "0.6.1"
 #define ALONZO_TF_MOUNT_POINT "/SD:"
 #define ALONZO_PROGRAM_PATH "/SD:/program.lef"
 #define ALONZO_BOOT_CFG_PATH "/SD:/boot.cfg"
@@ -628,14 +629,16 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
   return st;
 }
 
-static void get_uid_hex (char out[25])
+static void get_uid_hex (char out[27])
 {
   uint8_t uid[12];
   ssize_t n;
   ssize_t i;
-  size_t pos = 0u;
+  size_t pos = 2u;
 
   memset (uid, 0, sizeof (uid));
+  out[0] = '0';
+  out[1] = 'x';
   n = hwinfo_get_device_id (uid, sizeof (uid));
   if (n < 0)
     n = 0;
@@ -643,9 +646,9 @@ static void get_uid_hex (char out[25])
     n = (ssize_t)sizeof (uid);
 
   for (i = 0; i < n; i++)
-    pos += (size_t)snprintf (out + pos, 25u - pos, "%02x", uid[i]);
+    pos += (size_t)snprintf (out + pos, 27u - pos, "%02x", uid[i]);
   if (n == 0)
-    (void)snprintf (out, 25u, "000000000000000000000000");
+    (void)snprintf (out, 27u, "0x000000000000000000000000");
 }
 
 static const char *gc_mode_name (void)
@@ -861,7 +864,7 @@ static void handle_cmd_cat (link_state_t *ls, const char *name)
 
 static void handle_cmd_info (link_state_t *ls)
 {
-  char uid[25];
+  char uid[27];
   size_t used = 0u;
   size_t peak = 0u;
 
@@ -871,7 +874,7 @@ static void handle_cmd_info (link_state_t *ls)
                "((board . alonzo) (mcu . stm32f411) (uid . \"%s\") "
                "(fw . \"%s\") (gc . %s) (pool-kb . %d) "
                "(pool-used . %u) (pool-peak . %u))\n",
-               uid, AN_VERSION, gc_mode_name (), CONFIG_ANIMULA_POOL_KB,
+               uid, ALONZO_FW_VERSION, gc_mode_name (), CONFIG_ANIMULA_POOL_KB,
                (unsigned int)used, (unsigned int)peak);
 }
 
@@ -1468,11 +1471,11 @@ static bool console_dtr_active (void)
 
 static void print_banner (void)
 {
-  char uid[25];
+  char uid[27];
 
   get_uid_hex (uid);
-  printk ("animula-ng %s on %s (%s), gc=%s, pool=%d KiB, uid=%s\n", AN_VERSION,
-          os_platform (), os_board_id (), gc_mode_name (),
+  printk ("animula-ng %s on %s (%s), gc=%s, pool=%d KiB, uid=%s\n",
+          ALONZO_FW_VERSION, os_platform (), os_board_id (), gc_mode_name (),
           CONFIG_ANIMULA_POOL_KB, uid);
 }
 

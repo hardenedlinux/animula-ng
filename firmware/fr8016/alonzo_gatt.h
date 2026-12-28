@@ -16,7 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ALONZO_BLE_VERSION "0.0.1"
+#define ALONZO_BLE_VERSION "0.6.1"
 
 /* Little-endian 128-bit UUID bytes for advertising & GATT table. */
 #define ALONZO_UUID_SVC_BYTES                                               \
