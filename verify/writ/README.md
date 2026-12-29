@@ -29,9 +29,9 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 
 | spec | obligations | proved | failed | unknown | solver |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `verify/writ/alonzo-lifecycle.wir` | 616 | 616 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/alonzo-lifecycle.wir` | 617 | 617 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-link.wir` | 342 | 342 | 0 | 0 | z3 5.5.0 |
-| `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-actor.wir` | 119 | 119 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-net.wir` | 429 | 429 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-sdd.wir` | 145 | 145 | 0 | 0 | z3 5.5.0 |
@@ -52,7 +52,7 @@ path, ROM DFU White Mode, runtime USB/BLE states, and power-loss transitions.
 | `usb-disk-exclusive-tf` | `usb-disk-mode` implies `RuntimeUsbDisk`, unmounted FatFs, and `AmberBreath` | `firmware/alonzo/src/main.c` (`handle_cmd_usb_disk`), `firmware/alonzo/src/usb_mode.c` | Concurrent host MSC and firmware FatFs access corrupting the TF card |
 | `runtime-no-swd-or-debug` | Runtime phases have SWD detached and `ble-debug-en` cleared | `bootloader/src/fr8016/fr8016.c` (`fr_power_cycle`, `fr_restore_usart2`) | FR8016HA left halted with `C_DEBUGEN` latched after SWD flash |
 | `runtime-ble-keepalive` | Runtime phases keep BLE in `BleAdvertising` or `BleConnected` | `firmware/fr8016/proj_main.c` (`GAP_EVT_DISCONNECT`, `GAP_EVT_ADV_END`) | Silent BLE disappearance after disconnect or advertising timeout |
-| `blue-led-only-when-ble-connected` | `BlueBreath` only during `RuntimeNormal` with `BleConnected` | `firmware/alonzo/src/main.c` | Misleading BLE-connected indicator |
+| `blue-led-only-when-ble-connected` | `BlueBreath` only during `RuntimeNormal` with `BleConnected` (enforced by `handle_cmd_led`) | `firmware/alonzo/src/main.c` (`handle_cmd_led`) | Misleading BLE-connected indicator or LED override in USB Disk Mode |
 | `runtime-usb-and-usart2-safe` | Runtime preserves `PA12` USB AF10 and clears USART2 errors before IRQ enable | `firmware/alonzo/src/usb_mode.c` (`alonzo_usb_early_reset`), `firmware/alonzo/src/main.c` (`ble_rx_isr`, `ble_uart_enable_rx`) | Missing `/dev/ttyACM0` or `USART2` ORE/FE IRQ storm on cold boot |
 | `ble-flashing-keeps-staged-files` | BLE SWD phases keep `ble.bin` and `FR8010H.FLM` on TF with `firmware.bin` absent and SWD attached | `bootloader/src/update.c`, `bootloader/src/fr8016/fr8016.c` | Premature unlink or wrong update ordering (`firmware.bin` must run first) |
 | `fw-flashing-keeps-staged-file` | Firmware erase/write phases keep `firmware.bin` on TF with SWD detached | `bootloader/src/firmware_update.c` | Losing retry image on power loss or asserting SWD during STM32 flash |
@@ -66,7 +66,7 @@ and connection rules.
 
 | invariant | property | source files | failure mode prevented |
 | --- | --- | --- | --- |
-| `idle-no-leaked-resources` | `Idle` holds no file handle, temp file, RAM buffer, or target | `firmware/alonzo/src/main.c` (`xfer_cleanup`) | Leaked FatFs handle, heap buffer, or `/SD:/_xfer.tmp` |
+| `idle-no-leaked-resources` | `Idle` holds no file handle, temp file, RAM buffer, or target (`xfer_cleanup` on all `handle_xfer_begin` errors) | `firmware/alonzo/src/main.c` (`xfer_cleanup`, `handle_xfer_begin`) | Leaked FatFs handle, heap buffer, stale `total_size`, or `/SD:/_xfer.tmp` |
 | `receiving-ram-resources` | Active RAM transfer holds RAM only, no TF handle, size `1..16384` B | `firmware/alonzo/src/main.c` (`handle_xfer_begin`) | Mixing RAM and TF transfer state or exceeding the 16 KiB RAM cap |
 | `receiving-sd-resources` | Active SD/firmware transfer holds open temp file on mounted TF outside USB Disk Mode | `firmware/alonzo/src/main.c` (`handle_xfer_begin`, `handle_xfer_data`) | Writing staged files while USB MSC owns the TF card |
 | `lef-size-cap` | Active `LefSd` and `LefRam` transfers stay at most `16384` B | `firmware/alonzo/src/ble_frame.h`, `firmware/alonzo/src/main.c` | Oversized `.lef` exhausting MCU RAM |

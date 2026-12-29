@@ -20,7 +20,8 @@
   (entity Actor
     (field state ActorState)
     (field mbox-count (Int :min 0 :max 8))
-    (field has-irq-watch Bool))
+    (field has-irq-watch Bool)
+    (field has-timer-wake Bool))
 
   (state-machine Actor state
     (:initial Dead)
@@ -40,12 +41,13 @@
   (invariant at-most-one-running
     (<= (running-count) 1))
 
-  ;; 2. Dead actors hold no queued messages and no active IRQ watch.
+  ;; 2. Dead actors hold no queued messages, IRQ watches, or timer deadlines.
   (invariant dead-actor-clean
     (forall ((a Actor))
       (=> (= (. a state) Dead)
           (and (= (. a mbox-count) 0)
-               (not (. a has-irq-watch))))))
+               (not (. a has-irq-watch))
+               (not (. a has-timer-wake))))))
 
   ;; 3. An actor waiting inside recv! must have an empty mailbox.
   (invariant blocked-recv-empty-mbox
@@ -62,7 +64,7 @@
     (returns (Ref Actor))
     (ensures (= (. result state) Dead))
     (body
-      (let ((a (new Actor (state Dead) (mbox-count 0) (has-irq-watch false))))
+      (let ((a (new Actor (state Dead) (mbox-count 0) (has-irq-watch false) (has-timer-wake false))))
         (return a))))
 
   (action spawn-actor
@@ -73,6 +75,7 @@
       (unless (= (. a state) Dead) (abort not-dead))
       (set! (. a mbox-count) 0)
       (set! (. a has-irq-watch) false)
+      (set! (. a has-timer-wake) false)
       (set! (. a state) Ready)))
 
   (action dispatch-actor
@@ -98,6 +101,7 @@
     (ensures (= (. a state) BlockedTimer))
     (body
       (unless (= (. a state) Running) (abort not-running))
+      (set! (. a has-timer-wake) true)
       (set! (. a state) BlockedTimer)))
 
   (action wake-timer
@@ -106,15 +110,17 @@
     (ensures (= (. a state) Ready))
     (body
       (unless (= (. a state) BlockedTimer) (abort not-sleeping))
+      (set! (. a has-timer-wake) false)
       (set! (. a state) Ready)))
 
   (action recv-wait
-    (params (a (Ref Actor)))
+    (params (a (Ref Actor)) (has-timeout Bool))
     (aborts not-running mbox-not-empty)
     (ensures (= (. a state) BlockedRecv))
     (body
       (unless (= (. a state) Running) (abort not-running))
       (when (> (. a mbox-count) 0) (abort mbox-not-empty))
+      (set! (. a has-timer-wake) has-timeout)
       (set! (. a state) BlockedRecv)))
 
   (action recv-pop
@@ -132,6 +138,7 @@
     (ensures (= (. a state) Ready))
     (body
       (unless (= (. a state) BlockedRecv) (abort not-blocked-recv))
+      (set! (. a has-timer-wake) false)
       (set! (. a state) Ready)))
 
   (action deliver-msg
@@ -139,11 +146,13 @@
     (aborts actor-dead mbox-full)
     (ensures
       (=> (= (old (. a state)) BlockedRecv)
-          (and (= (. a state) Ready) (= (. a mbox-count) 0))))
+          (and (= (. a state) Ready) (= (. a mbox-count) 0) (not (. a has-timer-wake)))))
     (body
       (when (= (. a state) Dead) (abort actor-dead))
       (if (= (. a state) BlockedRecv)
-          (then (set! (. a state) Ready))
+          (then
+            (set! (. a has-timer-wake) false)
+            (set! (. a state) Ready))
           (else
             (when (>= (. a mbox-count) 8) (abort mbox-full))
             (set! (. a mbox-count) (+ (. a mbox-count) 1))))))
@@ -162,9 +171,11 @@
     (ensures
       (= (. a state) Dead)
       (= (. a mbox-count) 0)
-      (not (. a has-irq-watch)))
+      (not (. a has-irq-watch))
+      (not (. a has-timer-wake)))
     (body
       (unless (= (. a state) Running) (abort not-running))
       (set! (. a mbox-count) 0)
       (set! (. a has-irq-watch) false)
+      (set! (. a has-timer-wake) false)
       (set! (. a state) Dead))))

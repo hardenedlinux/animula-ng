@@ -1731,9 +1731,11 @@ static void actor_drain_events (an_vm *vm, uint32_t wait_ms)
       an_obj val
         = (ac->state == AN_ACTOR_BLOCKED_RECV) ? an_false () : an_unspec ();
       if (ac->sp < ac->stack_cap)
+      {
         ac->stack[ac->sp++] = val;
-      ac->wake_ns = 0u;
-      ac->state = AN_ACTOR_READY;
+        ac->wake_ns = 0u;
+        ac->state = AN_ACTOR_READY;
+      }
     }
   }
 }
@@ -1819,6 +1821,7 @@ static an_status actor_finish_current (an_vm *vm, an_obj res)
   vm->actors[pid].state = AN_ACTOR_DEAD;
   vm->actors[pid].mbox_count = 0u;
   vm->actors[pid].mbox_head = 0u;
+  vm->actors[pid].wake_ns = 0u;
   if (vm->actor_count > 0u)
     vm->actor_count--;
   if (pid == 0u)

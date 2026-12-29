@@ -898,6 +898,12 @@ static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
   const struct gpio_dt_spec *spec = &led_red;
   const char *name = "red";
 
+  if (alonzo_usb_is_disk_mode ())
+  {
+    link_write_str (ls, "(error busy \"LED locked in USB Disk Mode\")\n");
+    return;
+  }
+
   switch (cmd->led_color)
   {
   case ALONZO_LED_RED:
@@ -909,6 +915,13 @@ static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
     name = "green";
     break;
   case ALONZO_LED_BLUE:
+    if (cmd->led_on && !g_ble_connected)
+    {
+      link_write_str (
+        ls,
+        "(error reserved \"blue LED is reserved for BLE connected state\")\n");
+      return;
+    }
     spec = &led_blue;
     name = "blue";
     break;
@@ -1164,6 +1177,7 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
     g_xfer.ram_buf = os_malloc (b.total_size);
     if (!g_xfer.ram_buf)
     {
+      xfer_cleanup (false);
       link_send_ack (ls, f->seq, false, XFER_ERR_NOMEM);
       return;
     }
@@ -1174,12 +1188,14 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
 
   if (alonzo_usb_is_disk_mode ())
   {
+    xfer_cleanup (false);
     link_send_ack (ls, f->seq, false, XFER_ERR_STATE);
     return;
   }
 
   if (!tf_ensure_mount ())
   {
+    xfer_cleanup (false);
     link_send_ack (ls, f->seq, false, XFER_ERR_FS);
     return;
   }
@@ -1190,6 +1206,8 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
     if (strcmp (nm, "firmware.bin") != 0 && strcmp (nm, "ble.bin") != 0
         && strcmp (nm, "FR8010H.FLM") != 0)
     {
+      xfer_cleanup (false);
+      tf_release_mount ();
       link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
       return;
     }
@@ -1205,7 +1223,8 @@ static void handle_xfer_begin (link_state_t *ls, const alonzo_frame *f)
                FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC)
       != 0)
   {
-    g_xfer.target_path[0] = '\0';
+    xfer_cleanup (false);
+    tf_release_mount ();
     link_send_ack (ls, f->seq, false, XFER_ERR_FS);
     return;
   }

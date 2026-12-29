@@ -611,13 +611,16 @@
       (when (= (. b ble) BleAdvertising)
         (set! (. b ble) BleAdvertising))))
 
-  ;; (led 'color #t|#f): refuses turning on the white LED outside ROM DFU.
+  ;; (led 'color #t|#f): refuses white LED outside ROM DFU, blue LED when BLE
+  ;; disconnected, and any override during USB Disk Mode (wrong-phase).
   (action runtime-led-cmd
     (params (b (Ref AlonzoBoard)) (color LedColor) (on Bool))
-    (aborts wrong-phase white-led-reserved)
+    (aborts wrong-phase white-led-reserved blue-led-reserved)
     (body
       (unless (= (. b phase) RuntimeNormal) (abort wrong-phase))
       (when (and (= color ColorWhite) on) (abort white-led-reserved))
+      (when (and (= color ColorBlue) on (!= (. b ble) BleConnected))
+        (abort blue-led-reserved))
       (when (and (= color ColorBlue) on (= (. b ble) BleConnected))
         (set! (. b led) BlueBreath))
       (when (and (= color ColorGreen) on)
