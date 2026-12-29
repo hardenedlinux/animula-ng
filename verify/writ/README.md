@@ -35,7 +35,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/animula-net.wir` | 365 | 365 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-sdd.wir` | 138 | 138 | 0 | 0 | z3 5.5.0 |
-| `verify/writ/animula-pubsub.wir` | 309 | 309 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-pubsub.wir` | 493 | 493 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 
@@ -125,25 +125,28 @@ bytecode verification gate, Device Shadow sync, and rollback state machine.
 
 ### `animula-pubsub.wir`
 
-Models the unified Pub/Sub bus (`'local`, `'mqtt`, `'mqtts`, `'ble`), Actor
-mailbox bindings, bounded RX queue and `FT_PUBSUB` (`0x20`) frame limits, and
-the host `animula-cli` BLE/USB <-> MQTT 3.1.1 bridge.
+Models the unified Pub/Sub bus (`'local`, `'mqtt`, `'mqtts`, `'ble`), stream-safe
+MQTT `SUBSCRIBE` with in-flight `PUBLISH` dispatch and rollback, Actor mailbox
+bindings, bounded RX queue and `FT_PUBSUB` (`0x20`) frame limits (with monotonic
+RX drop counter), and the host `animula-cli` BLE/USB <-> MQTT 3.1.1 bridge.
 
 | invariant | property | source files | failure mode prevented |
 | --- | --- | --- | --- |
-| `closed-bus-clean` | `PsClosed` holds no handle, TLS flag, subscriptions, actor bindings, queued frames, or frame length | `laco/lib/animula/pubsub.sld` (`bus-close`) | Leaked socket/link handle or stale callback/actor lists across close |
+| `closed-bus-clean` | `PsClosed` holds no handle, TLS flag, pending `SUBSCRIBE`, subscriptions, actor bindings, queued frames, or frame length | `laco/lib/animula/pubsub.sld` (`bus-close`) | Use-after-close on reused fd slots or leaked callback/actor lists across close |
 | `local-bus-no-handle` | `PsLocal` never holds a network/link handle or TLS state | `laco/lib/animula/pubsub.sld` (`bus-open-local`) | Attempting socket or link teardown on an in-process bus |
 | `network-bus-has-handle` | Non-`PsClosed` `PsMqtt`, `PsMqtts`, and `PsBle` buses always hold an underlying handle awaiting close | `laco/lib/animula/pubsub.sld` (`bus-open-mqtt`, `bus-open-mqtts`, `bus-open-ble`) | Publishing or polling on a failed or missing transport handle |
-| `mqtts-requires-tls` | Non-`PsClosed` `PsMqtts` buses always keep `tls-enabled` true | `laco/lib/animula/pubsub.sld` (`bus-open-mqtts`), `laco/lib/animula/mqtt.sld` (`mqtt-connect-tls`) | Silently downgrading an MQTTS bus to plaintext TCP |
-| `pubsub-bounds` | `sub-count <= 16`, `actor-bind-count <= 8`, `pending-rx <= 8`, `last-frame-bytes <= 240` | `firmware/alonzo/src/ble_frame.h`, `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c`, `laco/lib/animula/pubsub.sld` | Unbounded queue/frame overflow over `FT_PUBSUB` (`0x20`) or unbounded handler/actor lists (contract bound for the Scheme layer) |
+| `mqtts-requires-tls` | Non-`PsClosed` `PsMqtts` buses always keep `tls-enabled` true | `laco/lib/animula/pubsub.sld` (`bus-open-mqtts`, `bus-tls?`), `laco/lib/animula/mqtt.sld` (`mqtt-connect-tls`) | Silently downgrading an MQTTS bus to plaintext TCP or losing TLS tag |
+| `subscribing-has-pid` | `PsSubscribing` occurs only on `PsMqtt`/`PsMqtts` with a live handle and non-zero `pending-sub-pid` | `laco/lib/animula/mqtt.sld` (`mqtt-subscribe-ex`, `%await-suback`), `laco/lib/animula/pubsub.sld` (`%remote-subscribe!`) | Waiting for `SUBACK` on a non-MQTT transport or missing packet ID |
+| `non-subscribing-no-pending-pid` | Outside `PsSubscribing`, `pending-sub-pid` is always `0` | `laco/lib/animula/mqtt.sld` (`%await-suback`) | Stale `SUBSCRIBE` state surviving after ACK, reject, or EOF |
+| `bus-pid-nonzero` | Bus MQTT Packet Identifier stays within `1..65535` (wraps `65535 -> 1`) | `laco/lib/animula/pubsub.sld` (`%bus-next-pid!`) | Emitting forbidden packet ID `0` on `SUBSCRIBE` |
+| `pubsub-bounds` | `sub-count <= 16`, `actor-bind-count <= 8`, `pending-rx <= 8`, `last-frame-bytes <= 240` | `firmware/alonzo/src/ble_frame.h`, `firmware/alonzo/src/main.c`, `laco/lib/animula/pubsub.sld`, `tools/animula-cli.in` | Unbounded lists, queue overflow (counted via `rx-drops`), or oversized `FT_PUBSUB` (`0x20`) frames |
 | `bridge-requires-both-links` | `PsBrRunning` requires both `dev-link-up` and `mqtt-up` | `tools/animula-cli.in` (`do-bridge!`) | Forwarding frames with a dropped BLE/USB or MQTT TCP side |
-| `mqtt-pid-nonzero` | MQTT 3.1.1 Packet Identifier stays within `1..65535` (wraps `65535 -> 1`) | `tools/animula-cli.in` (`bridge-handle-dev-frames!`) | Emitting forbidden packet ID `0` on `SUBSCRIBE` after 65535 subscriptions |
+| `mqtt-pid-nonzero` | Bridge MQTT 3.1.1 Packet Identifier stays within `1..65535` (wraps `65535 -> 1`) | `tools/animula-cli.in` (`bridge-handle-dev-frames!`) | Emitting forbidden packet ID `0` on `SUBSCRIBE` after 65535 subscriptions |
 
-Note: `laco/lib/animula/pubsub.sld` stores `kind = 'mqtt` for both plaintext and
-TLS sessions (delegating TLS setup to `mqtt-connect-tls`); the spec models
-`PsMqtts` explicitly to verify no TLS downgrade. Subscription and actor binding
-counts (`16` / `8`) are contract bounds alongside the fixed `8`-slot, `240`-byte
-VOS RX queue and `FT_PUBSUB` (`0x20`) frame cap.
+Note: `bus-open-mqtts` preserves `kind = 'mqtts` (exposed via `bus-transport`
+and `bus-tls?`), `pubsub.sld` enforces `16` / `8` subscription and actor caps
+plus the `240`-byte BLE frame check, and `animula-cli` drops oversized
+MQTT-to-device frames with a log line instead of silently truncating them.
 
 ## State diagrams
 

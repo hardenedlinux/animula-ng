@@ -104,6 +104,9 @@ static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
 static uint8_t g_cap[ALONZO_CAP_BYTES];
 static bool g_tf_mounted;
 static bool g_ble_connected;
+static link_id_t g_pubsub_link = LINK_USB;
+static bool g_pubsub_link_pinned;
+static volatile uint32_t g_pubsub_rx_drops;
 static volatile bool g_hb_override;
 static bool g_had_dtr;
 static const struct gpio_dt_spec *g_hb_led;
@@ -873,9 +876,10 @@ static void handle_cmd_info (link_state_t *ls)
   link_printf (ls,
                "((board . alonzo) (mcu . stm32f411) (uid . \"%s\") "
                "(fw . \"%s\") (gc . %s) (pool-kb . %d) "
-               "(pool-used . %u) (pool-peak . %u))\n",
+               "(pool-used . %u) (pool-peak . %u) (pubsub-drops . %u))\n",
                uid, ALONZO_FW_VERSION, gc_mode_name (), CONFIG_ANIMULA_POOL_KB,
-               (unsigned int)used, (unsigned int)peak);
+               (unsigned int)used, (unsigned int)peak,
+               (unsigned int)g_pubsub_rx_drops);
 }
 
 static void handle_cmd_gc_stats (link_state_t *ls)
@@ -1378,7 +1382,10 @@ static void handle_frame (link_state_t *ls)
     link_send_ack (ls, f->seq, true, XFER_OK);
     break;
   case ALONZO_FT_PUBSUB:
-    (void)vos_zephyr_link_rx_push (f->payload, f->len);
+    g_pubsub_link = ls->id;
+    g_pubsub_link_pinned = true;
+    if (vos_zephyr_link_rx_push (f->payload, f->len) != AN_VOS_OK)
+      g_pubsub_rx_drops++;
     break;
   default:
     link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
@@ -1536,7 +1543,10 @@ static an_status run_boot_program (void)
 
 static int32_t alonzo_link_tx_cb (const uint8_t *buf, size_t len)
 {
-  link_state_t *ls = g_ble_connected ? &g_links[LINK_BLE] : &g_links[LINK_USB];
+  link_id_t dst = g_ble_connected ? LINK_BLE : LINK_USB;
+  if (g_pubsub_link_pinned && (g_pubsub_link == LINK_USB || g_ble_connected))
+    dst = g_pubsub_link;
+  link_state_t *ls = &g_links[dst];
   if (len > ALONZO_FRAME_MAX_PAYLOAD)
     return AN_VOS_EINVAL;
   link_send_frame (ls, ALONZO_FT_PUBSUB, ls->tx_seq++, buf, (uint16_t)len);

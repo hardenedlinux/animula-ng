@@ -561,6 +561,14 @@
               (bytevector-copy! b 0 out off n))
             (copy (cdr xs) (+ off n)))))))
 
+(define (pubsub-frame-fits? bv)
+  (<= (bytevector-length bv) MAX-PAYLOAD))
+
+(define (pubsub-msg-fits? topic-str payload-bv)
+  (<= (+ 2 (bytevector-length (string->utf8 topic-str))
+         (bytevector-length payload-bv))
+      MAX-PAYLOAD))
+
 (define (pubsub-encode-pub topic-str payload-bv)
   (let* ((tb (string->utf8 topic-str))
          (tlen (bytevector-length tb))
@@ -781,10 +789,17 @@
                  ((and (pair? ev) (eq? (car ev) 'publish))
                   (let* ((topic (cadr ev))
                          (payload (caddr ev))
-                         (frame-bv (pubsub-encode-pub topic payload)))
-                    (link-send-xfer! l FT-PUBSUB frame-bv)
-                    (format #t "[mqtt->dev] ~a (~a B)~%" topic (bytevector-length payload))
-                    (force-output)
+                         (total (+ 2 (bytevector-length (string->utf8 topic))
+                                   (bytevector-length payload))))
+                    (if (not (pubsub-msg-fits? topic payload))
+                        (begin
+                          (format #t "[mqtt->dev] DROP oversized frame (~a B > ~a B) on ~a~%"
+                                  total MAX-PAYLOAD topic)
+                          (force-output))
+                        (let ((frame-bv (pubsub-encode-pub topic payload)))
+                          (link-send-xfer! l FT-PUBSUB frame-bv)
+                          (format #t "[mqtt->dev] ~a (~a B)~%" topic (bytevector-length payload))
+                          (force-output)))
                     (drain)))
                  (else (drain)))))
             ;; 3. Keepalive PINGREQ every 30s
@@ -1389,6 +1404,9 @@
              '(",info" ":defs" "(+ 1 2)")
              (split-repl-forms ",info\n:defs\n(+ 1 2)"))
   (let ((enc (pubsub-encode-pub "room/temp" (string->utf8 "{\"t\":25}"))))
+    (assert-eq "pubsub-frame-fits-ok" #t (pubsub-frame-fits? enc))
+    (assert-eq "pubsub-frame-fits-over" #f (pubsub-frame-fits? (make-bytevector 241 0)))
+    (assert-eq "pubsub-msg-fits-over" #f (pubsub-msg-fits? "a" (make-bytevector 238 0)))
     (call-with-values (lambda () (pubsub-decode enc))
       (lambda (op topic payload)
         (assert-eq "pubsub-rt-op" PUBSUB-OP-PUB op)

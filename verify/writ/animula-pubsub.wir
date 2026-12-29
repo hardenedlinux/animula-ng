@@ -1,12 +1,14 @@
 ;; SPDX-License-Identifier: GPL-2.0-or-later
 ;;
 ;; Formal verification model of the Animula-NG unified Pub/Sub bus
-;; (laco/lib/animula/pubsub.sld) and the host BLE/USB <-> MQTT 3.1.1 bridge
-;; (tools/animula-cli.in).
+;; (laco/lib/animula/pubsub.sld, laco/lib/animula/mqtt.sld) and the host
+;; BLE/USB <-> MQTT 3.1.1 bridge (tools/animula-cli.in).
 ;;
 ;; Verification-only model: proves clean resource release on close, handle and
-;; TLS transport discipline, bounded subscription/actor/queue/frame capacities,
-;; bridge dual-link liveness, and non-zero MQTT Packet Identifier wrap-around.
+;; TLS transport discipline, stream-safe MQTT SUBSCRIBE with in-flight PUBLISH
+;; handling and rollback on reject/EOF, bounded subscription/actor/queue/frame
+;; capacities (with monotonic RX drop accounting), bridge dual-link liveness,
+;; oversized bridge frame rejection, and non-zero MQTT Packet ID wrap-around.
 
 (writ-ir (version 0 1)
   (meta (name "animula-pubsub"))
@@ -20,6 +22,7 @@
   (enum PsBusState
     PsClosed
     PsOpen
+    PsSubscribing
     PsDegraded)
 
   (enum PsBridgeState
@@ -34,7 +37,11 @@
     (field sub-count (Int :min 0 :max 16))
     (field actor-bind-count (Int :min 0 :max 8))
     (field pending-rx (Int :min 0 :max 8))
-    (field last-frame-bytes (Int :min 0 :max 240)))
+    (field last-frame-bytes (Int :min 0 :max 240))
+    (field next-pid (Int :min 1 :max 65535))
+    (field pending-sub-pid (Int :min 0 :max 65535))
+    (field in-flight-dispatched (Int :min 0))
+    (field rx-drops (Int :min 0)))
 
   (entity BleMqttBridge
     (field state PsBridgeState)
@@ -46,6 +53,9 @@
   (state-machine PubSubBus state
     (:initial PsClosed)
     (PsClosed PsOpen)
+    (PsOpen PsSubscribing)
+    (PsSubscribing PsOpen)
+    (PsSubscribing PsDegraded)
     (PsOpen PsDegraded)
     (PsOpen PsClosed)
     (PsDegraded PsClosed))
@@ -55,7 +65,7 @@
     (PsBrStopped PsBrRunning)
     (PsBrRunning PsBrStopped))
 
-  ;; 1. Closed buses hold no handle, TLS flag, subscriptions, bindings, or queued frames.
+  ;; 1. Closed buses hold no handle, TLS flag, pending SUBSCRIBE, subscriptions, bindings, or queued frames.
   (invariant closed-bus-clean
     (forall ((b PubSubBus))
       (=> (= (. b state) PsClosed)
@@ -64,7 +74,8 @@
                (= (. b sub-count) 0)
                (= (. b actor-bind-count) 0)
                (= (. b pending-rx) 0)
-               (= (. b last-frame-bytes) 0)))))
+               (= (. b last-frame-bytes) 0)
+               (= (. b pending-sub-pid) 0)))))
 
   ;; 2. Local in-process buses never hold a network/link handle or TLS state.
   (invariant local-bus-no-handle
@@ -73,7 +84,7 @@
           (and (not (. b has-handle))
                (not (. b tls-enabled))))))
 
-  ;; 3. Active (open or degraded) remote buses always hold an underlying handle awaiting close.
+  ;; 3. Active (open, subscribing, or degraded) remote buses always hold an underlying handle awaiting close.
   (invariant network-bus-has-handle
     (forall ((b PubSubBus))
       (=> (and (!= (. b state) PsClosed)
@@ -87,7 +98,27 @@
                (= (. b transport) PsMqtts))
           (. b tls-enabled))))
 
-  ;; 5. Subscriptions, Actor bindings, RX queue depth, and frame sizes stay strictly bounded.
+  ;; 5. PsSubscribing only occurs on MQTT/MQTTS with a live handle and non-zero pending Packet ID.
+  (invariant subscribing-has-pid
+    (forall ((b PubSubBus))
+      (=> (= (. b state) PsSubscribing)
+          (and (in (. b transport) PsMqtt PsMqtts)
+               (>= (. b pending-sub-pid) 1)
+               (. b has-handle)))))
+
+  ;; 6. Outside PsSubscribing, no SUBSCRIBE Packet ID is left pending.
+  (invariant non-subscribing-no-pending-pid
+    (forall ((b PubSubBus))
+      (=> (!= (. b state) PsSubscribing)
+          (= (. b pending-sub-pid) 0))))
+
+  ;; 7. Bus MQTT Packet Identifier stays strictly within 1..65535 (never zero).
+  (invariant bus-pid-nonzero
+    (forall ((b PubSubBus))
+      (and (>= (. b next-pid) 1)
+           (<= (. b next-pid) 65535))))
+
+  ;; 8. Subscriptions, Actor bindings, RX queue depth, and frame sizes stay strictly bounded.
   (invariant pubsub-bounds
     (forall ((b PubSubBus))
       (and (<= (. b sub-count) 16)
@@ -95,14 +126,14 @@
            (<= (. b pending-rx) 8)
            (<= (. b last-frame-bytes) 240))))
 
-  ;; 6. A running bridge requires both the device link (BLE/USB) and MQTT TCP link to be up.
+  ;; 9. A running bridge requires both the device link (BLE/USB) and MQTT TCP link to be up.
   (invariant bridge-requires-both-links
     (forall ((r BleMqttBridge))
       (=> (= (. r state) PsBrRunning)
           (and (. r dev-link-up)
                (. r mqtt-up)))))
 
-  ;; 7. MQTT 3.1.1 Packet Identifier stays strictly within 1..65535 (never zero).
+  ;; 10. Bridge MQTT 3.1.1 Packet Identifier stays strictly within 1..65535 (never zero).
   (invariant mqtt-pid-nonzero
     (forall ((r BleMqttBridge))
       (and (>= (. r next-pid) 1)
@@ -110,7 +141,10 @@
 
   (action ps-alloc
     (returns (Ref PubSubBus))
-    (ensures (= (. result state) PsClosed))
+    (ensures (and (= (. result state) PsClosed)
+                  (= (. result next-pid) 1)
+                  (= (. result pending-sub-pid) 0)
+                  (= (. result rx-drops) 0)))
     (body
       (let ((b (new PubSubBus
                     (state PsClosed)
@@ -120,7 +154,11 @@
                     (sub-count 0)
                     (actor-bind-count 0)
                     (pending-rx 0)
-                    (last-frame-bytes 0))))
+                    (last-frame-bytes 0)
+                    (next-pid 1)
+                    (pending-sub-pid 0)
+                    (in-flight-dispatched 0)
+                    (rx-drops 0))))
         (return b))))
 
   (action ps-open-local
@@ -181,14 +219,93 @@
       (set! (. b tls-enabled) false)
       (set! (. b state) PsOpen)))
 
-  (action ps-subscribe
-    (params (b (Ref PubSubBus)))
-    (aborts not-open subs-full)
-    (ensures (= (. b sub-count) (+ (old (. b sub-count)) 1)))
+  ;; Local and BLE subscribe commit only when frame fits within 240 B and capacity allows.
+  (action ps-subscribe-local-ble
+    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 1024)))
+    (aborts not-open not-local-or-ble subs-full frame-too-large)
+    (ensures (and (= (. b sub-count) (+ (old (. b sub-count)) 1))
+                  (<= (. b last-frame-bytes) 240)))
     (body
       (unless (= (. b state) PsOpen) (abort not-open))
+      (unless (in (. b transport) PsLocal PsBle) (abort not-local-or-ble))
       (when (>= (. b sub-count) 16) (abort subs-full))
+      (when (and (= (. b transport) PsBle) (> len 240)) (abort frame-too-large))
+      (when (= (. b transport) PsBle)
+        (set! (. b last-frame-bytes) len))
       (set! (. b sub-count) (+ (. b sub-count) 1))))
+
+  ;; Atomic MQTT/MQTTS subscribe phase 1: send SUBSCRIBE with unique non-zero PID,
+  ;; do NOT increment sub-count until matching SUBACK succeeds.
+  (action ps-subscribe-begin-mqtt
+    (params (b (Ref PubSubBus)))
+    (aborts not-open not-mqtt subs-full)
+    (ensures (and (= (. b state) PsSubscribing)
+                  (>= (. b pending-sub-pid) 1)
+                  (= (. b sub-count) (old (. b sub-count)))
+                  (>= (. b next-pid) 1)
+                  (<= (. b next-pid) 65535)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (unless (in (. b transport) PsMqtt PsMqtts) (abort not-mqtt))
+      (when (>= (. b sub-count) 16) (abort subs-full))
+      (set! (. b pending-sub-pid) (. b next-pid))
+      (if (>= (. b next-pid) 65535)
+          (then (set! (. b next-pid) 1))
+          (else (set! (. b next-pid) (+ (. b next-pid) 1))))
+      (set! (. b state) PsSubscribing)))
+
+  ;; In-flight PUBLISH arriving before SUBACK is dispatched cleanly without
+  ;; desyncing the TCP stream or prematurely committing the subscription.
+  (action ps-subscribe-inflight-pub
+    (params (b (Ref PubSubBus)))
+    (aborts not-subscribing)
+    (ensures (and (= (. b state) PsSubscribing)
+                  (= (. b pending-sub-pid) (old (. b pending-sub-pid)))
+                  (= (. b sub-count) (old (. b sub-count)))
+                  (= (. b in-flight-dispatched) (+ (old (. b in-flight-dispatched)) 1))))
+    (body
+      (unless (= (. b state) PsSubscribing) (abort not-subscribing))
+      (set! (. b in-flight-dispatched) (+ (. b in-flight-dispatched) 1))))
+
+  ;; Matching SUBACK with return code < 128 commits the subscription.
+  (action ps-subscribe-suback-ok
+    (params (b (Ref PubSubBus)) (got-pid (Int :min 1 :max 65535)) (rc (Int :min 0 :max 255)))
+    (aborts not-subscribing pid-mismatch suback-rejected subs-full)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b pending-sub-pid) 0)
+                  (= (. b sub-count) (+ (old (. b sub-count)) 1))))
+    (body
+      (unless (= (. b state) PsSubscribing) (abort not-subscribing))
+      (when (!= got-pid (. b pending-sub-pid)) (abort pid-mismatch))
+      (when (>= rc 128) (abort suback-rejected))
+      (when (>= (. b sub-count) 16) (abort subs-full))
+      (set! (. b pending-sub-pid) 0)
+      (set! (. b sub-count) (+ (. b sub-count) 1))
+      (set! (. b state) PsOpen)))
+
+  ;; Rejected SUBACK (rc >= 128) or timeout rolls back with sub-count unchanged.
+  (action ps-subscribe-suback-reject
+    (params (b (Ref PubSubBus)))
+    (aborts not-subscribing)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b pending-sub-pid) 0)
+                  (= (. b sub-count) (old (. b sub-count)))))
+    (body
+      (unless (= (. b state) PsSubscribing) (abort not-subscribing))
+      (set! (. b pending-sub-pid) 0)
+      (set! (. b state) PsOpen)))
+
+  ;; Peer EOF during SUBSCRIBE transitions to PsDegraded with sub-count unchanged.
+  (action ps-subscribe-eof
+    (params (b (Ref PubSubBus)))
+    (aborts not-subscribing)
+    (ensures (and (= (. b state) PsDegraded)
+                  (= (. b pending-sub-pid) 0)
+                  (= (. b sub-count) (old (. b sub-count)))))
+    (body
+      (unless (= (. b state) PsSubscribing) (abort not-subscribing))
+      (set! (. b pending-sub-pid) 0)
+      (set! (. b state) PsDegraded)))
 
   (action ps-bind-actor
     (params (b (Ref PubSubBus)))
@@ -216,13 +333,15 @@
       (unless (in (. b transport) PsMqtt PsMqtts) (abort not-mqtt))
       (set! (. b last-frame-bytes) len)))
 
+  ;; BLE publish enforces the 240 B FT_PUBSUB frame cap before link-send!.
   (action ps-publish-ble
-    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 240)))
-    (aborts not-open not-ble)
+    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 1024)))
+    (aborts not-open not-ble frame-too-large)
     (ensures (and (= (. b last-frame-bytes) len) (<= (. b last-frame-bytes) 240)))
     (body
       (unless (= (. b state) PsOpen) (abort not-open))
       (unless (= (. b transport) PsBle) (abort not-ble))
+      (when (> len 240) (abort frame-too-large))
       (set! (. b last-frame-bytes) len)))
 
   (action ps-rx-enqueue
@@ -236,6 +355,18 @@
       (when (>= (. b pending-rx) 8) (abort rx-queue-full))
       (set! (. b pending-rx) (+ (. b pending-rx) 1))
       (set! (. b last-frame-bytes) len)))
+
+  ;; When the 8-slot firmware RX queue is full, drop is counted monotonically.
+  (action ps-rx-drop-when-full
+    (params (b (Ref PubSubBus)))
+    (aborts not-open is-local queue-not-full)
+    (ensures (and (= (. b pending-rx) 8)
+                  (= (. b rx-drops) (+ (old (. b rx-drops)) 1))))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (= (. b transport) PsLocal) (abort is-local))
+      (when (< (. b pending-rx) 8) (abort queue-not-full))
+      (set! (. b rx-drops) (+ (. b rx-drops) 1))))
 
   (action ps-poll-dispatch
     (params (b (Ref PubSubBus)))
@@ -255,18 +386,20 @@
       (when (= (. b transport) PsLocal) (abort is-local))
       (set! (. b state) PsDegraded)))
 
+  ;; Close is valid from PsOpen or PsDegraded and releases all bus resources.
   (action ps-close
     (params (b (Ref PubSubBus)))
-    (aborts already-closed)
+    (aborts invalid-close-state)
     (ensures (and (= (. b state) PsClosed)
                   (not (. b has-handle))
                   (not (. b tls-enabled))
                   (= (. b sub-count) 0)
                   (= (. b actor-bind-count) 0)
                   (= (. b pending-rx) 0)
-                  (= (. b last-frame-bytes) 0)))
+                  (= (. b last-frame-bytes) 0)
+                  (= (. b pending-sub-pid) 0)))
     (body
-      (when (= (. b state) PsClosed) (abort already-closed))
+      (unless (in (. b state) PsOpen PsDegraded) (abort invalid-close-state))
       (set! (. b transport) PsLocal)
       (set! (. b has-handle) false)
       (set! (. b tls-enabled) false)
@@ -274,6 +407,7 @@
       (set! (. b actor-bind-count) 0)
       (set! (. b pending-rx) 0)
       (set! (. b last-frame-bytes) 0)
+      (set! (. b pending-sub-pid) 0)
       (set! (. b state) PsClosed)))
 
   (action br-alloc
@@ -328,14 +462,18 @@
           (then (set! (. r next-pid) 1))
           (else (set! (. r next-pid) (+ (. r next-pid) 1))))))
 
+  ;; Bridge drops MQTT->device frames exceeding 240 B instead of truncating or sending invalid frames.
   (action br-mqtt-to-dev-pub
-    (params (r (Ref BleMqttBridge)))
+    (params (r (Ref BleMqttBridge)) (len (Int :min 0 :max 1024)))
     (aborts not-running queue-full)
-    (ensures (= (. r in-flight-frames) (+ (old (. r in-flight-frames)) 1)))
+    (ensures (and (<= (. r in-flight-frames) 8)
+                  (=> (> len 240)
+                      (= (. r in-flight-frames) (old (. r in-flight-frames))))))
     (body
       (unless (= (. r state) PsBrRunning) (abort not-running))
-      (when (>= (. r in-flight-frames) 8) (abort queue-full))
-      (set! (. r in-flight-frames) (+ (. r in-flight-frames) 1))))
+      (when (<= len 240)
+        (when (>= (. r in-flight-frames) 8) (abort queue-full))
+        (set! (. r in-flight-frames) (+ (. r in-flight-frames) 1)))))
 
   (action br-drain-one
     (params (r (Ref BleMqttBridge)))
