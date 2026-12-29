@@ -59,12 +59,22 @@
         ".")))
 
 (define (resolve-laco-bin laco-opt)
-  (if laco-opt
-      laco-opt
-      (let ((sibling (string-append (script-dir) "/laco")))
-        (if (file-exists? sibling)
-            sibling
-            "laco"))))
+  (cond
+   (laco-opt laco-opt)
+   ((let ((env (getenv "ANIMULA_LACO")))
+      (and env (> (string-length env) 0) env)))
+   (else
+    (let* ((dir (script-dir))
+           (candidates
+            (list (string-append dir "/laco")
+                  (string-append dir "/../laco/pre-inst-env")
+                  (string-append dir "/../../laco/pre-inst-env")
+                  (string-append dir "/../../../laco/pre-inst-env"))))
+      (let loop ((xs candidates))
+        (cond
+         ((null? xs) "laco")
+         ((file-exists? (car xs)) (car xs))
+         (else (loop (cdr xs)))))))))
 
 (define (ble-lib-available?)
   (unless (%ble-lib)
@@ -859,7 +869,9 @@
         (display source-text p)
         (newline p)))
     (let ((rc (status:exit-val
-               (system* laco-bin "-o" lef-path scm-path))))
+               (if (string=? (basename laco-bin) "pre-inst-env")
+                   (system* laco-bin "laco" "-o" lef-path scm-path)
+                   (system* laco-bin "-o" lef-path scm-path)))))
       (unless (and rc (= rc 0))
         (error "laco compilation failed" rc))
       (read-file-bv lef-path))))
@@ -1072,6 +1084,13 @@
          (pair? (cdr parsed))
          (eq? (cadr parsed) 'define))))
 
+(define (import-form? s)
+  (let* ((t (string-trim-spaces s))
+         (parsed (try-read-single-sexp t)))
+    (and parsed
+         (pair? (cdr parsed))
+         (eq? (cadr parsed) 'import))))
+
 (define (split-repl-forms raw)
   (let ((len (string-length raw)))
     (let skip ((i 0) (acc '()))
@@ -1173,6 +1192,7 @@
          (prompt (if (eq? (link-kind l) 'ble) "animula-ble> " "animula> "))
          (cont-prompt "  ... ")
          (td (mkdtemp "/tmp/animula-repl-XXXXXX"))
+         (session-imports '())
          (session-defs '()))
     (when hist-file
       (catch #t
@@ -1180,7 +1200,7 @@
         (lambda (_k . _a) #f)))
     (when (eq? (link-kind l) 'ble)
       (ble-print-info l))
-    (format #t "animula-cli REPL (~a). Scheme exprs auto-compile with laco & run in RAM (define persists in session).~%"
+    (format #t "animula-cli REPL (~a). Scheme exprs auto-compile with laco & run in RAM (import/define persist in session).~%"
             (link-kind l))
     (display "Listener: ,info / (info) / ,ls / ,led ... | Host: :defs, :clear, :upload, :run-ram, :stage, :flash, :quit\n")
     (dynamic-wind
@@ -1207,11 +1227,13 @@
                             (string=? trimmed ",quit") (string=? trimmed ",q"))
                         #t)
                        ((or (string=? trimmed ":defs") (string=? trimmed ",defs"))
-                        (if (null? session-defs)
-                            (display "(none)\n")
-                            (for-each pretty-print-line session-defs))
+                        (let ((all (append session-imports session-defs)))
+                          (if (null? all)
+                              (display "(none)\n")
+                              (for-each pretty-print-line all)))
                         (dispatch rest))
                        ((or (string=? trimmed ":clear") (string=? trimmed ",clear"))
+                        (set! session-imports '())
                         (set! session-defs '())
                         (pretty-print-line "(ok (defs . cleared))")
                         (dispatch rest))
@@ -1269,11 +1291,26 @@
                             (link-drain-console! l 3.0 0.25))
                           (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
                         (dispatch rest))
+                       ((import-form? trimmed)
+                        (catch #t
+                          (lambda ()
+                            (let ((src (string-join
+                                        (append session-imports (list trimmed) (list "#f"))
+                                        "\n")))
+                              (compile-scheme-in-dir src laco-bin td)
+                              (unless (member trimmed session-imports)
+                                (set! session-imports
+                                      (append session-imports (list trimmed))))
+                              (display "ok\n")))
+                          (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                        (dispatch rest))
                        (else
                         (let ((ok? #f))
                           (catch #t
                             (lambda ()
-                              (let* ((src (string-join (append session-defs (list trimmed)) "\n"))
+                              (let* ((src (string-join
+                                           (append session-imports session-defs (list trimmed))
+                                           "\n"))
                                      (data (compile-scheme-in-dir src laco-bin td)))
                                 (do-transfer! l KIND-LEF-RAM data "")
                                 (link-drain-console! l 5.0 0.25)
@@ -1383,6 +1420,8 @@
   (assert-eq "define-form-yes" #t (define-form? "(define x 42)"))
   (assert-eq "define-form-fn" #t (define-form? "(define (sq x) (* x x))"))
   (assert-eq "define-form-no" #f (define-form? "(+ 20 22)"))
+  (assert-eq "import-form-yes" #t (import-form? "(import (scheme base))"))
+  (assert-eq "import-form-no" #f (import-form? "(define x 1)"))
   (assert-eq "dfu-spec-leave" "0x08020000:leave" (dfu-spec "0x08020000" #t))
   (assert-eq "dfu-spec-stay" "0x08000000" (dfu-spec "0x08000000" #f))
   (assert-eq "stage-name-zephyr" "firmware.bin"
