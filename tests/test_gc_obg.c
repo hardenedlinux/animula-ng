@@ -728,6 +728,159 @@ static void test_major_sweep_remset_overflow (void)
   free (vm.heap);
 }
 
+static uint32_t test_hdr_gen (const an_vm *vm, uint32_t ref)
+{
+  return (vm->heap[ref] >> (AN_HDR_SIZE_BITS + 6u)) & 0x3u;
+}
+
+static uint32_t test_hdr_col (const an_vm *vm, uint32_t ref)
+{
+  return (vm->heap[ref] >> (AN_HDR_SIZE_BITS + 8u)) & 0x3u;
+}
+
+/* OBG-1: promoting a scratch node pointing at a WHITE long-heap child during
+ * active MARK must shade that child so it survives the cycle. */
+static void test_obg_scratch_promote_during_mark (void)
+{
+  an_vm vm;
+  an_obj g[2] = {an_null (), an_null ()};
+  an_prog prog;
+  uint32_t root_parent, target, sc;
+  an_obj out;
+  an_status st;
+
+  memset (&vm, 0, sizeof (vm));
+  memset (&prog, 0, sizeof (prog));
+  prog.nglobals = 2u;
+  vm.prog = &prog;
+  vm.globals = g;
+  CHECK (an_heap_init_ex (&vm, 16384u, 2048u) == AN_OK, "obg1: heap init");
+
+  root_parent = an_alloc (&vm, AN_HK_PAIR, 4u);
+  target = an_alloc (&vm, AN_HK_PAIR, 4u);
+  an_heap_set (&vm, target, 0u, an_int (777111));
+  g[0] = an_mk (AN_T_PAIR, 0u, root_parent);
+
+  /* Hold target temporarily on globals to survive gc_start, then drop it. */
+  g[1] = an_mk (AN_T_PAIR, 0u, target);
+  vm.gc_phase = 1u; /* AN_GC_MARK */
+  vm.gc_major = false;
+  /* Ensure target is WHITE and root_parent is BLACK. */
+  vm.heap[target] &= ~(0x3u << (AN_HDR_SIZE_BITS + 8u));
+  vm.heap[root_parent]
+    = (vm.heap[root_parent] & ~(0x3u << (AN_HDR_SIZE_BITS + 8u)))
+      | (2u << (AN_HDR_SIZE_BITS + 8u));
+  g[1] = an_null ();
+
+  an_scratch_begin (&vm);
+  sc = an_alloc (&vm, AN_HK_PAIR, 4u);
+  an_heap_set (&vm, sc, 0u, an_mk (AN_T_PAIR, 0u, target));
+  an_heap_set (&vm, root_parent, 0u, an_mk (AN_T_PAIR, 0u, sc));
+  out = an_null ();
+  st = an_scratch_end (&vm, &out);
+  CHECK (st == AN_OK, "obg1: scratch_end ok");
+  CHECK (test_hdr_col (&vm, target) != 0u,
+         "obg1: target shaded during scratch promotion in MARK");
+  an_gc_major (&vm);
+  CHECK (test_hdr_gen (&vm, target) != 0u
+           && an_int_val (an_heap_get (&vm, target, 0u)) == 777111,
+         "obg1: target survives major GC");
+  free (vm.heap);
+}
+
+/* OBG-2: an_heap_mark_perm on a GEN1 parent holding a GEN1 child must record
+ * the parent in rem_set so Minor GC preserves the child. */
+static void test_obg_mark_perm_gen1_child (void)
+{
+  an_vm vm;
+  an_obj g[1] = {an_null ()};
+  an_prog prog;
+  uint32_t parent, child;
+
+  memset (&vm, 0, sizeof (vm));
+  memset (&prog, 0, sizeof (prog));
+  prog.nglobals = 1u;
+  vm.prog = &prog;
+  vm.globals = g;
+  CHECK (an_heap_init_ex (&vm, 16384u, 0u) == AN_OK, "obg2: heap init");
+
+  parent = an_alloc (&vm, AN_HK_PAIR, 4u);
+  child = an_alloc (&vm, AN_HK_PAIR, 4u);
+  an_heap_set (&vm, child, 0u, an_int (888222));
+  an_heap_set (&vm, parent, 0u, an_mk (AN_T_PAIR, 0u, child));
+  g[0] = an_mk (AN_T_PAIR, 0u, parent);
+
+  an_heap_mark_perm (&vm, parent);
+  CHECK (test_hdr_gen (&vm, parent) == 3u, "obg2: parent promoted to PERM");
+  an_gc_minor (&vm);
+  CHECK (test_hdr_gen (&vm, child) != 0u
+           && an_int_val (an_heap_get (&vm, child, 0u)) == 888222,
+         "obg2: GEN1 child of newly PERM parent survives minor GC");
+  free (vm.heap);
+}
+
+/* OBG-3: an_heap_set_word(AN_CLO_W_SCLO) must run write barriers during SWEEP
+ * so a GEN1 static-link closure survives the next Minor GC. */
+static void test_obg_closure_sclo_barrier (void)
+{
+  an_vm vm;
+  an_obj g[1] = {an_null ()};
+  an_prog prog;
+  uint32_t clo, sclo;
+
+  memset (&vm, 0, sizeof (vm));
+  memset (&prog, 0, sizeof (prog));
+  prog.nglobals = 1u;
+  vm.prog = &prog;
+  vm.globals = g;
+  CHECK (an_heap_init_ex (&vm, 16384u, 0u) == AN_OK, "obg3: heap init");
+
+  clo = an_alloc (&vm, AN_HK_CLOSURE, 6u);
+  g[0] = an_mk (AN_T_CLOSURE, 0u, clo);
+
+  /* Promote clo to GEN2, allocate GEN1 sclo, and simulate SWEEP with clo ahead
+   * of sweep_cur. */
+  an_gc_major (&vm);
+  sclo = an_alloc (&vm, AN_HK_CLOSURE, 6u);
+  an_heap_set_word (&vm, sclo, 0u, 0u);
+  an_heap_set_word (&vm, sclo, 1u, 12345u);
+  vm.gc_phase = 2u; /* AN_GC_SWEEP */
+  vm.sweep_cur = 1u;
+  vm.sweep_end = vm.bump_cur;
+  an_heap_set_word (&vm, clo, AN_CLO_W_SCLO, sclo);
+  vm.gc_phase = 0u;
+
+  an_gc_minor (&vm);
+  CHECK (test_hdr_gen (&vm, sclo) != 0u
+           && an_heap_word (&vm, sclo, 1u) == 12345u,
+         "obg3: sclo linked via an_heap_set_word survives minor GC");
+  free (vm.heap);
+}
+
+/* OBG-4: nested an_scratch_begin must be a safe no-op and never reset
+ * scratch_top while outer scratch objects are live. */
+static void test_obg_scratch_begin_reentrant (void)
+{
+  an_vm vm;
+  uint32_t r1, saved_top;
+  an_obj ret = an_int (0);
+
+  memset (&vm, 0, sizeof (vm));
+  CHECK (an_heap_init_ex (&vm, 8192u, 2048u) == AN_OK, "obg4: heap init");
+
+  an_scratch_begin (&vm);
+  r1 = an_alloc (&vm, AN_HK_PAIR, 4u);
+  CHECK (r1 >= vm.long_end, "obg4: allocated in scratch");
+  saved_top = vm.scratch_top;
+  an_scratch_begin (&vm);
+  CHECK (vm.scratch_top == saved_top,
+         "obg4: re-entrant scratch_begin preserves scratch_top");
+  CHECK (an_scratch_end (&vm, &ret) == AN_OK, "obg4: scratch_end ok");
+  CHECK (!vm.scratch_active && vm.scratch_top == vm.long_end,
+         "obg4: scratch reset on end");
+  free (vm.heap);
+}
+
 int main (int argc, char **argv)
 {
   test_zero_leak_invariant ();
@@ -736,6 +889,10 @@ int main (int argc, char **argv)
   test_scratch_region ();
   test_sweep_gen1_promotion_barrier ();
   test_major_sweep_remset_overflow ();
+  test_obg_scratch_promote_during_mark ();
+  test_obg_mark_perm_gen1_child ();
+  test_obg_closure_sclo_barrier ();
+  test_obg_scratch_begin_reentrant ();
   printf ("[gc-obg] checks=%d fail=%d\n", g_checks, g_fail);
   if (g_fail != 0)
     return 1;

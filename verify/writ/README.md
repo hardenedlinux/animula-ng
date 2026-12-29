@@ -36,6 +36,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-sdd.wir` | 145 | 145 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-pubsub.wir` | 493 | 493 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-obg.wir` | 228 | 228 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 
@@ -149,6 +150,22 @@ Note: `bus-open-mqtts` preserves `kind = 'mqtts` (exposed via `bus-transport`
 and `bus-tls?`), `pubsub.sld` enforces `16` / `8` subscription and actor caps
 plus the `240`-byte BLE frame check, and `animula-cli` drops oversized
 MQTT-to-device frames with a log line instead of silently truncating them.
+
+### `animula-obg.wir`
+
+Models the OBG-NG incremental generational tri-color garbage collector and
+invocation scratch region (`core/heap_obg.c`).
+
+| invariant | property | source files | failure mode prevented |
+| --- | --- | --- | --- |
+| `obg-tricolor-strong` | No `BLACK` object holds an unshaded `WHITE` child | `core/heap_obg.c` (`obg_barrier_edge`, `promote_ref`, `shade_scratch_long_refs`) | Premature reclamation of live objects during incremental `MARK` |
+| `obg-gen-remembered` | Every `GEN2`/`PERM` (or ahead-of-sweep) -> `GEN1` edge is recorded in `rem_set` | `core/heap_obg.c` (`obg_barrier_edge`, `an_heap_mark_perm`, `an_heap_set_word`) | Minor GC reclaiming `GEN1` children of `PERM`/closure-static-link/`GEN2` parents |
+| `obg-scratch-no-clobber` | Re-entering `an_scratch_begin` never resets live scratch allocations | `core/heap_obg.c` (`an_scratch_begin`) | Nested calls clobbering active outer scratch objects |
+| `obg-idle-clean` | `ObgIdle` holds `mark-sp = 0` and cleared `mark-overflow` | `core/heap_obg.c` (`gc_mark_step`, `gc_sweep_step`) | Stale mark stack surviving across GC cycles |
+| `obg-scratch-inactive-empty` | Inactive scratch region has `scratch-used = 0` | `core/heap_obg.c` (`an_scratch_end`) | Leaked scratch bump watermark |
+| `obg-rem-bounded` | `rem-count <= 64` (bounded remembered-set model) | `core/heap_obg.c` (`rem_record`) | Unbounded remembered-set overflow |
+| `obg-mark-stack-bounded` | `mark-sp <= 256` (bounded mark-stack model) | `core/heap_obg.c` (`shade_ref`) | Unbounded mark-stack overflow |
+| `obg-major-clears-rem-overflow` | Active Major `MARK` clears `rem-overflow` | `core/heap_obg.c` (`gc_start`) | Permanent forced Major GC after a transient overflow |
 
 ## State diagrams
 

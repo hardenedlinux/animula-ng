@@ -116,8 +116,11 @@ static bool valid_ref (const an_vm *vm, uint32_t ref)
 
 /* Forward declarations for write barrier and promotion. */
 static void shade_ref (an_vm *vm, uint32_t ref);
+static void scan_children (an_vm *vm, uint32_t ref);
 static void rem_record (an_vm *vm, uint32_t parent);
+static void obg_barrier_edge (an_vm *vm, uint32_t parent, uint32_t child);
 static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words);
+static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st);
 static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st);
 
 /* ---------------------------------------------------------------- */
@@ -232,13 +235,21 @@ uint32_t an_heap_live_objs (const an_vm *vm)
 
 void an_heap_mark_perm (an_vm *vm, uint32_t ref)
 {
-  uint32_t h;
+  uint32_t h, old_gen;
   if (!valid_ref (vm, ref) || ref >= vm->long_end)
     return;
   h = vm->heap[ref];
-  if (HDR_GEN (h) == AN_GEN_FREE)
+  old_gen = HDR_GEN (h);
+  if (old_gen == AN_GEN_FREE)
     return;
   vm->heap[ref] = SET_GEN (h, AN_GEN_PERM);
+  if (old_gen == AN_GEN1)
+  {
+    /* Preserve any existing GEN1 children across future Minor/active GC. */
+    rem_record (vm, ref);
+    if (vm->gc_phase == AN_GC_MARK)
+      scan_children (vm, ref);
+  }
 }
 
 an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
@@ -290,35 +301,8 @@ void an_heap_set (an_vm *vm, uint32_t ref, uint32_t w, an_obj o)
       h = vm->heap[ref];
     }
     if (o.v != 0u && o.v < vm->long_end)
-    {
-      uint32_t pgen = HDR_GEN (h);
-      uint32_t ch = vm->heap[o.v];
-      uint32_t cgen = HDR_GEN (ch);
-      /* Generational barrier: GEN2/PERM parent -> GEN1 child.
-       * A GEN1 parent still ahead of the sweep cursor becomes GEN2 when swept,
-       * so any GEN1 child stored into it during SWEEP must be recorded now. */
-      if (((h & HDR_GEN_OLD_BIT) != 0u
-           || (vm->gc_phase == AN_GC_SWEEP && ref >= vm->sweep_cur))
-          && cgen == AN_GEN1)
-        rem_record (vm, ref);
-      /* Incremental tri-color barrier during MARK phase. */
-      if (vm->gc_phase == AN_GC_MARK)
-      {
-        if (vm->gc_major)
-        {
-          if (HDR_COLOR (h) == AN_COL_BLACK && HDR_COLOR (ch) == AN_COL_WHITE)
-            shade_ref (vm, o.v);
-        }
-        else
-        {
-          /* In Minor GC, GEN2/PERM parents act as BLACK. */
-          if (((h & HDR_GEN_OLD_BIT) != 0u || HDR_COLOR (h) == AN_COL_BLACK)
-              && cgen == AN_GEN1 && HDR_COLOR (ch) == AN_COL_WHITE)
-            shade_ref (vm, o.v);
-        }
-      }
-      (void)pgen;
-    }
+      obg_barrier_edge (vm, ref, o.v);
+    (void)h;
   }
   store_obj (&vm->heap[idx], o);
 }
@@ -339,15 +323,31 @@ uint32_t an_heap_word (const an_vm *vm, uint32_t ref, uint32_t w)
 
 void an_heap_set_word (an_vm *vm, uint32_t ref, uint32_t w, uint32_t val)
 {
-  uint32_t sz, idx;
+  uint32_t h, sz, idx;
   if (!valid_ref (vm, ref))
     return;
-  sz = HDR_SIZE (vm->heap[ref]);
+  h = vm->heap[ref];
+  sz = HDR_SIZE (h);
   if (w >= sz || ref >= vm->heap_words - 1u)
     return;
   idx = ref + 1u + w;
   if (idx >= vm->heap_words)
     return;
+  if (w == AN_CLO_W_SCLO && val != 0u && ref < vm->long_end
+      && (h & HDR_SCRATCH) == 0u && HDR_KIND (h) == AN_HK_CLOSURE)
+  {
+    if (val >= vm->long_end && val < vm->heap_words)
+    {
+      an_status pst = AN_OK;
+      val = promote_ref (vm, val, &pst);
+      if (pst != AN_OK)
+      {
+        vm->status = pst;
+        return;
+      }
+    }
+    obg_barrier_edge (vm, ref, val);
+  }
   vm->heap[idx] = val;
 }
 
@@ -421,6 +421,44 @@ static void shade_ref (an_vm *vm, uint32_t ref)
     vm->mark_stack[vm->mark_sp++] = ref;
   else
     vm->mark_overflow = true;
+}
+
+static void obg_barrier_edge (an_vm *vm, uint32_t parent, uint32_t child)
+{
+  uint32_t h, ch, cgen;
+  if (parent == 0u || parent >= vm->long_end || child == 0u
+      || child >= vm->long_end || !valid_ref (vm, parent)
+      || !valid_ref (vm, child))
+    return;
+  h = vm->heap[parent];
+  if ((h & HDR_SCRATCH) != 0u || HDR_GEN (h) == AN_GEN_FREE)
+    return;
+  ch = vm->heap[child];
+  cgen = HDR_GEN (ch);
+  if (cgen == AN_GEN_FREE)
+    return;
+  /* Generational barrier: GEN2/PERM parent (or GEN1 ahead of sweep) -> GEN1
+   * child. */
+  if (((h & HDR_GEN_OLD_BIT) != 0u
+       || (vm->gc_phase == AN_GC_SWEEP && parent >= vm->sweep_cur))
+      && cgen == AN_GEN1)
+    rem_record (vm, parent);
+  /* Incremental tri-color barrier during MARK phase. */
+  if (vm->gc_phase == AN_GC_MARK)
+  {
+    if (vm->gc_major)
+    {
+      if (HDR_COLOR (h) == AN_COL_BLACK && HDR_COLOR (ch) == AN_COL_WHITE)
+        shade_ref (vm, child);
+    }
+    else
+    {
+      /* In Minor GC, GEN2/PERM parents act as BLACK. */
+      if (((h & HDR_GEN_OLD_BIT) != 0u || HDR_COLOR (h) == AN_COL_BLACK)
+          && cgen == AN_GEN1 && HDR_COLOR (ch) == AN_COL_WHITE)
+        shade_ref (vm, child);
+    }
+  }
 }
 
 static void shade_obj (an_vm *vm, an_obj o)
@@ -1348,6 +1386,128 @@ static uint32_t copy_scratch_node (an_vm *vm, uint32_t src,
   return ndst;
 }
 
+/* Pre-shade every long-heap object reachable from a scratch root BEFORE
+ * promote_ref calls alloc_long (which may step MARK into SWEEP and reclaim
+ * WHITE long-heap targets not yet copied out of scratch). Reuses caller's q. */
+static void shade_scratch_long_refs (an_vm *vm, uint32_t root_ref,
+                                     uint32_t q[AN_SCRATCH_PROMOTE_CAP])
+{
+  uint32_t qhead = 0u, qtail = 0u, step = 0u;
+  if (vm->gc_phase != AN_GC_MARK || root_ref < vm->long_end
+      || root_ref >= vm->heap_words || !valid_ref (vm, root_ref))
+    return;
+  q[qtail++] = root_ref;
+  /*@ loop variant AN_SCRATCH_PROMOTE_CAP - step; */
+  while (qhead < qtail && qhead < AN_SCRATCH_PROMOTE_CAP
+         && step < AN_SCRATCH_PROMOTE_CAP)
+  {
+    uint32_t cur = q[qhead++];
+    uint32_t h, sz, kind, i;
+    step++;
+    if (cur < vm->long_end || cur >= vm->heap_words || !valid_ref (vm, cur))
+      continue;
+    h = vm->heap[cur];
+    sz = HDR_SIZE (h);
+    kind = HDR_KIND (h);
+    if (kind == AN_HK_PAIR || kind == AN_HK_VECTOR)
+    {
+      uint32_t w;
+      /*@ loop variant sz - w; */
+      for (w = 0u; w + 2u <= sz; w += 2u)
+      {
+        uint32_t idx = cur + 1u + w;
+        an_obj child;
+        if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+          break;
+        child = load_obj (&vm->heap[idx]);
+        if (!is_ref_obj (child))
+          continue;
+        if (child.v < vm->long_end)
+        {
+          shade_ref (vm, child.v);
+        }
+        else if (child.v < vm->heap_words && qtail < AN_SCRATCH_PROMOTE_CAP)
+        {
+          bool seen = false;
+          for (i = 0u; i < qtail; i++)
+          {
+            if (q[i] == child.v)
+            {
+              seen = true;
+              break;
+            }
+          }
+          if (!seen)
+            q[qtail++] = child.v;
+        }
+      }
+    }
+    else if (kind == AN_HK_CLOSURE)
+    {
+      uint32_t info = (sz > AN_CLO_W_INFO && cur + 1u < vm->heap_words)
+                        ? vm->heap[cur + 1u]
+                        : 0u;
+      uint32_t env = info & 0xFFu;
+      if (sz > AN_CLO_W_SCLO && cur + 1u + AN_CLO_W_SCLO < vm->heap_words)
+      {
+        uint32_t sref = vm->heap[cur + 1u + AN_CLO_W_SCLO];
+        if (sref != 0u && sref < vm->long_end)
+        {
+          shade_ref (vm, sref);
+        }
+        else if (sref >= vm->long_end && sref < vm->heap_words
+                 && qtail < AN_SCRATCH_PROMOTE_CAP)
+        {
+          bool seen = false;
+          for (i = 0u; i < qtail; i++)
+          {
+            if (q[i] == sref)
+            {
+              seen = true;
+              break;
+            }
+          }
+          if (!seen)
+            q[qtail++] = sref;
+        }
+      }
+      /*@ loop variant env - i; */
+      for (i = 0u; i < env; i++)
+      {
+        uint32_t at = AN_CLO_W_ENV + (i << 1);
+        uint32_t idx, j;
+        an_obj child;
+        if (at + 2u > sz)
+          break;
+        idx = cur + 1u + at;
+        if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+          break;
+        child = load_obj (&vm->heap[idx]);
+        if (!is_ref_obj (child))
+          continue;
+        if (child.v < vm->long_end)
+        {
+          shade_ref (vm, child.v);
+        }
+        else if (child.v < vm->heap_words && qtail < AN_SCRATCH_PROMOTE_CAP)
+        {
+          bool seen = false;
+          for (j = 0u; j < qtail; j++)
+          {
+            if (q[j] == child.v)
+            {
+              seen = true;
+              break;
+            }
+          }
+          if (!seen)
+            q[qtail++] = child.v;
+        }
+      }
+    }
+  }
+}
+
 static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
 {
   uint32_t map_src[AN_SCRATCH_PROMOTE_CAP];
@@ -1365,6 +1525,8 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
 
   an_memset (map_src, 0, sizeof (map_src));
   an_memset (map_dst, 0, sizeof (map_dst));
+  an_memset (q, 0, sizeof (q));
+  shade_scratch_long_refs (vm, root_ref, q);
   an_memset (q, 0, sizeof (q));
   vm->scratch_active = false;
 
@@ -1414,7 +1576,12 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         if (!(an_is_heap_type (child.t)
               || (child.t == AN_T_FRAME2 && child.v != 0u)))
           continue;
-        if (child.v < vm->long_end || child.v >= vm->heap_words)
+        if (child.v < vm->long_end)
+        {
+          obg_barrier_edge (vm, cur, child.v);
+          continue;
+        }
+        if (child.v >= vm->heap_words)
           continue;
         ndst = copy_scratch_node (vm, child.v, map_src, map_dst, &nmap, q,
                                   &qtail, st);
@@ -1426,6 +1593,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         }
         child.v = ndst;
         store_obj (&vm->heap[idx], child);
+        obg_barrier_edge (vm, cur, ndst);
       }
     }
     else if (kind == AN_HK_CLOSURE)
@@ -1438,7 +1606,11 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
       if (sz > AN_CLO_W_SCLO && cur + 1u + AN_CLO_W_SCLO < vm->long_end)
       {
         uint32_t sref = vm->heap[cur + 1u + AN_CLO_W_SCLO];
-        if (sref >= vm->long_end && sref < vm->heap_words)
+        if (sref != 0u && sref < vm->long_end)
+        {
+          obg_barrier_edge (vm, cur, sref);
+        }
+        else if (sref >= vm->long_end && sref < vm->heap_words)
         {
           uint32_t ndst = copy_scratch_node (vm, sref, map_src, map_dst, &nmap,
                                              q, &qtail, st);
@@ -1449,6 +1621,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
             return 0u;
           }
           vm->heap[cur + 1u + AN_CLO_W_SCLO] = ndst;
+          obg_barrier_edge (vm, cur, ndst);
         }
       }
       /*@ loop variant env - i; */
@@ -1467,7 +1640,12 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         if (!(an_is_heap_type (child.t)
               || (child.t == AN_T_FRAME2 && child.v != 0u)))
           continue;
-        if (child.v < vm->long_end || child.v >= vm->heap_words)
+        if (child.v < vm->long_end)
+        {
+          obg_barrier_edge (vm, cur, child.v);
+          continue;
+        }
+        if (child.v >= vm->heap_words)
           continue;
         ndst = copy_scratch_node (vm, child.v, map_src, map_dst, &nmap, q,
                                   &qtail, st);
@@ -1479,6 +1657,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         }
         child.v = ndst;
         store_obj (&vm->heap[idx], child);
+        obg_barrier_edge (vm, cur, ndst);
       }
     }
   }
@@ -1501,7 +1680,7 @@ static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st)
 
 void an_scratch_begin (an_vm *vm)
 {
-  if (vm->heap == NULL || vm->long_end >= vm->heap_words)
+  if (vm->heap == NULL || vm->long_end >= vm->heap_words || vm->scratch_active)
     return;
   vm->scratch_top = vm->long_end;
   vm->scratch_active = true;
