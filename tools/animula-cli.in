@@ -542,6 +542,266 @@
     (console-buf-flush! out-buf)))
 
 ;; ------------------------------------------------------------------
+;; BLE/USB FT_PUBSUB (0x20) <-> MQTT 3.1.1 bridge
+;; ------------------------------------------------------------------
+
+(define PUBSUB-OP-PUB 1)
+(define PUBSUB-OP-SUB 2)
+
+(define (bv-append . bvs)
+  (let* ((total (let sum ((xs bvs) (acc 0))
+                  (if (null? xs) acc (sum (cdr xs) (+ acc (bytevector-length (car xs)))))))
+         (out (make-bytevector total 0)))
+    (let copy ((xs bvs) (off 0))
+      (if (null? xs)
+          out
+          (let* ((b (car xs))
+                 (n (bytevector-length b)))
+            (when (> n 0)
+              (bytevector-copy! b 0 out off n))
+            (copy (cdr xs) (+ off n)))))))
+
+(define (pubsub-encode-pub topic-str payload-bv)
+  (let* ((tb (string->utf8 topic-str))
+         (tlen (bytevector-length tb))
+         (max-plen (max 0 (- MAX-PAYLOAD (+ 2 tlen))))
+         (plen (min (bytevector-length payload-bv) max-plen))
+         (pb (if (= plen (bytevector-length payload-bv))
+                 payload-bv
+                 (bv-slice payload-bv 0 plen)))
+         (hdr (make-bytevector 2 0)))
+    (when (> (+ 2 tlen) MAX-PAYLOAD)
+      (error "pubsub topic too long for frame" topic-str))
+    (bytevector-u8-set! hdr 0 PUBSUB-OP-PUB)
+    (bytevector-u8-set! hdr 1 tlen)
+    (bv-append hdr tb pb)))
+
+(define (pubsub-decode bv)
+  (let ((n (bytevector-length bv)))
+    (if (< n 2)
+        (values #f #f #f)
+        (let ((op (bytevector-u8-ref bv 0))
+              (tlen (bytevector-u8-ref bv 1)))
+          (if (or (not (or (= op PUBSUB-OP-PUB) (= op PUBSUB-OP-SUB)))
+                  (> (+ 2 tlen) n))
+              (values #f #f #f)
+              (values op
+                      (utf8->string (bv-slice bv 2 (+ 2 tlen)))
+                      (bv-slice bv (+ 2 tlen) n)))))))
+
+(define (mqtt-u16-bv n)
+  (let ((bv (make-bytevector 2 0)))
+    (bytevector-u8-set! bv 0 (logand (ash n -8) #xff))
+    (bytevector-u8-set! bv 1 (logand n #xff))
+    bv))
+
+(define (mqtt-encode-str s)
+  (let ((sb (string->utf8 s)))
+    (bv-append (mqtt-u16-bv (bytevector-length sb)) sb)))
+
+(define (mqtt-encode-rem-len n)
+  (let loop ((v n) (acc '()))
+    (let ((d (modulo v 128))
+          (rest (quotient v 128)))
+      (if (> rest 0)
+          (loop rest (cons (+ d 128) acc))
+          (u8-list->bytevector (reverse (cons d acc)))))))
+
+(define (mqtt-make-packet hdr-byte payload)
+  (bv-append (make-bytevector 1 hdr-byte)
+             (mqtt-encode-rem-len (bytevector-length payload))
+             payload))
+
+(define (mqtt-make-connect client-id)
+  (let ((vh (bv-append (mqtt-encode-str "MQTT")
+                       (u8-list->bytevector '(4 2 0 60)))))
+    (mqtt-make-packet #x10 (bv-append vh (mqtt-encode-str client-id)))))
+
+(define (mqtt-make-publish topic-str payload-bv)
+  (mqtt-make-packet #x30 (bv-append (mqtt-encode-str topic-str) payload-bv)))
+
+(define (mqtt-make-subscribe pid topic-str)
+  (mqtt-make-packet #x82 (bv-append (mqtt-u16-bv pid)
+                                    (mqtt-encode-str topic-str)
+                                    (u8-list->bytevector '(0)))))
+
+(define mqtt-pingreq-bv (u8-list->bytevector '(#xC0 0)))
+(define mqtt-disconnect-bv (u8-list->bytevector '(#xE0 0)))
+
+(define (mqtt-read-exact port need)
+  (let loop ((acc #vu8()))
+    (let ((got (bytevector-length acc)))
+      (if (>= got need)
+          acc
+          (let ((chunk (get-bytevector-n port (- need got))))
+            (if (or (eof-object? chunk) (= (bytevector-length chunk) 0))
+                #f
+                (loop (bv-append acc chunk))))))))
+
+(define (mqtt-read-rem-len port)
+  (let loop ((mult 1) (val 0))
+    (let ((b (mqtt-read-exact port 1)))
+      (if (not b)
+          #f
+          (let* ((d (bytevector-u8-ref b 0))
+                 (nv (+ val (* (modulo d 128) mult))))
+            (if (< d 128)
+                nv
+                (if (> mult 2097152)
+                    #f
+                    (loop (* mult 128) nv))))))))
+
+(define (mqtt-tcp-connect host port-num client-id)
+  (let* ((infos (getaddrinfo host (number->string port-num)
+                             AI_NUMERICSERV AF_UNSPEC SOCK_STREAM))
+         (sock #f))
+    (let try ((xs infos))
+      (when (and (not sock) (pair? xs))
+        (let* ((ai (car xs))
+               (s (socket (addrinfo:fam ai) (addrinfo:socktype ai)
+                          (addrinfo:protocol ai))))
+          (catch #t
+            (lambda ()
+              (connect s (addrinfo:addr ai))
+              (set! sock s))
+            (lambda (_k . _a)
+              (close-port s)
+              (try (cdr xs)))))))
+    (unless sock
+      (error "failed to connect to MQTT broker" host port-num))
+    (put-bytevector sock (mqtt-make-connect client-id))
+    (force-output sock)
+    (let ((ack (mqtt-read-exact sock 4)))
+      (unless (and ack
+                   (= (bytevector-u8-ref ack 0) #x20)
+                   (= (bytevector-u8-ref ack 1) 2)
+                   (= (bytevector-u8-ref ack 3) 0))
+        (close-port sock)
+        (error "MQTT broker rejected CONNECT" ack))
+      sock)))
+
+(define (mqtt-try-read-packet port)
+  (if (not (select-read? port 0.0))
+      #f
+      (let ((h (mqtt-read-exact port 1)))
+        (if (not h)
+            'eof
+            (let ((ptype (ash (bytevector-u8-ref h 0) -4))
+                  (rlen (mqtt-read-rem-len port)))
+              (if (not rlen)
+                  'eof
+                  (let ((body (if (= rlen 0) #vu8() (mqtt-read-exact port rlen))))
+                    (if (not body)
+                        'eof
+                        (cond
+                         ((= ptype 3)
+                          (if (< rlen 2)
+                              'other
+                              (let ((tlen (+ (ash (bytevector-u8-ref body 0) 8)
+                                             (bytevector-u8-ref body 1))))
+                                (if (> (+ 2 tlen) rlen)
+                                    'other
+                                    (list 'publish
+                                          (utf8->string (bv-slice body 2 (+ 2 tlen)))
+                                          (bv-slice body (+ 2 tlen) rlen))))))
+                         ((= ptype 9) 'suback)
+                         ((= ptype 13) 'pingresp)
+                         (else 'other))))))))))
+
+(define (bridge-handle-dev-frames! frames sock next-pid)
+  (let loop ((fs frames) (pid next-pid))
+    (if (null? fs)
+        pid
+        (match (car fs)
+          ((ftype _seq payload)
+           (cond
+            ((= ftype FT-CONSOLE-TX)
+             (write-stdout-bv payload)
+             (loop (cdr fs) pid))
+            ((= ftype FT-PUBSUB)
+             (call-with-values (lambda () (pubsub-decode payload))
+               (lambda (op topic data)
+                 (cond
+                  ((and op (= op PUBSUB-OP-PUB))
+                   (put-bytevector sock (mqtt-make-publish topic data))
+                   (force-output sock)
+                   (format #t "[dev->mqtt] ~a (~a B)~%" topic (bytevector-length data))
+                   (force-output)
+                   (loop (cdr fs) pid))
+                  ((and op (= op PUBSUB-OP-SUB))
+                   (put-bytevector sock (mqtt-make-subscribe pid topic))
+                   (force-output sock)
+                   (format #t "[dev->mqtt] SUB ~a~%" topic)
+                   (force-output)
+                   (loop (cdr fs) (if (>= pid 65535) 1 (+ pid 1))))
+                  (else
+                   (loop (cdr fs) pid))))))
+            (else
+             (loop (cdr fs) pid))))))))
+
+(define (do-bridge! l host port-num client-id)
+  (let ((sock (mqtt-tcp-connect host port-num client-id))
+        (dec (link-dec l))
+        (last-ping (now-sec)))
+    (format #t "[bridge] connected to ~a:~a (~a <-> mqtt, client=~a)~%"
+            host port-num (link-kind l) client-id)
+    (force-output)
+    (dynamic-wind
+      (lambda () #f)
+      (lambda ()
+        (let loop ((next-pid 1))
+          (let ((pid next-pid))
+            ;; 1. Device -> MQTT
+            (case (link-kind l)
+              ((serial)
+               (let ((p (link-handle l)))
+                 (when (select-read? p 0.05)
+                   (let ((chunk (get-bytevector-some p)))
+                     (when (eof-object? chunk)
+                       (error "serial port closed"))
+                     (call-with-values (lambda () (decoder-feed! dec chunk))
+                       (lambda (frames _plain)
+                         (set! pid (bridge-handle-dev-frames! frames sock pid))))))))
+              ((ble)
+               (call-with-values (lambda () (ble-poll-once! l 50))
+                 (lambda (chan bv)
+                   (cond
+                    ((= chan BLE-CHAN-TX)
+                     (write-stdout-bv bv))
+                    ((= chan BLE-CHAN-XFER)
+                     (call-with-values (lambda () (decoder-feed! dec bv))
+                       (lambda (frames _plain)
+                         (set! pid (bridge-handle-dev-frames! frames sock pid))))))))))
+            ;; 2. MQTT -> Device
+            (let drain ()
+              (let ((ev (mqtt-try-read-packet sock)))
+                (cond
+                 ((not ev) #t)
+                 ((eq? ev 'eof) (error "MQTT broker closed connection"))
+                 ((and (pair? ev) (eq? (car ev) 'publish))
+                  (let* ((topic (cadr ev))
+                         (payload (caddr ev))
+                         (frame-bv (pubsub-encode-pub topic payload)))
+                    (link-send-xfer! l FT-PUBSUB frame-bv)
+                    (format #t "[mqtt->dev] ~a (~a B)~%" topic (bytevector-length payload))
+                    (force-output)
+                    (drain)))
+                 (else (drain)))))
+            ;; 3. Keepalive PINGREQ every 30s
+            (when (>= (- (now-sec) last-ping) 30.0)
+              (put-bytevector sock mqtt-pingreq-bv)
+              (force-output sock)
+              (set! last-ping (now-sec)))
+            (loop pid))))
+      (lambda ()
+        (catch #t
+          (lambda ()
+            (put-bytevector sock mqtt-disconnect-bv)
+            (force-output sock))
+          (lambda (_k . _a) #f))
+        (close-port sock)))))
+
+;; ------------------------------------------------------------------
 ;; High-level operations
 ;; ------------------------------------------------------------------
 
@@ -1128,6 +1388,20 @@
   (assert-eq "split-repl-cmds"
              '(",info" ":defs" "(+ 1 2)")
              (split-repl-forms ",info\n:defs\n(+ 1 2)"))
+  (let ((enc (pubsub-encode-pub "room/temp" (string->utf8 "{\"t\":25}"))))
+    (call-with-values (lambda () (pubsub-decode enc))
+      (lambda (op topic payload)
+        (assert-eq "pubsub-rt-op" PUBSUB-OP-PUB op)
+        (assert-eq "pubsub-rt-topic" "room/temp" topic)
+        (assert-eq "pubsub-rt-payload" "{\"t\":25}" (utf8->string payload)))))
+  (assert-eq "mqtt-remlen-127" '(127) (bytevector->u8-list (mqtt-encode-rem-len 127)))
+  (assert-eq "mqtt-remlen-128" '(128 1) (bytevector->u8-list (mqtt-encode-rem-len 128)))
+  (let ((c (mqtt-make-connect "an-cli")))
+    (assert-eq "mqtt-connect-hdr" #x10 (bytevector-u8-ref c 0)))
+  (let ((p (mqtt-make-publish "a/b" (string->utf8 "ok"))))
+    (assert-eq "mqtt-publish-hdr" #x30 (bytevector-u8-ref p 0)))
+  (let ((s (mqtt-make-subscribe 1 "a/b")))
+    (assert-eq "mqtt-subscribe-hdr" #x82 (bytevector-u8-ref s 0)))
   (when (ble-lib-available?)
     (ensure-ble-procs))
   (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
@@ -1173,7 +1447,9 @@
     "  stage <file> [--name NAME]\n"
     "                         Stage firmware/co-processor/FLM image for bootloader\n"
     "  flash <file> [--name NAME]\n"
-    "                         Stage image and immediately send (reset) to flash\n")))
+    "                         Stage image and immediately send (reset) to flash\n"
+    "  bridge <mqtt-host> <mqtt-port> [client-id]\n"
+    "                         Bridge FT_PUBSUB (0x20) frames to an MQTT 3.1.1 broker\n")))
 
 (define (parse-args args)
   (let loop ((xs args)
@@ -1269,6 +1545,16 @@
                (bytevector-length data) name)
        (link-send-console! l "(reset)\n")
        (link-drain-console! l 2.0 0.2)))
+    (("bridge" host port-str)
+     (let ((p (string->number port-str)))
+       (unless (and p (exact-integer? p) (>= p 1) (<= p 65535))
+         (error "invalid MQTT port" port-str))
+       (do-bridge! l host p "animula-bridge")))
+    (("bridge" host port-str client-id)
+     (let ((p (string->number port-str)))
+       (unless (and p (exact-integer? p) (>= p 1) (<= p 65535))
+         (error "invalid MQTT port" port-str))
+       (do-bridge! l host p client-id)))
     (_
      (usage)
      (exit 2))))
