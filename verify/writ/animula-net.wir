@@ -1,0 +1,417 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal verification model of the Animula-NG TCP socket table and HTTP/1.1
+;; client/server state machines (vos_linux.c, vos_zephyr.c, net.sld, http.sld).
+;;
+;; Verification-only model: proves bounded socket slots (max 8, matching
+;; AN_ZEP_MAX_SOCKS), clean slot reclamation on close, strict separation of
+;; listener sockets from HTTP streams, no HTTP I/O on free/closed sockets,
+;; and bounded Content-Length body tracking.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-net"))
+
+  (enum SockState
+    Free
+    Listening
+    Connected
+    HalfClosed)
+
+  (enum HttpPhase
+    HttpIdle
+    ClientSending
+    ClientRecvHdrs
+    ClientRecvBody
+    ClientDone
+    ServerRecvHdrs
+    ServerRecvBody
+    ServerSending
+    ServerDone)
+
+  (entity Socket
+    (field state SockState)
+    (field has-fd Bool)
+    (field is-listener Bool)
+    (field http-phase HttpPhase)
+    (field hdrs-complete Bool)
+    (field has-content-length Bool)
+    (field content-length (Int :min 0 :max 65536))
+    (field body-read (Int :min 0 :max 65536)))
+
+  (state-machine Socket state
+    (:initial Free)
+    (Free Listening)
+    (Free Connected)
+    (Listening Free)
+    (Connected HalfClosed)
+    (Connected Free)
+    (HalfClosed Free))
+
+  (state-machine Socket http-phase
+    (:initial HttpIdle)
+    (HttpIdle ClientSending)
+    (ClientSending ClientRecvHdrs)
+    (ClientRecvHdrs ClientRecvBody)
+    (ClientRecvHdrs ClientDone)
+    (ClientRecvBody ClientDone)
+    (ClientSending HttpIdle)
+    (ClientRecvHdrs HttpIdle)
+    (ClientRecvBody HttpIdle)
+    (ClientDone HttpIdle)
+    (HttpIdle ServerRecvHdrs)
+    (ServerRecvHdrs ServerRecvBody)
+    (ServerRecvHdrs ServerSending)
+    (ServerRecvBody ServerSending)
+    (ServerSending ServerDone)
+    (ServerRecvHdrs HttpIdle)
+    (ServerRecvBody HttpIdle)
+    (ServerSending HttpIdle)
+    (ServerDone HttpIdle))
+
+  (fn active-sock-count () (Int :min 0)
+    (count Socket (s) :where (not (= (. s state) Free))))
+
+  ;; 1. Active socket table is bounded at 8 slots (matches AN_ZEP_MAX_SOCKS).
+  (invariant sock-table-bounded
+    (<= (active-sock-count) 8))
+
+  ;; 2. Free socket slots hold no fd, listener flag, or leftover HTTP state.
+  (invariant free-slot-clean
+    (forall ((s Socket))
+      (=> (= (. s state) Free)
+          (and (not (. s has-fd))
+               (not (. s is-listener))
+               (= (. s http-phase) HttpIdle)
+               (not (. s hdrs-complete))
+               (not (. s has-content-length))
+               (= (. s content-length) 0)
+               (= (. s body-read) 0)))))
+
+  ;; 3. Every non-Free socket slot holds an active descriptor.
+  (invariant active-slot-has-fd
+    (forall ((s Socket))
+      (=> (not (= (. s state) Free))
+          (. s has-fd))))
+
+  ;; 4. is-listener is true if and only if the socket is in Listening state.
+  (invariant listener-flag-exact
+    (forall ((s Socket))
+      (= (. s is-listener)
+         (= (. s state) Listening))))
+
+  ;; 5. Listening sockets never carry active HTTP stream state.
+  (invariant listener-never-http
+    (forall ((s Socket))
+      (=> (= (. s state) Listening)
+          (and (= (. s http-phase) HttpIdle)
+               (not (. s hdrs-complete))))))
+
+  ;; 6. Any active HTTP phase requires a Connected or HalfClosed socket.
+  (invariant http-active-implies-connected
+    (forall ((s Socket))
+      (=> (not (= (. s http-phase) HttpIdle))
+          (or (= (. s state) Connected)
+              (= (. s state) HalfClosed)))))
+
+  ;; 7. Tracked HTTP body bytes never exceed Content-Length, and without
+  ;;    Content-Length both counters stay zero.
+  (invariant body-read-bounded
+    (forall ((s Socket))
+      (and (<= (. s body-read) (. s content-length))
+           (=> (not (. s has-content-length))
+               (and (= (. s content-length) 0)
+                    (= (. s body-read) 0))))))
+
+  (action alloc-free-slot
+    (returns (Ref Socket))
+    (ensures (= (. result state) Free))
+    (body
+      (let ((s (new Socket
+                    (state Free)
+                    (has-fd false)
+                    (is-listener false)
+                    (http-phase HttpIdle)
+                    (hdrs-complete false)
+                    (has-content-length false)
+                    (content-length 0)
+                    (body-read 0))))
+        (return s))))
+
+  (action sock-listen
+    (params (s (Ref Socket)))
+    (aborts not-free table-full)
+    (ensures (and (= (. s state) Listening) (. s is-listener)))
+    (body
+      (unless (= (. s state) Free) (abort not-free))
+      (when (>= (active-sock-count) 8) (abort table-full))
+      (set! (. s has-fd) true)
+      (set! (. s is-listener) true)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Listening)))
+
+  (action sock-connect
+    (params (s (Ref Socket)))
+    (aborts not-free table-full)
+    (ensures (and (= (. s state) Connected) (. s has-fd)))
+    (body
+      (unless (= (. s state) Free) (abort not-free))
+      (when (>= (active-sock-count) 8) (abort table-full))
+      (set! (. s has-fd) true)
+      (set! (. s is-listener) false)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Connected)))
+
+  (action sock-accept
+    (params (listener (Ref Socket)) (client (Ref Socket)))
+    (aborts not-listener client-not-free table-full)
+    (ensures (= (. client state) Connected))
+    (body
+      (unless (= (. listener state) Listening) (abort not-listener))
+      (unless (= (. client state) Free) (abort client-not-free))
+      (when (>= (active-sock-count) 8) (abort table-full))
+      (set! (. client has-fd) true)
+      (set! (. client is-listener) false)
+      (set! (. client hdrs-complete) false)
+      (set! (. client has-content-length) false)
+      (set! (. client content-length) 0)
+      (set! (. client body-read) 0)
+      (set! (. client state) Connected)))
+
+  (action sock-recv-eof
+    (params (s (Ref Socket)))
+    (aborts not-connected)
+    (ensures (= (. s state) HalfClosed))
+    (body
+      (unless (= (. s state) Connected) (abort not-connected))
+      (set! (. s state) HalfClosed)))
+
+  (action sock-close
+    (params (s (Ref Socket)))
+    (aborts already-free)
+    (ensures (and (= (. s state) Free) (not (. s has-fd))))
+    (body
+      (when (= (. s state) Free) (abort already-free))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (when (not (= (. s http-phase) HttpIdle))
+        (set! (. s http-phase) HttpIdle))
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
+
+  ;; --- HTTP/1.1 client transitions ---
+
+  (action http-client-start
+    (params (s (Ref Socket)))
+    (aborts not-connected http-busy)
+    (ensures (= (. s http-phase) ClientSending))
+    (body
+      (unless (= (. s state) Connected) (abort not-connected))
+      (unless (= (. s http-phase) HttpIdle) (abort http-busy))
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ClientSending)))
+
+  (action http-client-sent
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (= (. s http-phase) ClientRecvHdrs))
+    (body
+      (unless (= (. s http-phase) ClientSending) (abort bad-phase))
+      (set! (. s http-phase) ClientRecvHdrs)))
+
+  (action http-client-hdrs-cl
+    (params (s (Ref Socket)) (cl (Int :min 0 :max 65536)))
+    (aborts bad-phase)
+    (ensures (and (= (. s http-phase) ClientRecvBody) (. s hdrs-complete)))
+    (body
+      (unless (= (. s http-phase) ClientRecvHdrs) (abort bad-phase))
+      (set! (. s hdrs-complete) true)
+      (set! (. s has-content-length) true)
+      (set! (. s content-length) cl)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ClientRecvBody)))
+
+  (action http-client-hdrs-no-body
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s http-phase) ClientDone) (. s hdrs-complete)))
+    (body
+      (unless (= (. s http-phase) ClientRecvHdrs) (abort bad-phase))
+      (set! (. s hdrs-complete) true)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ClientDone)))
+
+  (action http-client-body-chunk
+    (params (s (Ref Socket)) (n (Int :min 1 :max 512)))
+    (aborts bad-phase no-cl chunk-overflow)
+    (ensures (= (. s http-phase) ClientRecvBody))
+    (body
+      (unless (= (. s http-phase) ClientRecvBody) (abort bad-phase))
+      (unless (. s has-content-length) (abort no-cl))
+      (when (> (+ (. s body-read) n) (. s content-length)) (abort chunk-overflow))
+      (set! (. s body-read) (+ (. s body-read) n))))
+
+  (action http-client-body-complete
+    (params (s (Ref Socket)))
+    (aborts bad-phase incomplete)
+    (ensures (= (. s http-phase) ClientDone))
+    (body
+      (unless (= (. s http-phase) ClientRecvBody) (abort bad-phase))
+      (unless (= (. s body-read) (. s content-length)) (abort incomplete))
+      (set! (. s http-phase) ClientDone)))
+
+  (action http-client-finish-close
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (= (. s http-phase) ClientDone) (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
+
+  (action http-client-abort-close
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (or (= (. s http-phase) ClientSending)
+                  (or (= (. s http-phase) ClientRecvHdrs)
+                      (= (. s http-phase) ClientRecvBody)))
+        (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
+
+  ;; --- HTTP/1.1 server transitions ---
+
+  (action http-server-accept
+    (params (s (Ref Socket)))
+    (aborts not-connected http-busy)
+    (ensures (= (. s http-phase) ServerRecvHdrs))
+    (body
+      (unless (= (. s state) Connected) (abort not-connected))
+      (unless (= (. s http-phase) HttpIdle) (abort http-busy))
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ServerRecvHdrs)))
+
+  (action http-server-hdrs-cl
+    (params (s (Ref Socket)) (cl (Int :min 0 :max 65536)))
+    (aborts bad-phase)
+    (ensures (and (= (. s http-phase) ServerRecvBody) (. s hdrs-complete)))
+    (body
+      (unless (= (. s http-phase) ServerRecvHdrs) (abort bad-phase))
+      (set! (. s hdrs-complete) true)
+      (set! (. s has-content-length) true)
+      (set! (. s content-length) cl)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ServerRecvBody)))
+
+  (action http-server-hdrs-no-body
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s http-phase) ServerSending) (. s hdrs-complete)))
+    (body
+      (unless (= (. s http-phase) ServerRecvHdrs) (abort bad-phase))
+      (set! (. s hdrs-complete) true)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ServerSending)))
+
+  (action http-server-bad-request
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (= (. s http-phase) ServerSending))
+    (body
+      (unless (= (. s http-phase) ServerRecvHdrs) (abort bad-phase))
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s http-phase) ServerSending)))
+
+  (action http-server-body-chunk
+    (params (s (Ref Socket)) (n (Int :min 1 :max 512)))
+    (aborts bad-phase no-cl chunk-overflow)
+    (ensures (= (. s http-phase) ServerRecvBody))
+    (body
+      (unless (= (. s http-phase) ServerRecvBody) (abort bad-phase))
+      (unless (. s has-content-length) (abort no-cl))
+      (when (> (+ (. s body-read) n) (. s content-length)) (abort chunk-overflow))
+      (set! (. s body-read) (+ (. s body-read) n))))
+
+  (action http-server-body-complete
+    (params (s (Ref Socket)))
+    (aborts bad-phase incomplete)
+    (ensures (= (. s http-phase) ServerSending))
+    (body
+      (unless (= (. s http-phase) ServerRecvBody) (abort bad-phase))
+      (unless (= (. s body-read) (. s content-length)) (abort incomplete))
+      (set! (. s http-phase) ServerSending)))
+
+  (action http-server-resp-sent
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (= (. s http-phase) ServerDone))
+    (body
+      (unless (= (. s http-phase) ServerSending) (abort bad-phase))
+      (set! (. s http-phase) ServerDone)))
+
+  (action http-server-finish-close
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (= (. s http-phase) ServerDone) (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
+
+  (action http-server-abort-close
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (or (= (. s http-phase) ServerRecvHdrs)
+                  (or (= (. s http-phase) ServerRecvBody)
+                      (= (. s http-phase) ServerSending)))
+        (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free))))

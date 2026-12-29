@@ -32,6 +32,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/alonzo-lifecycle.wir` | 616 | 616 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-link.wir` | 260 | 260 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-net.wir` | 365 | 365 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 
@@ -74,6 +75,21 @@ and connection rules.
 Note on `only-animula-tag-connected`: `tools/animula_ble.c` matches strictly on
 the open `ANIMULA` Service UUID (`a1000001-414e-494d-554c-410000000001`) with no
 name heuristic.
+
+### `animula-net.wir`
+
+Models the bounded TCP socket slot table and the HTTP/1.1 client and server
+protocol phases.
+
+| invariant | property | source files | failure mode prevented |
+| --- | --- | --- | --- |
+| `sock-table-bounded` | At most 8 active sockets (matching `AN_ZEP_MAX_SOCKS`) | `vos/zephyr/vos_zephyr.c`, `vos/linux/vos_linux.c` | Unbounded socket descriptor allocation on constrained targets |
+| `free-slot-clean` | `Free` slots hold no fd, listener flag, or leftover HTTP state | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c` | Stale HTTP phase or descriptor leaking into a reused slot |
+| `active-slot-has-fd` | Every non-`Free` slot holds an active descriptor | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c` | Operating on an unallocated or closed socket slot |
+| `listener-flag-exact` | `is-listener` is true iff `state` is `Listening` | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c` | Calling `accept` on a client socket or `recv`/`send` on a listener |
+| `listener-never-http` | `Listening` sockets never carry active HTTP stream state | `laco/lib/animula/http.sld` (`http-serve-once`) | Parsing HTTP frames directly on a listening socket |
+| `http-active-implies-connected` | Non-`HttpIdle` HTTP phases require `Connected` or `HalfClosed` | `laco/lib/animula/net.sld`, `laco/lib/animula/http.sld` | HTTP I/O on a `Free`, closed, or `Listening` socket |
+| `body-read-bounded` | `body-read <= content-length`; zero when `has-content-length` is false | `laco/lib/animula/http.sld` (`%read-http-msg`) | Unbounded body reads or mismatched `Content-Length` accounting |
 
 ## State diagrams
 
