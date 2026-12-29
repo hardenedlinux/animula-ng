@@ -1063,7 +1063,7 @@
     (lambda (_k . _a) #f)))
 
 (define %device-listener-commands
-  '(help ls run boot rm cat info gc gc-stats led usb-disk sd-diag reset))
+  '(help ls run boot rm cat info gc gc-stats gc-bench led usb-disk sd-diag reset))
 
 (define (device-listener-sexp? s)
   (let ((t (string-trim-spaces s)))

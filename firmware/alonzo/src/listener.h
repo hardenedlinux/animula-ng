@@ -32,7 +32,8 @@ typedef enum
   ALONZO_CMD_USB_DISK = 11,
   ALONZO_CMD_SD_DIAG = 12,
   ALONZO_CMD_CAT = 13,
-  ALONZO_CMD_ERROR = 14
+  ALONZO_CMD_GC_BENCH = 14,
+  ALONZO_CMD_ERROR = 15
 } alonzo_cmd_kind;
 
 typedef enum

@@ -289,6 +289,13 @@ bool alonzo_listener_parse (const uint8_t *line, size_t len, alonzo_cmd *out)
     out->kind = ALONZO_CMD_GC_STATS;
     return true;
   }
+  if (tok_eq (&cmd, "gc-bench", 8u))
+  {
+    if (!finish_form (&s, is_sexp))
+      return false;
+    out->kind = ALONZO_CMD_GC_BENCH;
+    return true;
+  }
   if (tok_eq (&cmd, "reset", 5u))
   {
     if (!finish_form (&s, is_sexp))

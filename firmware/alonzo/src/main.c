@@ -979,6 +979,459 @@ static void handle_cmd_gc_stats (link_state_t *ls)
     (unsigned int)g_gc_stats.cache_hits, (unsigned int)g_gc_stats.heap_carves);
 }
 
+typedef struct
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[32];
+  an_obj globals[16];
+  char cause[80];
+} gc_bench_ctx_t;
+
+typedef struct
+{
+  uint32_t n;
+  uint32_t gc;
+  uint32_t minor;
+  uint32_t major;
+  uint32_t rebal;
+  uint32_t max_cyc;
+  uint32_t max_idx;
+  uint64_t sum_cyc;
+  uint32_t gt20;
+  uint32_t gt50;
+  uint32_t gt100;
+  uint32_t gt250;
+  uint32_t gt500;
+  uint32_t gt1000;
+} gc_bench_res_t;
+
+static uint32_t gc_bench_cyc_to_us (uint32_t cyc, uint32_t hz)
+{
+  if (hz == 0u)
+    return 0u;
+  return (uint32_t)(((uint64_t)cyc * 1000000ull + (uint64_t)(hz >> 1))
+                    / (uint64_t)hz);
+}
+
+static uint32_t gc_bench_cyc_to_ns (uint32_t cyc, uint32_t hz)
+{
+  if (hz == 0u)
+    return 0u;
+  return (uint32_t)(((uint64_t)cyc * 1000000000ull + (uint64_t)(hz >> 1))
+                    / (uint64_t)hz);
+}
+
+static void gc_bench_record (gc_bench_ctx_t *ctx, gc_bench_res_t *res,
+                             uint32_t dcyc, uint32_t idx, uint32_t hz,
+                             uint32_t gc0, uint32_t min0, uint32_t maj0,
+                             uint32_t reb0, uint8_t ph0, bool movf0, bool rovf0)
+{
+  uint32_t us = gc_bench_cyc_to_us (dcyc, hz);
+  res->n++;
+  res->sum_cyc += (uint64_t)dcyc;
+  if (us > 20u)
+    res->gt20++;
+  if (us > 50u)
+    res->gt50++;
+  if (us > 100u)
+    res->gt100++;
+  if (us > 250u)
+    res->gt250++;
+  if (us > 500u)
+    res->gt500++;
+  if (us > 1000u)
+    res->gt1000++;
+  if (dcyc > res->max_cyc)
+  {
+    res->max_cyc = dcyc;
+    res->max_idx = idx;
+#if defined(AN_GC_OBG)
+    (void)gc0;
+    (void)snprintk (ctx->cause, sizeof (ctx->cause),
+                    "ph=%u->%u min+%u maj+%u reb+%u movf=%d->%d rovf=%d->%d",
+                    (unsigned int)ph0, (unsigned int)ctx->vm.gc_phase,
+                    (unsigned int)(ctx->vm.gc_minor_count - min0),
+                    (unsigned int)(ctx->vm.gc_major_count - maj0),
+                    (unsigned int)(ctx->vm.gc_rebalance_count - reb0),
+                    (int)movf0, (int)ctx->vm.mark_overflow, (int)rovf0,
+                    (int)ctx->vm.rem_overflow);
+#else
+    (void)min0;
+    (void)maj0;
+    (void)reb0;
+    (void)ph0;
+    (void)movf0;
+    (void)rovf0;
+    (void)snprintk (ctx->cause, sizeof (ctx->cause), "gc+%u",
+                    (unsigned int)(ctx->vm.gc_count - gc0));
+#endif
+  }
+}
+
+static uint32_t gc_bench_timed_alloc (gc_bench_ctx_t *ctx, gc_bench_res_t *res,
+                                      uint32_t kind, uint32_t words,
+                                      uint32_t idx, uint32_t hz)
+{
+  an_vm *vm = &ctx->vm;
+  uint32_t gc0 = vm->gc_count;
+#if defined(AN_GC_OBG)
+  uint32_t min0 = vm->gc_minor_count;
+  uint32_t maj0 = vm->gc_major_count;
+  uint32_t reb0 = vm->gc_rebalance_count;
+  uint8_t ph0 = vm->gc_phase;
+  bool movf0 = vm->mark_overflow;
+  bool rovf0 = vm->rem_overflow;
+#else
+  uint32_t min0 = 0u, maj0 = 0u, reb0 = 0u;
+  uint8_t ph0 = 0u;
+  bool movf0 = false, rovf0 = false;
+#endif
+  uint32_t t0 = k_cycle_get_32 ();
+  uint32_t r = an_alloc (vm, kind, words);
+  uint32_t dcyc = k_cycle_get_32 () - t0;
+  gc_bench_record (ctx, res, dcyc, idx, hz, gc0, min0, maj0, reb0, ph0, movf0,
+                   rovf0);
+  return r;
+}
+
+static bool gc_bench_init (gc_bench_ctx_t *ctx, uint32_t long_bytes,
+                           uint32_t scratch_bytes)
+{
+  uint32_t i;
+  memset (ctx, 0, sizeof (*ctx));
+  ctx->prog.nglobals = 16u;
+  ctx->vm.prog = &ctx->prog;
+  ctx->vm.stack = ctx->stack;
+  ctx->vm.stack_cap = 32u;
+  ctx->vm.globals = ctx->globals;
+  for (i = 0u; i < 16u; i++)
+    ctx->globals[i] = an_null ();
+  return an_heap_init_ex (&ctx->vm, long_bytes, scratch_bytes) == AN_OK;
+}
+
+static uint32_t gc_bench_build_list (an_vm *vm, uint32_t n)
+{
+  an_obj head = an_null ();
+  uint32_t i;
+  for (i = 0u; i < n; i++)
+  {
+    uint32_t r;
+    (void)an_push_root (vm, head);
+    r = an_alloc (vm, AN_HK_PAIR, 4u);
+    an_pop_roots (vm, 1u);
+    if (r == 0u)
+      return 0u;
+    an_heap_set (vm, r, 0u, an_int ((int32_t)i));
+    an_heap_set (vm, r, 2u, head);
+    head = an_mk (AN_T_PAIR, 0u, r);
+  }
+  return head.v;
+}
+
+static void gc_bench_print (link_state_t *ls, const char *name,
+                            const gc_bench_ctx_t *ctx,
+                            const gc_bench_res_t *res, uint32_t hz, bool ok)
+{
+  uint32_t avg_ns = 0u;
+  uint32_t max_us = gc_bench_cyc_to_us (res->max_cyc, hz);
+  if (res->n > 0u)
+    avg_ns
+      = gc_bench_cyc_to_ns ((uint32_t)(res->sum_cyc / (uint64_t)res->n), hz);
+  if (!ok)
+  {
+    link_printf (ls, "  (%s (err . oom) (n . %u))\n", name,
+                 (unsigned int)res->n);
+    return;
+  }
+  link_printf (
+    ls,
+    "  (%s (n . %u) (gc . %u) (min . %u) (maj . %u) (reb . %u) "
+    "(avg-ns . %u) (max-us . %u) (max-cyc . %u) "
+    "(gt %u %u %u %u %u %u) (at . %u) (why . \"%s\"))\n",
+    name, (unsigned int)res->n, (unsigned int)res->gc, (unsigned int)res->minor,
+    (unsigned int)res->major, (unsigned int)res->rebal, (unsigned int)avg_ns,
+    (unsigned int)max_us, (unsigned int)res->max_cyc, (unsigned int)res->gt20,
+    (unsigned int)res->gt50, (unsigned int)res->gt100, (unsigned int)res->gt250,
+    (unsigned int)res->gt500, (unsigned int)res->gt1000,
+    (unsigned int)res->max_idx, ctx->cause);
+}
+
+static void gc_bench_capture_totals (const an_vm *vm, gc_bench_res_t *res,
+                                     uint32_t gc0, uint32_t min0, uint32_t maj0,
+                                     uint32_t reb0)
+{
+  res->gc = vm->gc_count - gc0;
+#if defined(AN_GC_OBG)
+  res->minor = vm->gc_minor_count - min0;
+  res->major = vm->gc_major_count - maj0;
+  res->rebal = vm->gc_rebalance_count - reb0;
+#else
+  (void)min0;
+  (void)maj0;
+  (void)reb0;
+#endif
+}
+
+static void run_gc_bench_case (link_state_t *ls, gc_bench_ctx_t *ctx,
+                               uint32_t hz, uint32_t mode)
+{
+  const uint32_t heap_bytes = 24576u;
+  uint32_t scratch_bytes = 0u;
+  const char *name = "unknown";
+  gc_bench_res_t res;
+  bool ok = true;
+  uint32_t gc0 = 0u, min0 = 0u, maj0 = 0u, reb0 = 0u;
+  uint32_t i;
+
+  memset (&res, 0, sizeof (res));
+  if (mode == 2u)
+    scratch_bytes = 8192u;
+  if (!gc_bench_init (ctx, heap_bytes, scratch_bytes))
+  {
+    link_printf (ls, "  (mode-%u (err . init))\n", (unsigned int)mode);
+    return;
+  }
+
+  switch (mode)
+  {
+  case 0u:
+    name = "rt1-steady-24k";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 250u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  case 1u:
+    name = "rt2-burst-long";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 300u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  case 2u:
+    name = "rt2-burst-scratch";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 300u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  case 3u:
+  {
+    uint32_t vec;
+    uint32_t kept = 0u;
+    name = "rt3-phase-rebal";
+    vec = an_alloc (&ctx->vm, AN_HK_VECTOR, 2u * 700u);
+    ctx->globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+    for (i = 0u; i < 700u; i++)
+    {
+      uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+      if (p == 0u)
+        break;
+      an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)i));
+      an_heap_set (&ctx->vm, vec, i << 1, an_mk (AN_T_PAIR, 0u, p));
+      kept++;
+    }
+    for (i = 0u; i < kept; i++)
+    {
+      if (i % 120u != 0u)
+        an_heap_set (&ctx->vm, vec, i << 1, an_null ());
+    }
+    break;
+  }
+  case 4u:
+    name = "rt4-mark-ovf";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 450u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  case 5u:
+  {
+    uint32_t vec;
+    name = "rt5-rem-ovf";
+    vec = an_alloc (&ctx->vm, AN_HK_VECTOR, 2u * 200u);
+    ctx->globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+    for (i = 0u; i < 200u; i++)
+    {
+      uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+      if (p == 0u)
+      {
+        ok = false;
+        break;
+      }
+      an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)i));
+      an_heap_set (&ctx->vm, vec, i << 1, an_mk (AN_T_PAIR, 0u, p));
+    }
+    break;
+  }
+  case 6u:
+    name = "rt6-occ-85pct";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 1040u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  case 7u:
+    name = "rt6-occ-92pct";
+    ctx->globals[0]
+      = an_mk (AN_T_PAIR, 0u, gc_bench_build_list (&ctx->vm, 1125u));
+    ok = (ctx->globals[0].v != 0u);
+    break;
+  default:
+    ok = false;
+    break;
+  }
+
+  if (ok)
+  {
+    an_gc (&ctx->vm);
+    gc0 = ctx->vm.gc_count;
+#if defined(AN_GC_OBG)
+    min0 = ctx->vm.gc_minor_count;
+    maj0 = ctx->vm.gc_major_count;
+    reb0 = ctx->vm.gc_rebalance_count;
+#endif
+    if (mode == 0u)
+    {
+      for (i = 0u; i < 6000u; i++)
+      {
+        uint32_t kind = AN_HK_PAIR, w = 4u, m = i % 20u;
+        if (m >= 14u && m < 17u)
+        {
+          kind = AN_HK_VECTOR;
+          w = 8u;
+        }
+        else if (m >= 17u)
+        {
+          kind = AN_HK_BYTES;
+          w = 16u;
+        }
+        if (gc_bench_timed_alloc (ctx, &res, kind, w, i, hz) == 0u)
+        {
+          ok = false;
+          break;
+        }
+      }
+    }
+    else if (mode == 1u || mode == 2u)
+    {
+      uint32_t b, k, idx = 0u;
+      for (b = 0u; b < 150u && ok; b++)
+      {
+        an_obj tmp = an_null ();
+#if defined(AN_GC_OBG)
+        if (mode == 2u)
+          an_scratch_begin (&ctx->vm);
+#endif
+        for (k = 0u; k < 40u; k++)
+        {
+          uint32_t r
+            = gc_bench_timed_alloc (ctx, &res, AN_HK_PAIR, 4u, idx++, hz);
+          if (r == 0u)
+          {
+            ok = false;
+            break;
+          }
+          an_heap_set (&ctx->vm, r, 0u, an_int ((int32_t)k));
+          an_heap_set (&ctx->vm, r, 2u, tmp);
+          tmp = an_mk (AN_T_PAIR, 0u, r);
+        }
+#if defined(AN_GC_OBG)
+        if (mode == 2u)
+        {
+          an_obj ret = an_int (0);
+          (void)an_scratch_end (&ctx->vm, &ret);
+        }
+#endif
+      }
+    }
+    else if (mode == 3u)
+    {
+      for (i = 0u; i < 40u; i++)
+      {
+        uint32_t w = ((i % 4u) == 0u) ? 260u : 64u;
+        uint32_t r = gc_bench_timed_alloc (ctx, &res, AN_HK_VECTOR, w, i, hz);
+        if (r == 0u)
+        {
+          ok = false;
+          break;
+        }
+        ctx->globals[1] = an_mk (AN_T_VECTOR, 0u, r);
+      }
+    }
+    else if (mode == 4u)
+    {
+      for (i = 0u; i < 5000u; i++)
+      {
+        if (gc_bench_timed_alloc (ctx, &res, AN_HK_PAIR, 4u, i, hz) == 0u)
+        {
+          ok = false;
+          break;
+        }
+      }
+    }
+    else if (mode == 5u)
+    {
+      uint32_t vec = ctx->globals[0].v;
+      for (i = 0u; i < 5000u; i++)
+      {
+        uint32_t r = gc_bench_timed_alloc (ctx, &res, AN_HK_PAIR, 4u, i, hz);
+        if (r == 0u)
+        {
+          ok = false;
+          break;
+        }
+        if ((i % 4u) == 0u)
+        {
+          uint32_t p = an_heap_get (&ctx->vm, vec, ((i / 4u) % 200u) << 1).v;
+          an_heap_set (&ctx->vm, p, 2u, an_mk (AN_T_PAIR, 0u, r));
+        }
+      }
+    }
+    else
+    {
+      for (i = 0u; i < 4000u; i++)
+      {
+        if (gc_bench_timed_alloc (ctx, &res, AN_HK_PAIR, 4u, i, hz) == 0u)
+        {
+          ok = false;
+          break;
+        }
+      }
+    }
+    gc_bench_capture_totals (&ctx->vm, &res, gc0, min0, maj0, reb0);
+  }
+
+  if (ctx->vm.heap != NULL)
+  {
+    os_free (ctx->vm.heap);
+    ctx->vm.heap = NULL;
+  }
+  gc_bench_print (ls, name, ctx, &res, hz, ok);
+  k_yield ();
+}
+
+static void handle_cmd_gc_bench (link_state_t *ls)
+{
+  gc_bench_ctx_t *ctx = (gc_bench_ctx_t *)os_malloc (sizeof (gc_bench_ctx_t));
+  uint32_t hz = sys_clock_hw_cycles_per_sec ();
+  uint32_t m;
+
+  if (ctx == NULL)
+  {
+    link_write_str (ls, "(error nomem \"gc-bench ctx alloc failed\")\n");
+    return;
+  }
+  link_printf (ls, "((gc-bench (gc . %s) (hz . %u) (heap-kb . 24))\n",
+               gc_mode_name (), (unsigned int)hz);
+  for (m = 0u; m < 8u; m++)
+  {
+#if !defined(AN_GC_OBG)
+    if (m == 2u)
+      continue;
+#endif
+    run_gc_bench_case (ls, ctx, hz, m);
+  }
+  link_write_str (ls, ")\n");
+  os_free (ctx);
+}
+
 static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
 {
   const struct gpio_dt_spec *spec = &led_red;
@@ -1168,7 +1621,7 @@ static void dispatch_line (link_state_t *ls)
   case ALONZO_CMD_HELP:
     link_write_str (
       ls, "((help) (ls) (run \"f.lef\") (run builtin) (boot \"f.lef\") "
-          "(rm \"f.lef\") (cat \"file\") (info) (gc) (gc-stats) "
+          "(rm \"f.lef\") (cat \"file\") (info) (gc) (gc-stats) (gc-bench) "
           "(led 'color #t|#f) (usb-disk #t|#f) (sd-diag) (reset))\n");
     break;
   case ALONZO_CMD_LS:
@@ -1195,6 +1648,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_GC_STATS:
     handle_cmd_gc_stats (ls);
+    break;
+  case ALONZO_CMD_GC_BENCH:
+    handle_cmd_gc_bench (ls);
     break;
   case ALONZO_CMD_LED:
     handle_cmd_led (ls, &cmd);
