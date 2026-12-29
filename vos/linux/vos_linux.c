@@ -219,6 +219,7 @@ static int linux_files[AN_LINUX_MAX_FILES];
 static bool linux_file_used[AN_LINUX_MAX_FILES];
 static int linux_socks[AN_LINUX_MAX_SOCKS];
 static bool linux_sock_used[AN_LINUX_MAX_SOCKS];
+static bool linux_sock_listener[AN_LINUX_MAX_SOCKS];
 #if defined(AN_TLS_MBEDTLS)
 typedef struct
 {
@@ -264,6 +265,7 @@ static int alloc_sock_slot (int real_fd)
     if (!linux_sock_used[i])
     {
       linux_sock_used[i] = true;
+      linux_sock_listener[i] = false;
       linux_socks[i] = real_fd;
       return i;
     }
@@ -578,6 +580,7 @@ int32_t os_sock_listen (uint16_t port, uint32_t backlog)
     (void)close (s);
     return AN_VOS_ENOMEM;
   }
+  linux_sock_listener[slot] = true;
   return slot;
 }
 
@@ -587,7 +590,7 @@ int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
   int pr, cs, slot;
 
   if (listen_sd < 0 || listen_sd >= AN_LINUX_MAX_SOCKS
-      || !linux_sock_used[listen_sd])
+      || !linux_sock_used[listen_sd] || !linux_sock_listener[listen_sd])
     return AN_VOS_EINVAL;
 
   pfd.fd = linux_socks[listen_sd];
@@ -617,7 +620,8 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
   int pr;
   ssize_t n;
 
-  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd] || !buf)
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd]
+      || linux_sock_listener[sd] || !buf)
     return AN_VOS_EINVAL;
   if (len == 0u)
     return 0;
@@ -668,7 +672,8 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
 int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 {
   ssize_t n;
-  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd]
+      || linux_sock_listener[sd])
     return AN_VOS_EINVAL;
   if (len == 0u)
     return 0;
@@ -697,7 +702,8 @@ int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 
 int32_t os_sock_close (int32_t sd)
 {
-  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd]
+      || linux_sock_listener[sd])
     return AN_VOS_EINVAL;
 #if defined(AN_TLS_MBEDTLS)
   if (linux_tls[sd].active)
@@ -712,6 +718,7 @@ int32_t os_sock_close (int32_t sd)
     linux_tls[sd].active = false;
     linux_socks[sd] = -1;
     linux_sock_used[sd] = false;
+    linux_sock_listener[sd] = false;
     return AN_VOS_OK;
   }
 #elif defined(AN_TLS_OPENSSL)
@@ -728,6 +735,7 @@ int32_t os_sock_close (int32_t sd)
   (void)close (linux_socks[sd]);
   linux_socks[sd] = -1;
   linux_sock_used[sd] = false;
+  linux_sock_listener[sd] = false;
   return AN_VOS_OK;
 }
 

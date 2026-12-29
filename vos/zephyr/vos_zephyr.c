@@ -781,6 +781,7 @@ int32_t os_file_delete (const char *path)
 #define AN_ZEP_MAX_SOCKS 8
 static int zephyr_socks[AN_ZEP_MAX_SOCKS];
 static bool zephyr_sock_used[AN_ZEP_MAX_SOCKS];
+static bool zephyr_sock_listener[AN_ZEP_MAX_SOCKS];
 
 static int z_alloc_sock_slot (int real_fd)
 {
@@ -790,6 +791,7 @@ static int z_alloc_sock_slot (int real_fd)
     if (!zephyr_sock_used[i])
     {
       zephyr_sock_used[i] = true;
+      zephyr_sock_listener[i] = false;
       zephyr_socks[i] = real_fd;
       return i;
     }
@@ -920,6 +922,7 @@ int32_t os_sock_listen (uint16_t port, uint32_t backlog)
     (void)zsock_close (s);
     return AN_VOS_ENOMEM;
   }
+  zephyr_sock_listener[slot] = true;
   return slot;
 }
 
@@ -929,7 +932,7 @@ int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
   int pr, cs, slot;
 
   if (listen_sd < 0 || listen_sd >= AN_ZEP_MAX_SOCKS
-      || !zephyr_sock_used[listen_sd])
+      || !zephyr_sock_used[listen_sd] || !zephyr_sock_listener[listen_sd])
     return AN_VOS_EINVAL;
   pfd.fd = zephyr_socks[listen_sd];
   pfd.events = ZSOCK_POLLIN;
@@ -957,7 +960,8 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
   int pr;
   ssize_t n;
 
-  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd] || !buf)
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd]
+      || zephyr_sock_listener[sd] || !buf)
     return AN_VOS_EINVAL;
   if (len == 0u)
     return 0;
@@ -976,7 +980,8 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
 int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 {
   ssize_t n;
-  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd])
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd]
+      || zephyr_sock_listener[sd])
     return AN_VOS_EINVAL;
   if (len == 0u)
     return 0;
@@ -988,11 +993,13 @@ int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 
 int32_t os_sock_close (int32_t sd)
 {
-  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd])
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd]
+      || zephyr_sock_listener[sd])
     return AN_VOS_EINVAL;
   (void)zsock_close (zephyr_socks[sd]);
   zephyr_socks[sd] = -1;
   zephyr_sock_used[sd] = false;
+  zephyr_sock_listener[sd] = false;
   return AN_VOS_OK;
 }
 #else

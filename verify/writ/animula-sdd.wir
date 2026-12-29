@@ -187,6 +187,14 @@
       (set! (. d bytecode-verified) false)
       (set! (. d phase) SddIdle)))
 
+  ;; User shadow updates protect "policy_ver" so shadow-ver always mirrors active-ver.
+  (action sdd-update-shadow-user
+    (params (d (Ref SddNode)) (is-policy-ver-key Bool) (val (Int :min 0 :max 65535)))
+    (aborts protected-key)
+    (ensures (= (. d shadow-ver) (. d active-ver)))
+    (body
+      (when is-policy-ver-key (abort protected-key))))
+
   (action sdd-finish-active
     (params (d (Ref SddNode)))
     (aborts not-active)

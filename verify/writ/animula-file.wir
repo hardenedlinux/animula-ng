@@ -148,11 +148,12 @@
       (set! (. f buf-pos) (+ (. f buf-pos) 1))))
 
   (action write-chunk
-    (params (f (Ref FilePort)) (n (Int :min 1 :max 512)))
-    (aborts not-output)
+    (params (f (Ref FilePort)) (n (Int :min 0 :max 512)))
+    (aborts not-output zero-write)
     (ensures (= (. f state) FileOpenOut))
     (body
       (unless (= (. f state) FileOpenOut) (abort not-output))
+      (when (= n 0) (abort zero-write))
       (set! (. f buf-len) 0)
       (set! (. f buf-pos) 0)))
 

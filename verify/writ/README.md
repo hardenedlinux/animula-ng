@@ -32,9 +32,9 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/alonzo-lifecycle.wir` | 616 | 616 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-link.wir` | 342 | 342 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
-| `verify/writ/animula-net.wir` | 365 | 365 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-net.wir` | 429 | 429 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
-| `verify/writ/animula-sdd.wir` | 138 | 138 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-sdd.wir` | 145 | 145 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-pubsub.wir` | 493 | 493 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
@@ -94,7 +94,8 @@ protocol phases.
 | `listener-flag-exact` | `is-listener` is true iff `state` is `Listening` | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c` | Calling `accept` on a client socket or `recv`/`send` on a listener |
 | `listener-never-http` | `Listening` sockets never carry active HTTP stream state | `laco/lib/animula/http.sld` (`http-serve-once`) | Parsing HTTP frames directly on a listening socket |
 | `http-active-implies-connected` | Non-`HttpIdle` HTTP phases require `Connected` or `HalfClosed` | `laco/lib/animula/net.sld`, `laco/lib/animula/http.sld` | HTTP I/O on a `Free`, closed, or `Listening` socket |
-| `body-read-bounded` | `body-read <= content-length`; zero when `has-content-length` is false | `laco/lib/animula/http.sld` (`%read-http-msg`) | Unbounded body reads or mismatched `Content-Length` accounting |
+| `body-read-bounded` | `body-read <= content-length`; zero when `has-content-length` is false | `laco/lib/animula/http.sld` (`%read-http-msg`, `%parse-nonneg-int`) | Unbounded body reads or mismatched `Content-Length` accounting |
+| `done-body-complete` | Completed HTTP messages with `Content-Length` must satisfy `body-read = content-length` | `laco/lib/animula/http.sld` (`%read-http-msg`) | Returning a truncated half-body on premature EOF/timeout |
 
 ### `animula-file.wir`
 
@@ -122,6 +123,7 @@ bytecode verification gate, Device Shadow sync, and rollback state machine.
 | `versions-positive` | `active-ver >= 1` and `prev-ver >= 1` | `laco/lib/animula/sdd.sld` (`sdd-make-device`, `sdd-rollback!`) | Losing a valid fallback policy version |
 | `staging-requires-tls` | `SddStaging` and `SddVerifying` require `tls-active` and `staged-ver >= 1` | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c`, `laco/lib/animula/pubsub.sld` | Staging remote policies over plaintext links |
 | `rollback-preserves-prev` | `SddRollback` restores `active-ver = prev-ver` and clears `staged-ver` | `laco/lib/animula/sdd.sld` (`sdd-rollback!`) | Partial rollback leaving an inconsistent policy state |
+| `protected-policy-ver` | User `sdd-update-shadow!` rejects `"policy_ver"` so `shadow-ver` stays locked to `active-ver` | `laco/lib/animula/sdd.sld` (`sdd-update-shadow!`, `%set-shadow!`) | External shadow writes desyncing reported policy version |
 
 ### `animula-pubsub.wir`
 

@@ -122,6 +122,13 @@
                (and (= (. s content-length) 0)
                     (= (. s body-read) 0))))))
 
+  ;; 8. Completed HTTP messages with Content-Length must have received every byte.
+  (invariant done-body-complete
+    (forall ((s Socket))
+      (=> (and (in (. s http-phase) ClientDone ServerSending)
+               (. s has-content-length))
+          (= (. s body-read) (. s content-length)))))
+
   (action alloc-free-slot
     (returns (Ref Socket))
     (ensures (= (. result state) Free))
@@ -272,6 +279,36 @@
       (unless (= (. s http-phase) ClientRecvBody) (abort bad-phase))
       (unless (= (. s body-read) (. s content-length)) (abort incomplete))
       (set! (. s http-phase) ClientDone)))
+
+  (action http-client-bad-cl-abort
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (= (. s http-phase) ClientRecvHdrs) (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
+
+  (action http-client-truncated-eof-abort
+    (params (s (Ref Socket)))
+    (aborts bad-phase)
+    (ensures (and (= (. s state) Free) (= (. s http-phase) HttpIdle)))
+    (body
+      (unless (= (. s http-phase) ClientRecvBody) (abort bad-phase))
+      (set! (. s has-fd) false)
+      (set! (. s is-listener) false)
+      (set! (. s http-phase) HttpIdle)
+      (set! (. s hdrs-complete) false)
+      (set! (. s has-content-length) false)
+      (set! (. s content-length) 0)
+      (set! (. s body-read) 0)
+      (set! (. s state) Free)))
 
   (action http-client-finish-close
     (params (s (Ref Socket)))
