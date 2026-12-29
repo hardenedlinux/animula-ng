@@ -15,6 +15,19 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(AN_TLS_MBEDTLS)
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#elif defined(AN_TLS_OPENSSL)
+#include <openssl/bio.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#endif
+
 void *os_malloc (size_t size)
 {
   return malloc (size);
@@ -206,6 +219,27 @@ static int linux_files[AN_LINUX_MAX_FILES];
 static bool linux_file_used[AN_LINUX_MAX_FILES];
 static int linux_socks[AN_LINUX_MAX_SOCKS];
 static bool linux_sock_used[AN_LINUX_MAX_SOCKS];
+#if defined(AN_TLS_MBEDTLS)
+typedef struct
+{
+  mbedtls_net_context net;
+  mbedtls_ssl_context ssl;
+  mbedtls_ssl_config conf;
+  mbedtls_x509_crt cacert;
+  mbedtls_ctr_drbg_context ctr_drbg;
+  mbedtls_entropy_context entropy;
+  bool active;
+} an_linux_tls_t;
+static an_linux_tls_t linux_tls[AN_LINUX_MAX_SOCKS];
+#elif defined(AN_TLS_OPENSSL)
+typedef struct
+{
+  SSL_CTX *ctx;
+  SSL *ssl;
+  bool active;
+} an_linux_tls_t;
+static an_linux_tls_t linux_tls[AN_LINUX_MAX_SOCKS];
+#endif
 
 static int alloc_file_slot (int real_fd)
 {
@@ -361,6 +395,162 @@ int32_t os_sock_connect (const char *host, uint16_t port)
   return slot;
 }
 
+int32_t os_sock_connect_tls (const char *host, uint16_t port,
+                             const char *ca_pem)
+{
+#if defined(AN_TLS_MBEDTLS)
+  int slot, rc;
+  char port_str[16];
+  an_linux_tls_t *t;
+  const char *pers = "animula_tls";
+
+  if (!host || host[0] == '\0')
+    return AN_VOS_EINVAL;
+  slot = alloc_sock_slot (-1);
+  if (slot < 0)
+    return AN_VOS_ENOMEM;
+  t = &linux_tls[slot];
+  memset (t, 0, sizeof (*t));
+  mbedtls_net_init (&t->net);
+  mbedtls_ssl_init (&t->ssl);
+  mbedtls_ssl_config_init (&t->conf);
+  mbedtls_x509_crt_init (&t->cacert);
+  mbedtls_ctr_drbg_init (&t->ctr_drbg);
+  mbedtls_entropy_init (&t->entropy);
+
+  (void)snprintf (port_str, sizeof (port_str), "%u", (unsigned int)port);
+  rc = mbedtls_ctr_drbg_seed (&t->ctr_drbg, mbedtls_entropy_func, &t->entropy,
+                              (const unsigned char *)pers, strlen (pers));
+  if (rc != 0)
+    goto fail_mbed;
+  if (ca_pem && ca_pem[0] != '\0')
+  {
+    rc = mbedtls_x509_crt_parse (&t->cacert, (const unsigned char *)ca_pem,
+                                 strlen (ca_pem) + 1u);
+    if (rc != 0)
+      goto fail_mbed;
+  }
+  rc = mbedtls_net_connect (&t->net, host, port_str, MBEDTLS_NET_PROTO_TCP);
+  if (rc != 0)
+    goto fail_mbed;
+  rc = mbedtls_ssl_config_defaults (&t->conf, MBEDTLS_SSL_IS_CLIENT,
+                                    MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT);
+  if (rc != 0)
+    goto fail_mbed;
+  if (ca_pem && ca_pem[0] != '\0')
+  {
+    mbedtls_ssl_conf_authmode (&t->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain (&t->conf, &t->cacert, NULL);
+  }
+  else
+  {
+    mbedtls_ssl_conf_authmode (&t->conf, MBEDTLS_SSL_VERIFY_NONE);
+  }
+  mbedtls_ssl_conf_rng (&t->conf, mbedtls_ctr_drbg_random, &t->ctr_drbg);
+  rc = mbedtls_ssl_setup (&t->ssl, &t->conf);
+  if (rc != 0)
+    goto fail_mbed;
+  rc = mbedtls_ssl_set_hostname (&t->ssl, host);
+  if (rc != 0)
+    goto fail_mbed;
+  mbedtls_ssl_set_bio (&t->ssl, &t->net, mbedtls_net_send, mbedtls_net_recv,
+                       NULL);
+  while ((rc = mbedtls_ssl_handshake (&t->ssl)) != 0)
+  {
+    if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE)
+      goto fail_mbed;
+  }
+  linux_socks[slot] = t->net.fd;
+  t->active = true;
+  return slot;
+
+fail_mbed:
+  mbedtls_net_free (&t->net);
+  mbedtls_x509_crt_free (&t->cacert);
+  mbedtls_ssl_free (&t->ssl);
+  mbedtls_ssl_config_free (&t->conf);
+  mbedtls_ctr_drbg_free (&t->ctr_drbg);
+  mbedtls_entropy_free (&t->entropy);
+  linux_socks[slot] = -1;
+  linux_sock_used[slot] = false;
+  return AN_VOS_EIO;
+#elif defined(AN_TLS_OPENSSL)
+  int slot, s;
+  SSL_CTX *ctx = NULL;
+  SSL *ssl = NULL;
+
+  if (!host || host[0] == '\0')
+    return AN_VOS_EINVAL;
+  slot = os_sock_connect (host, port);
+  if (slot < 0)
+    return slot;
+  s = linux_socks[slot];
+  ctx = SSL_CTX_new (TLS_client_method ());
+  if (!ctx)
+    goto fail_ossl;
+  if (ca_pem && ca_pem[0] != '\0')
+  {
+    BIO *bio = BIO_new_mem_buf (ca_pem, (int)strlen (ca_pem));
+    X509_STORE *store = SSL_CTX_get_cert_store (ctx);
+    X509 *cert = NULL;
+    int loaded = 0;
+    if (!bio || !store)
+    {
+      if (bio)
+        BIO_free (bio);
+      goto fail_ossl;
+    }
+    while ((cert = PEM_read_bio_X509 (bio, NULL, NULL, NULL)) != NULL)
+    {
+      if (X509_STORE_add_cert (store, cert) == 1)
+        loaded++;
+      X509_free (cert);
+    }
+    BIO_free (bio);
+    if (loaded == 0)
+      goto fail_ossl;
+    SSL_CTX_set_verify (ctx, SSL_VERIFY_PEER, NULL);
+  }
+  else
+  {
+    SSL_CTX_set_verify (ctx, SSL_VERIFY_NONE, NULL);
+  }
+  ssl = SSL_new (ctx);
+  if (!ssl)
+    goto fail_ossl;
+  (void)SSL_set_tlsext_host_name (ssl, host);
+  if (ca_pem && ca_pem[0] != '\0')
+  {
+    if (SSL_set1_host (ssl, host) != 1)
+      goto fail_ossl;
+  }
+  if (SSL_set_fd (ssl, s) != 1)
+    goto fail_ossl;
+  if (SSL_connect (ssl) != 1)
+    goto fail_ossl;
+  linux_tls[slot].ctx = ctx;
+  linux_tls[slot].ssl = ssl;
+  linux_tls[slot].active = true;
+  return slot;
+
+fail_ossl:
+  if (ssl)
+    SSL_free (ssl);
+  if (ctx)
+    SSL_CTX_free (ctx);
+  (void)close (s);
+  linux_socks[slot] = -1;
+  linux_sock_used[slot] = false;
+  return AN_VOS_EIO;
+#else
+  (void)host;
+  (void)port;
+  (void)ca_pem;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
 int32_t os_sock_listen (uint16_t port, uint32_t backlog)
 {
   struct sockaddr_in sin;
@@ -443,6 +633,32 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
 
   if (len > (size_t)INT32_MAX)
     len = (size_t)INT32_MAX;
+#if defined(AN_TLS_MBEDTLS)
+  if (linux_tls[sd].active)
+  {
+    int r = mbedtls_ssl_read (&linux_tls[sd].ssl, buf, len);
+    if (r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == 0)
+      return 0;
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+      return AN_VOS_ETIMEDOUT;
+    return (r < 0) ? AN_VOS_EIO : (int32_t)r;
+  }
+#elif defined(AN_TLS_OPENSSL)
+  if (linux_tls[sd].active)
+  {
+    int r = SSL_read (linux_tls[sd].ssl, buf, (int)len);
+    if (r <= 0)
+    {
+      int err = SSL_get_error (linux_tls[sd].ssl, r);
+      if (err == SSL_ERROR_ZERO_RETURN)
+        return 0;
+      if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+        return AN_VOS_ETIMEDOUT;
+      return AN_VOS_EIO;
+    }
+    return (int32_t)r;
+  }
+#endif
   n = recv (linux_socks[sd], buf, len, 0);
   if (n < 0)
     return AN_VOS_EIO;
@@ -460,6 +676,19 @@ int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
     return AN_VOS_EINVAL;
   if (len > (size_t)INT32_MAX)
     len = (size_t)INT32_MAX;
+#if defined(AN_TLS_MBEDTLS)
+  if (linux_tls[sd].active)
+  {
+    int r = mbedtls_ssl_write (&linux_tls[sd].ssl, buf, len);
+    return (r < 0) ? AN_VOS_EIO : (int32_t)r;
+  }
+#elif defined(AN_TLS_OPENSSL)
+  if (linux_tls[sd].active)
+  {
+    int r = SSL_write (linux_tls[sd].ssl, buf, (int)len);
+    return (r <= 0) ? AN_VOS_EIO : (int32_t)r;
+  }
+#endif
   n = send (linux_socks[sd], buf, len, MSG_NOSIGNAL);
   if (n < 0)
     return AN_VOS_EIO;
@@ -470,6 +699,32 @@ int32_t os_sock_close (int32_t sd)
 {
   if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
     return AN_VOS_EINVAL;
+#if defined(AN_TLS_MBEDTLS)
+  if (linux_tls[sd].active)
+  {
+    (void)mbedtls_ssl_close_notify (&linux_tls[sd].ssl);
+    mbedtls_net_free (&linux_tls[sd].net);
+    mbedtls_x509_crt_free (&linux_tls[sd].cacert);
+    mbedtls_ssl_free (&linux_tls[sd].ssl);
+    mbedtls_ssl_config_free (&linux_tls[sd].conf);
+    mbedtls_ctr_drbg_free (&linux_tls[sd].ctr_drbg);
+    mbedtls_entropy_free (&linux_tls[sd].entropy);
+    linux_tls[sd].active = false;
+    linux_socks[sd] = -1;
+    linux_sock_used[sd] = false;
+    return AN_VOS_OK;
+  }
+#elif defined(AN_TLS_OPENSSL)
+  if (linux_tls[sd].active)
+  {
+    (void)SSL_shutdown (linux_tls[sd].ssl);
+    SSL_free (linux_tls[sd].ssl);
+    SSL_CTX_free (linux_tls[sd].ctx);
+    linux_tls[sd].ssl = NULL;
+    linux_tls[sd].ctx = NULL;
+    linux_tls[sd].active = false;
+  }
+#endif
   (void)close (linux_socks[sd]);
   linux_socks[sd] = -1;
   linux_sock_used[sd] = false;

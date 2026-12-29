@@ -4,7 +4,7 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 235u
+#define AN_PRIM_COUNT 236u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
 #define AN_HCAT_COUNT 3u
@@ -253,6 +253,7 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 232 wifi-status */
   1, /* 233 link-send! */
   1, /* 234 link-recv */
+  1, /* 235 sock-connect-tls */
 };
 
 /* 0: not a categorized helper; otherwise 1 + category bit index */
@@ -266,7 +267,7 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   1, 2, 2, 2, 2, 2, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
@@ -285,7 +286,7 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   2, 2, 2, 2, 3, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 0, 2, 1, 0, 2, 2, 1, 2, 2,
-  1, 1, 2, 2, 2, 3, 2, 1, 3, 1, 2, 3, 1, 0, 3, 0, 0, 1, 1,
+  1, 1, 2, 2, 2, 3, 2, 1, 3, 1, 2, 3, 1, 0, 3, 0, 0, 1, 1, 3,
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -524,6 +525,7 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "wifi-status",
   "link-send!",
   "link-recv",
+  "sock-connect-tls",
 };
 
 #endif

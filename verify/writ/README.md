@@ -34,6 +34,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-net.wir` | 365 | 365 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-sdd.wir` | 138 | 138 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 
@@ -106,6 +107,20 @@ Models the bounded VOS file descriptor table and R7RS-small buffered port state.
 | `buf-pos-bounded` | `0 <= buf-pos <= buf-len <= 128` | `laco/lib/scheme/file.sld` (`%refill!`, `peek-u8`, `read-u8`) | Out-of-bounds read-buffer cursor |
 | `output-port-no-read-buf` | `FileOpenOut` carries no EOF flag or read-buffer state | `laco/lib/scheme/file.sld` (`open-output-file`, `write-bytevector`) | Mixing input buffer state into output ports |
 | `eof-clears-buffer` | `eof` implies `FileOpenIn` with `buf-len = 0` and `buf-pos = 0` | `laco/lib/scheme/file.sld` (`%refill!`) | Returning stale bytes after EOF has been latched |
+
+### `animula-sdd.wir`
+
+Models the Software-Defined Device (SDD) policy hot-swap, signature and
+bytecode verification gate, Device Shadow sync, and rollback state machine.
+
+| invariant | property | source files | failure mode prevented |
+| --- | --- | --- | --- |
+| `no-unsigned-commit` | `SddActive` requires both `sig-verified` and `bytecode-verified` | `laco/lib/animula/sdd.sld` (`sdd-apply-policy!`) | Activating an unsigned or unverified remote policy |
+| `idle-staging-clean` | `SddIdle` holds `staged-ver = 0` and cleared verify flags | `laco/lib/animula/sdd.sld` (`sdd-apply-policy!`, `sdd-rollback!`) | Reusing stale verification flags across policy updates |
+| `shadow-matches-active` | `shadow-ver = active-ver` | `laco/lib/animula/sdd.sld` (`sdd-update-shadow!`) | Device Shadow drifting from the running policy version |
+| `versions-positive` | `active-ver >= 1` and `prev-ver >= 1` | `laco/lib/animula/sdd.sld` (`sdd-make-device`, `sdd-rollback!`) | Losing a valid fallback policy version |
+| `staging-requires-tls` | `SddStaging` and `SddVerifying` require `tls-active` and `staged-ver >= 1` | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c`, `laco/lib/animula/pubsub.sld` | Staging remote policies over plaintext links |
+| `rollback-preserves-prev` | `SddRollback` restores `active-ver = prev-ver` and clears `staged-ver` | `laco/lib/animula/sdd.sld` (`sdd-rollback!`) | Partial rollback leaving an inconsistent policy state |
 
 ## State diagrams
 

@@ -488,7 +488,9 @@
   (prim 233 link-send!   (arity 1) (full check) (kernel reject)
         (note "(link-send! data): send up to 240 bytes over the multiplexed app link channel; returns count or #f"))
   (prim 234 link-recv    (arity 1) (full check) (kernel reject)
-        (note "(link-recv timeout-ms): receive next app link frame (up to 240 bytes); returns bytevector (#u8() on timeout) or #f")))
+        (note "(link-recv timeout-ms): receive next app link frame (up to 240 bytes); returns bytevector (#u8() on timeout) or #f"))
+  (prim 235 sock-connect-tls (arity 3) (full check) (kernel reject)
+        (note "(sock-connect-tls host port ca-pem): connect TLS 1.2+ TCP socket (verify against ca-pem when non-empty); returns sd or #f")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).

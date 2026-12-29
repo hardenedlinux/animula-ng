@@ -114,6 +114,8 @@ int32_t os_file_delete (const char *path);
 /* TCP socket hooks (flat descriptor indices; return negative an_vos_err on
  * failure or AN_VOS_ENOTSUP when sockets are not built in). */
 int32_t os_sock_connect (const char *host, uint16_t port);
+int32_t os_sock_connect_tls (const char *host, uint16_t port,
+                             const char *ca_pem);
 int32_t os_sock_listen (uint16_t port, uint32_t backlog);
 int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms);
 int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len,

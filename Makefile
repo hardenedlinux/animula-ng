@@ -80,9 +80,21 @@ ifdef AN_HDR_SIZE_BITS
 GC_DEF += -DAN_HDR_SIZE_BITS=$(AN_HDR_SIZE_BITS)u
 endif
 
+ENABLE_TLS ?= auto
+TLS_DEF    :=
+TLS_LIBS   :=
 ifeq ($(VOS),linux)
+ifneq ($(ENABLE_TLS),0)
+ifeq ($(wildcard /usr/include/mbedtls/ssl.h),/usr/include/mbedtls/ssl.h)
+TLS_DEF    := -DAN_TLS_MBEDTLS
+TLS_LIBS   := -lmbedtls -lmbedx509 -lmbedcrypto
+else ifeq ($(wildcard /usr/include/openssl/ssl.h),/usr/include/openssl/ssl.h)
+TLS_DEF    := -DAN_TLS_OPENSSL
+TLS_LIBS   := -lssl -lcrypto
+endif
+endif
 VOS_SRC  := vos/linux/vos_linux.c
-VOS_DEF  := $(SIG_DEF) $(MODEL_DEF) $(GC_DEF)
+VOS_DEF  := $(SIG_DEF) $(MODEL_DEF) $(GC_DEF) $(TLS_DEF)
 CORPUS    = tests/run-corpus.sh $(1) full
 else ifeq ($(VOS),boom-um)
 VOS_SRC  := vos/boom-um/vos_boom_um.c vos/boom/boom_pool.c
@@ -130,11 +142,11 @@ $(ANIMULA_CLI_BIN): tools/animula-cli.in
 	  sed -e "s|@GUILE@|$$guile_bin|g" -e "s|@LIBDIR@|$(CURDIR)/build|g" $< > $@.tmp && chmod +x $@.tmp && mv $@.tmp $@
 
 $(BUILD)/animula-vm: $(OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 	@if [ -x "$@" ]; then ./"$@" --info || true; fi
 
 $(SIGN_BIN): $(SIGN_OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 
 $(BOOMCTL_BIN): tools/boomctl.c
 	@mkdir -p $(dir $@)
@@ -152,10 +164,10 @@ $(BUILD)/test-boom: $(CORE_OBJS) $(BUILD)/tests/test_boom.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD)/test-gc: $(CORE_OBJS) $(BUILD)/tests/test_gc_obg.o
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 
 $(BUILD)/bench-gc: $(CORE_OBJS) $(BUILD)/tests/bench_gc.o
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 
 bench-gc:
 	$(MAKE) build/linux/animula-vm build/linux/bench-gc
@@ -263,12 +275,13 @@ cbmc:
 
 WRIT ?= writ
 writ:
-	$(WRIT) check verify/writ/alonzo-lifecycle.wir verify/writ/animula-link.wir verify/writ/animula-actor.wir verify/writ/animula-net.wir verify/writ/animula-file.wir
+	$(WRIT) check verify/writ/alonzo-lifecycle.wir verify/writ/animula-link.wir verify/writ/animula-actor.wir verify/writ/animula-net.wir verify/writ/animula-file.wir verify/writ/animula-sdd.wir
 	$(WRIT) verify verify/writ/alonzo-lifecycle.wir --summary
 	$(WRIT) verify verify/writ/animula-link.wir --summary
 	$(WRIT) verify verify/writ/animula-actor.wir --summary
 	$(WRIT) verify verify/writ/animula-net.wir --summary
 	$(WRIT) verify verify/writ/animula-file.wir --summary
+	$(WRIT) verify verify/writ/animula-sdd.wir --summary
 
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build

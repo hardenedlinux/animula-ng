@@ -1010,6 +1010,7 @@ bool an_prim_implemented (uint16_t pn)
   case 232: /* wifi-status */
   case 233: /* link-send! */
   case 234: /* link-recv */
+  case 235: /* sock-connect-tls */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -1054,6 +1055,50 @@ static an_obj type_pred (an_obj o, uint8_t t)
 {
   return an_bool (o.t == t);
 }
+
+#if !defined(AN_KERNEL)
+/* Isolated helper so the 4 KiB PEM buffer never inflates an_prim_call's
+ * stack frame on small MCUs unless sock-connect-tls is invoked. */
+static an_status prim_sock_connect_tls (an_vm *vm, an_obj a, an_obj b, an_obj c,
+                                        an_obj *out)
+{
+  char host[256];
+  char ca_buf[4097];
+  const char *ca_pem = NULL;
+  uint32_t len, i;
+  int32_t rc;
+  if (!is_str (a) || b.t != AN_T_INT || (!is_str (c) && c.t != AN_T_BOOL))
+    return AN_E_TYPE;
+  if (c.t == AN_T_BOOL && c.v != 0u)
+    return AN_E_TYPE;
+  if (an_int_val (b) < 1 || an_int_val (b) > 65535)
+    return AN_E_RANGE;
+  len = an_seq_len (vm, a);
+  if (len == 0u || len >= sizeof (host))
+    return AN_E_RANGE;
+  for (i = 0u; i < len; i++)
+    host[i] = (char)an_seq_byte (vm, a, i);
+  host[len] = '\0';
+  if (is_str (c))
+  {
+    uint32_t clen = an_seq_len (vm, c);
+    if (clen >= sizeof (ca_buf))
+      return AN_E_RANGE;
+    if (clen > 0u)
+    {
+      for (i = 0u; i < clen; i++)
+        ca_buf[i] = (char)an_seq_byte (vm, c, i);
+      ca_buf[clen] = '\0';
+      ca_pem = ca_buf;
+    }
+  }
+  rc = os_sock_connect_tls (host, (uint16_t)an_int_val (b), ca_pem);
+  if (rc == AN_VOS_ENOTSUP)
+    return AN_E_UNSUPPORTED;
+  *out = (rc >= 0) ? an_int (rc) : an_false ();
+  return AN_OK;
+}
+#endif
 
 /* Run primitive pn on args[0..arity).  Arguments stay on the stack (and
  * therefore rooted) until the caller pops them. */
@@ -1850,6 +1895,8 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       an_heap_set_byte (vm, out->v, i, buf[i]);
     return AN_OK;
   }
+  case 235: /* sock-connect-tls (host port ca-pem) */
+    return prim_sock_connect_tls (vm, a, b, c, out);
   case 30: /* get-board-id */
   {
     const char *id = os_board_id ();

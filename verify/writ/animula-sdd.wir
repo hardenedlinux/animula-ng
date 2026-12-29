@@ -1,0 +1,199 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal verification model of the Animula-NG Software-Defined Device (SDD)
+;; policy hot-swap, signature/bytecode verification gate, Device Shadow sync,
+;; and automatic rollback state machine.
+;;
+;; Verification-only model: proves no unsigned or unverified policy can ever
+;; commit to SddActive, staging always requires an active TLS link, Device
+;; Shadow always mirrors active-ver, and rollback strictly restores prev-ver.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-sdd"))
+
+  (enum SddPhase
+    SddIdle
+    SddStaging
+    SddVerifying
+    SddActive
+    SddRollback)
+
+  (entity SddNode
+    (field phase SddPhase)
+    (field active-ver (Int :min 1 :max 65535))
+    (field prev-ver (Int :min 1 :max 65535))
+    (field staged-ver (Int :min 0 :max 65535))
+    (field sig-verified Bool)
+    (field bytecode-verified Bool)
+    (field tls-active Bool)
+    (field shadow-ver (Int :min 1 :max 65535)))
+
+  (state-machine SddNode phase
+    (:initial SddIdle)
+    (SddIdle SddStaging)
+    (SddStaging SddVerifying)
+    (SddStaging SddIdle)
+    (SddVerifying SddActive)
+    (SddVerifying SddIdle)
+    (SddActive SddRollback)
+    (SddActive SddIdle)
+    (SddRollback SddIdle))
+
+  ;; 1. No unsigned or unverified policy can ever be committed as SddActive.
+  (invariant no-unsigned-commit
+    (forall ((d SddNode))
+      (=> (= (. d phase) SddActive)
+          (and (. d sig-verified)
+               (. d bytecode-verified)))))
+
+  ;; 2. SddIdle holds no leftover staging version or verification flags.
+  (invariant idle-staging-clean
+    (forall ((d SddNode))
+      (=> (= (. d phase) SddIdle)
+          (and (= (. d staged-ver) 0)
+               (not (. d sig-verified))
+               (not (. d bytecode-verified))))))
+
+  ;; 3. Reported Device Shadow version always matches active-ver.
+  (invariant shadow-matches-active
+    (forall ((d SddNode))
+      (= (. d shadow-ver) (. d active-ver))))
+
+  ;; 4. Both active-ver and prev-ver remain positive valid policy versions.
+  (invariant versions-positive
+    (forall ((d SddNode))
+      (and (>= (. d active-ver) 1)
+           (>= (. d prev-ver) 1))))
+
+  ;; 5. Staging and verification require an active TLS channel and valid version.
+  (invariant staging-requires-tls
+    (forall ((d SddNode))
+      (=> (or (= (. d phase) SddStaging)
+              (= (. d phase) SddVerifying))
+          (and (. d tls-active)
+               (>= (. d staged-ver) 1)))))
+
+  ;; 6. Rollback restores prev-ver and clears staged-ver.
+  (invariant rollback-preserves-prev
+    (forall ((d SddNode))
+      (=> (= (. d phase) SddRollback)
+          (and (= (. d active-ver) (. d prev-ver))
+               (= (. d staged-ver) 0)))))
+
+  (action sdd-init
+    (returns (Ref SddNode))
+    (ensures (= (. result phase) SddIdle))
+    (body
+      (let ((d (new SddNode
+                    (phase SddIdle)
+                    (active-ver 1)
+                    (prev-ver 1)
+                    (staged-ver 0)
+                    (sig-verified false)
+                    (bytecode-verified false)
+                    (tls-active false)
+                    (shadow-ver 1))))
+        (return d))))
+
+  (action sdd-stage-policy
+    (params (d (Ref SddNode)) (ver (Int :min 1 :max 65535)) (tls Bool))
+    (aborts not-idle no-tls downgrade)
+    (ensures (and (= (. d phase) SddStaging) (= (. d staged-ver) ver)))
+    (body
+      (unless (= (. d phase) SddIdle) (abort not-idle))
+      (unless tls (abort no-tls))
+      (when (<= ver (. d active-ver)) (abort downgrade))
+      (set! (. d tls-active) true)
+      (set! (. d staged-ver) ver)
+      (set! (. d sig-verified) false)
+      (set! (. d bytecode-verified) false)
+      (set! (. d phase) SddStaging)))
+
+  (action sdd-begin-verify
+    (params (d (Ref SddNode)))
+    (aborts not-staging)
+    (ensures (= (. d phase) SddVerifying))
+    (body
+      (unless (= (. d phase) SddStaging) (abort not-staging))
+      (set! (. d phase) SddVerifying)))
+
+  (action sdd-verify-sig-ok
+    (params (d (Ref SddNode)))
+    (aborts not-verifying)
+    (ensures (. d sig-verified))
+    (body
+      (unless (= (. d phase) SddVerifying) (abort not-verifying))
+      (set! (. d sig-verified) true)))
+
+  (action sdd-verify-bytecode-ok
+    (params (d (Ref SddNode)))
+    (aborts not-verifying)
+    (ensures (. d bytecode-verified))
+    (body
+      (unless (= (. d phase) SddVerifying) (abort not-verifying))
+      (set! (. d bytecode-verified) true)))
+
+  (action sdd-commit
+    (params (d (Ref SddNode)))
+    (aborts not-verifying unsigned-policy unverified-bytecode)
+    (ensures (and (= (. d phase) SddActive)
+                  (= (. d shadow-ver) (. d active-ver))))
+    (body
+      (unless (= (. d phase) SddVerifying) (abort not-verifying))
+      (unless (. d sig-verified) (abort unsigned-policy))
+      (unless (. d bytecode-verified) (abort unverified-bytecode))
+      (set! (. d prev-ver) (. d active-ver))
+      (set! (. d active-ver) (. d staged-ver))
+      (set! (. d shadow-ver) (. d staged-ver))
+      (set! (. d staged-ver) 0)
+      (set! (. d phase) SddActive)))
+
+  (action sdd-reject-abort
+    (params (d (Ref SddNode)))
+    (aborts bad-phase)
+    (ensures (= (. d phase) SddIdle))
+    (body
+      (unless (or (= (. d phase) SddStaging)
+                  (= (. d phase) SddVerifying))
+        (abort bad-phase))
+      (set! (. d staged-ver) 0)
+      (set! (. d sig-verified) false)
+      (set! (. d bytecode-verified) false)
+      (set! (. d phase) SddIdle)))
+
+  (action sdd-fault-rollback
+    (params (d (Ref SddNode)))
+    (aborts not-active)
+    (ensures (and (= (. d phase) SddRollback)
+                  (= (. d active-ver) (. d prev-ver))
+                  (= (. d shadow-ver) (. d prev-ver))))
+    (body
+      (unless (= (. d phase) SddActive) (abort not-active))
+      (set! (. d active-ver) (. d prev-ver))
+      (set! (. d shadow-ver) (. d prev-ver))
+      (set! (. d staged-ver) 0)
+      (set! (. d sig-verified) false)
+      (set! (. d bytecode-verified) false)
+      (set! (. d phase) SddRollback)))
+
+  (action sdd-rollback-complete
+    (params (d (Ref SddNode)))
+    (aborts not-rollback)
+    (ensures (= (. d phase) SddIdle))
+    (body
+      (unless (= (. d phase) SddRollback) (abort not-rollback))
+      (set! (. d staged-ver) 0)
+      (set! (. d sig-verified) false)
+      (set! (. d bytecode-verified) false)
+      (set! (. d phase) SddIdle)))
+
+  (action sdd-finish-active
+    (params (d (Ref SddNode)))
+    (aborts not-active)
+    (ensures (= (. d phase) SddIdle))
+    (body
+      (unless (= (. d phase) SddActive) (abort not-active))
+      (set! (. d staged-ver) 0)
+      (set! (. d sig-verified) false)
+      (set! (. d bytecode-verified) false)
+      (set! (. d phase) SddIdle))))

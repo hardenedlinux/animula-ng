@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq -y install build-essential clang guile-3.0 guile-3.0-dev autoconf texinfo
+          sudo apt-get -qq -y install build-essential clang guile-3.0 guile-3.0-dev autoconf texinfo libmbedtls-dev openssl
 
       - name: Run animula-ng test suite (Linux VOS + boom-um + obg-ng)
         run: make -j"$(nproc)" test

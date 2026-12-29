@@ -28,6 +28,9 @@
 #endif
 #if defined(CONFIG_NET_SOCKETS)
 #include <zephyr/net/socket.h>
+#if defined(CONFIG_NET_SOCKETS_SOCKOPT_TLS)
+#include <zephyr/net/tls_credentials.h>
+#endif
 #endif
 #if defined(CONFIG_PWM)
 #include <zephyr/drivers/pwm.h>
@@ -830,6 +833,68 @@ int32_t os_sock_connect (const char *host, uint16_t port)
   return slot;
 }
 
+int32_t os_sock_connect_tls (const char *host, uint16_t port,
+                             const char *ca_pem)
+{
+#if defined(CONFIG_NET_SOCKETS) && defined(CONFIG_NET_SOCKETS_SOCKOPT_TLS)
+  struct zsock_addrinfo hints, *res = NULL, *it;
+  char port_str[16];
+  int s = -1, slot;
+  sec_tag_t tags[1] = {1};
+  int verify_mode = (ca_pem && ca_pem[0] != '\0') ? TLS_PEER_VERIFY_REQUIRED
+                                                  : TLS_PEER_VERIFY_NONE;
+
+  if (!host || host[0] == '\0')
+    return AN_VOS_EINVAL;
+  if (ca_pem && ca_pem[0] != '\0')
+  {
+    (void)tls_credential_delete (tags[0], TLS_CREDENTIAL_CA_CERTIFICATE);
+    if (tls_credential_add (tags[0], TLS_CREDENTIAL_CA_CERTIFICATE, ca_pem,
+                            strlen (ca_pem) + 1u)
+        != 0)
+      return AN_VOS_EIO;
+  }
+  memset (&hints, 0, sizeof (hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_protocol = IPPROTO_TLS_1_2;
+  (void)snprintk (port_str, sizeof (port_str), "%u", (unsigned int)port);
+  if (zsock_getaddrinfo (host, port_str, &hints, &res) != 0)
+    return AN_VOS_EIO;
+  for (it = res; it != NULL; it = it->ai_next)
+  {
+    s = zsock_socket (it->ai_family, it->ai_socktype, IPPROTO_TLS_1_2);
+    if (s < 0)
+      continue;
+    (void)zsock_setsockopt (s, SOL_TLS, TLS_PEER_VERIFY, &verify_mode,
+                            sizeof (verify_mode));
+    (void)zsock_setsockopt (s, SOL_TLS, TLS_HOSTNAME, host, strlen (host));
+    if (ca_pem && ca_pem[0] != '\0')
+      (void)zsock_setsockopt (s, SOL_TLS, TLS_SEC_TAG_LIST, tags,
+                              sizeof (tags));
+    if (zsock_connect (s, it->ai_addr, it->ai_addrlen) == 0)
+      break;
+    (void)zsock_close (s);
+    s = -1;
+  }
+  zsock_freeaddrinfo (res);
+  if (s < 0)
+    return AN_VOS_EIO;
+  slot = z_alloc_sock_slot (s);
+  if (slot < 0)
+  {
+    (void)zsock_close (s);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+#else
+  (void)host;
+  (void)port;
+  (void)ca_pem;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
 int32_t os_sock_listen (uint16_t port, uint32_t backlog)
 {
   struct sockaddr_in sin;
@@ -935,6 +1000,14 @@ int32_t os_sock_connect (const char *host, uint16_t port)
 {
   (void)host;
   (void)port;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_connect_tls (const char *host, uint16_t port,
+                             const char *ca_pem)
+{
+  (void)host;
+  (void)port;
+  (void)ca_pem;
   return AN_VOS_ENOTSUP;
 }
 int32_t os_sock_listen (uint16_t port, uint32_t backlog)

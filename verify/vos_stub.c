@@ -174,6 +174,14 @@ int32_t os_sock_connect (const char *host, uint16_t port)
   (void)port;
   return AN_VOS_ENOTSUP;
 }
+int32_t os_sock_connect_tls (const char *host, uint16_t port,
+                             const char *ca_pem)
+{
+  (void)host;
+  (void)port;
+  (void)ca_pem;
+  return AN_VOS_ENOTSUP;
+}
 int32_t os_sock_listen (uint16_t port, uint32_t backlog)
 {
   (void)port;
