@@ -475,4 +475,66 @@ int32_t os_sock_close (int32_t sd)
   linux_sock_used[sd] = false;
   return AN_VOS_OK;
 }
+
+int32_t os_pwm_set (uint32_t ch, uint32_t period_ns, uint32_t pulse_ns)
+{
+  (void)ch;
+  (void)period_ns;
+  (void)pulse_ns;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_adc_read (uint32_t ch)
+{
+  (void)ch;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_uart_write (uint32_t port, const uint8_t *buf, size_t len)
+{
+  (void)port;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_uart_read (uint32_t port, uint8_t *buf, size_t len,
+                      uint32_t timeout_ms)
+{
+  (void)port;
+  (void)buf;
+  (void)len;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_wdt_init (uint32_t timeout_ms)
+{
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_wdt_feed (void)
+{
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_wifi_connect (const char *ssid, const char *pass,
+                         uint32_t timeout_ms)
+{
+  (void)ssid;
+  (void)pass;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_wifi_disconnect (void)
+{
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_wifi_status (void)
+{
+  return AN_VOS_ENOTSUP;
+}
 #endif

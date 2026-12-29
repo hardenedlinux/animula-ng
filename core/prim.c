@@ -1654,6 +1654,146 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     *out = an_bool (rc == AN_VOS_OK);
     return AN_OK;
   }
+  case 224: /* pwm-set! (ch period-ns pulse-ns) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0 || an_int_val (c) < 0)
+      return AN_E_RANGE;
+    rc = os_pwm_set ((uint32_t)an_int_val (a), (uint32_t)an_int_val (b),
+                     (uint32_t)an_int_val (c));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 225: /* adc-read (ch) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    rc = os_adc_read ((uint32_t)an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 226: /* uart-write! (port data) */
+  {
+    uint8_t buf[512];
+    uint32_t len, i;
+    int32_t n;
+    if (a.t != AN_T_INT || (!is_str (b) && !is_bv (b)))
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0)
+      return AN_E_RANGE;
+    len = an_seq_len (vm, b);
+    if (len > (uint32_t)sizeof (buf))
+      len = (uint32_t)sizeof (buf);
+    for (i = 0u; i < len; i++)
+      buf[i] = an_seq_byte (vm, b, i);
+    n = os_uart_write ((uint32_t)an_int_val (a), buf, len);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (n >= 0) ? an_int (n) : an_false ();
+    return AN_OK;
+  }
+  case 227: /* uart-read (port max-len timeout-ms) */
+  {
+    uint8_t buf[512];
+    uint32_t want, to_ms, i;
+    int32_t n;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (b) < 0
+        || an_int_val (b) > (int32_t)sizeof (buf))
+      return AN_E_RANGE;
+    want = (uint32_t)an_int_val (b);
+    to_ms = (an_int_val (c) < 0) ? UINT32_MAX : (uint32_t)an_int_val (c);
+    n = os_uart_read ((uint32_t)an_int_val (a), buf, want, to_ms);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (n == AN_VOS_ETIMEDOUT)
+      n = 0;
+    if (n < 0)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, (uint32_t)n);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < (uint32_t)n; i++)
+      an_heap_set_byte (vm, out->v, i, buf[i]);
+    return AN_OK;
+  }
+  case 228: /* wdt-init! (timeout-ms) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) <= 0)
+      return AN_E_RANGE;
+    rc = os_wdt_init ((uint32_t)an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 229: /* wdt-feed! () */
+  {
+    int32_t rc = os_wdt_feed ();
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 230: /* wifi-connect! (ssid pass timeout-ms) */
+  {
+    char ssid[64];
+    char pass[128];
+    uint32_t slen, plen, i, to_ms;
+    int32_t rc;
+    if (!is_str (a) || !is_str (b) || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    slen = an_seq_len (vm, a);
+    plen = an_seq_len (vm, b);
+    if (slen == 0u || slen >= sizeof (ssid) || plen >= sizeof (pass))
+      return AN_E_RANGE;
+    for (i = 0u; i < slen; i++)
+      ssid[i] = (char)an_seq_byte (vm, a, i);
+    ssid[slen] = '\0';
+    for (i = 0u; i < plen; i++)
+      pass[i] = (char)an_seq_byte (vm, b, i);
+    pass[plen] = '\0';
+    to_ms = (an_int_val (c) < 0) ? 15000u : (uint32_t)an_int_val (c);
+    rc = os_wifi_connect (ssid, pass, to_ms);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 231: /* wifi-disconnect! () */
+  {
+    int32_t rc = os_wifi_disconnect ();
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 232: /* wifi-status () */
+  {
+    int32_t rc = os_wifi_status ();
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
   case 30: /* get-board-id */
   {
     const char *id = os_board_id ();

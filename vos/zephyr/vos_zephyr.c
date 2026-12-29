@@ -29,6 +29,19 @@
 #if defined(CONFIG_NET_SOCKETS)
 #include <zephyr/net/socket.h>
 #endif
+#if defined(CONFIG_PWM)
+#include <zephyr/drivers/pwm.h>
+#endif
+#if defined(CONFIG_ADC)
+#include <zephyr/drivers/adc.h>
+#endif
+#if defined(CONFIG_WATCHDOG)
+#include <zephyr/drivers/watchdog.h>
+#endif
+#if defined(CONFIG_WIFI)
+#include <zephyr/net/net_if.h>
+#include <zephyr/net/wifi_mgmt.h>
+#endif
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
@@ -957,3 +970,231 @@ int32_t os_sock_close (int32_t sd)
   return AN_VOS_ENOTSUP;
 }
 #endif
+
+/* --------------------------------------------------------------------------
+ * PWM / ADC / UART / Watchdog / Wi-Fi hooks (opt-in by Kconfig).
+ * -------------------------------------------------------------------------- */
+int32_t os_pwm_set (uint32_t ch, uint32_t period_ns, uint32_t pulse_ns)
+{
+#if defined(CONFIG_PWM) && DT_NODE_HAS_STATUS(DT_ALIAS(pwm_led0), okay)
+  static const struct pwm_dt_spec pwm0 = PWM_DT_SPEC_GET (DT_ALIAS (pwm_led0));
+  if (ch != 0u || !device_is_ready (pwm0.dev))
+    return AN_VOS_EINVAL;
+  return (pwm_set_dt (&pwm0, period_ns, pulse_ns) == 0) ? AN_VOS_OK
+                                                        : AN_VOS_EIO;
+#else
+  (void)ch;
+  (void)period_ns;
+  (void)pulse_ns;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_adc_read (uint32_t ch)
+{
+#if defined(CONFIG_ADC)
+  (void)ch;
+  /* Board-specific ADC channel tables are supplied by each target overlay. */
+  return AN_VOS_ENOTSUP;
+#else
+  (void)ch;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+#if defined(CONFIG_SERIAL)
+static const struct device *z_uart_dev (uint32_t port)
+{
+  if (port == 0u)
+  {
+#if DT_NODE_HAS_STATUS(DT_CHOSEN(zephyr_console), okay)
+    const struct device *dev = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
+    return device_is_ready (dev) ? dev : NULL;
+#endif
+  }
+  else if (port == 1u)
+  {
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(usart2), okay)
+    const struct device *dev = DEVICE_DT_GET (DT_NODELABEL (usart2));
+    return device_is_ready (dev) ? dev : NULL;
+#endif
+  }
+  return NULL;
+}
+#endif
+
+int32_t os_uart_write (uint32_t port, const uint8_t *buf, size_t len)
+{
+#if defined(CONFIG_SERIAL)
+  const struct device *dev = z_uart_dev (port);
+  size_t i;
+  if (!dev || (len > 0u && !buf))
+    return AN_VOS_EINVAL;
+  for (i = 0u; i < len; i++)
+    uart_poll_out (dev, buf[i]);
+  return (int32_t)len;
+#else
+  (void)port;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_uart_read (uint32_t port, uint8_t *buf, size_t len,
+                      uint32_t timeout_ms)
+{
+#if defined(CONFIG_SERIAL)
+  const struct device *dev = z_uart_dev (port);
+  size_t got = 0u;
+  int64_t deadline;
+  uint8_t c;
+  if (!dev || (len > 0u && !buf))
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  deadline = k_uptime_get () + (int64_t)timeout_ms;
+  while (got < len)
+  {
+    if (uart_poll_in (dev, &c) == 0)
+    {
+      buf[got++] = c;
+    }
+    else if (timeout_ms != UINT32_MAX && k_uptime_get () >= deadline)
+    {
+      break;
+    }
+    else
+    {
+      k_sleep (K_MSEC (1));
+    }
+  }
+  return (int32_t)got;
+#else
+  (void)port;
+  (void)buf;
+  (void)len;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS(DT_ALIAS(watchdog0), okay)
+static const struct device *const z_wdt_dev
+  = DEVICE_DT_GET (DT_ALIAS (watchdog0));
+static int z_wdt_channel = -1;
+#endif
+
+int32_t os_wdt_init (uint32_t timeout_ms)
+{
+#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS(DT_ALIAS(watchdog0), okay)
+  struct wdt_timeout_cfg cfg;
+  int ch;
+  if (!device_is_ready (z_wdt_dev))
+    return AN_VOS_EIO;
+  if (z_wdt_channel >= 0)
+    return AN_VOS_OK;
+  memset (&cfg, 0, sizeof (cfg));
+  cfg.window.min = 0u;
+  cfg.window.max = timeout_ms;
+  cfg.flags = WDT_FLAG_RESET_SOC;
+  ch = wdt_install_timeout (z_wdt_dev, &cfg);
+  if (ch < 0)
+    return AN_VOS_EIO;
+  if (wdt_setup (z_wdt_dev, WDT_OPT_PAUSE_HALTED_BY_DBG) != 0)
+    return AN_VOS_EIO;
+  z_wdt_channel = ch;
+  return AN_VOS_OK;
+#else
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_wdt_feed (void)
+{
+#if defined(CONFIG_WATCHDOG) && DT_NODE_HAS_STATUS(DT_ALIAS(watchdog0), okay)
+  if (z_wdt_channel < 0)
+    return AN_VOS_EINVAL;
+  return (wdt_feed (z_wdt_dev, z_wdt_channel) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+#else
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_wifi_connect (const char *ssid, const char *pass,
+                         uint32_t timeout_ms)
+{
+#if defined(CONFIG_WIFI)
+  struct net_if *iface = net_if_get_default ();
+  struct wifi_connect_req_params params;
+  struct wifi_iface_status st;
+  int64_t deadline;
+  if (!iface || !ssid || ssid[0] == '\0')
+    return AN_VOS_EINVAL;
+  memset (&params, 0, sizeof (params));
+  params.ssid = (const uint8_t *)ssid;
+  params.ssid_length = strlen (ssid);
+  if (pass && pass[0] != '\0')
+  {
+    params.psk = (const uint8_t *)pass;
+    params.psk_length = strlen (pass);
+    params.security = WIFI_SECURITY_TYPE_PSK;
+  }
+  else
+  {
+    params.security = WIFI_SECURITY_TYPE_NONE;
+  }
+  if (net_mgmt (NET_REQUEST_WIFI_CONNECT, iface, &params, sizeof (params)) != 0)
+    return AN_VOS_EIO;
+  deadline = k_uptime_get () + (int64_t)timeout_ms;
+  while (k_uptime_get () < deadline)
+  {
+    memset (&st, 0, sizeof (st));
+    if (net_mgmt (NET_REQUEST_WIFI_IFACE_STATUS, iface, &st, sizeof (st)) == 0
+        && st.state >= WIFI_STATE_COMPLETED)
+      return AN_VOS_OK;
+    k_sleep (K_MSEC (100));
+  }
+  return AN_VOS_ETIMEDOUT;
+#else
+  (void)ssid;
+  (void)pass;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_wifi_disconnect (void)
+{
+#if defined(CONFIG_WIFI)
+  struct net_if *iface = net_if_get_default ();
+  if (!iface)
+    return AN_VOS_EIO;
+  return (net_mgmt (NET_REQUEST_WIFI_DISCONNECT, iface, NULL, 0) == 0)
+           ? AN_VOS_OK
+           : AN_VOS_EIO;
+#else
+  return AN_VOS_ENOTSUP;
+#endif
+}
+
+int32_t os_wifi_status (void)
+{
+#if defined(CONFIG_WIFI)
+  struct net_if *iface = net_if_get_default ();
+  struct wifi_iface_status st;
+  if (!iface)
+    return AN_WIFI_DOWN;
+  memset (&st, 0, sizeof (st));
+  if (net_mgmt (NET_REQUEST_WIFI_IFACE_STATUS, iface, &st, sizeof (st)) != 0)
+    return AN_VOS_EIO;
+  if (st.state >= WIFI_STATE_COMPLETED)
+    return AN_WIFI_CONNECTED;
+  if (st.state >= WIFI_STATE_SCANNING)
+    return AN_WIFI_CONNECTING;
+  return AN_WIFI_DOWN;
+#else
+  return AN_VOS_ENOTSUP;
+#endif
+}

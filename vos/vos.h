@@ -120,6 +120,24 @@ int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len,
                       uint32_t timeout_ms);
 int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len);
 int32_t os_sock_close (int32_t sd);
+
+/* IoT peripheral & Wi-Fi hooks (return AN_VOS_ENOTSUP when unavailable). */
+int32_t os_pwm_set (uint32_t ch, uint32_t period_ns, uint32_t pulse_ns);
+int32_t os_adc_read (uint32_t ch);
+int32_t os_uart_write (uint32_t port, const uint8_t *buf, size_t len);
+int32_t os_uart_read (uint32_t port, uint8_t *buf, size_t len,
+                      uint32_t timeout_ms);
+int32_t os_wdt_init (uint32_t timeout_ms);
+int32_t os_wdt_feed (void);
+
+#define AN_WIFI_DOWN 0
+#define AN_WIFI_CONNECTING 1
+#define AN_WIFI_CONNECTED 2
+
+int32_t os_wifi_connect (const char *ssid, const char *pass,
+                         uint32_t timeout_ms);
+int32_t os_wifi_disconnect (void);
+int32_t os_wifi_status (void);
 #endif
 
 #endif /* ANIMULA_VOS_H */
