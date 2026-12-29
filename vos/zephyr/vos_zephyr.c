@@ -993,8 +993,7 @@ int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 
 int32_t os_sock_close (int32_t sd)
 {
-  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd]
-      || zephyr_sock_listener[sd])
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd])
     return AN_VOS_EINVAL;
   (void)zsock_close (zephyr_socks[sd]);
   zephyr_socks[sd] = -1;

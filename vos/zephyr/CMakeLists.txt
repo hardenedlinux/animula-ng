@@ -18,6 +18,7 @@ if(CONFIG_ANIMULA_NG)
   zephyr_library_compile_options(
     -fno-strict-overflow
     -fno-strict-aliasing
+    -Wframe-larger-than=1024
   )
 
   zephyr_library_sources(

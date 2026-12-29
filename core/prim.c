@@ -1057,13 +1057,13 @@ static an_obj type_pred (an_obj o, uint8_t t)
 }
 
 #if !defined(AN_KERNEL)
-/* Isolated helper so the 4 KiB PEM buffer never inflates an_prim_call's
- * stack frame on small MCUs unless sock-connect-tls is invoked. */
+/* Allocate the optional CA PEM buffer from the OS pool so even if GCC inlines
+ * this helper into an_prim_call, MCU thread stacks stay small. */
 static an_status prim_sock_connect_tls (an_vm *vm, an_obj a, an_obj b, an_obj c,
                                         an_obj *out)
 {
   char host[256];
-  char ca_buf[4097];
+  char *ca_buf = NULL;
   const char *ca_pem = NULL;
   uint32_t len, i;
   int32_t rc;
@@ -1082,10 +1082,13 @@ static an_status prim_sock_connect_tls (an_vm *vm, an_obj a, an_obj b, an_obj c,
   if (is_str (c))
   {
     uint32_t clen = an_seq_len (vm, c);
-    if (clen >= sizeof (ca_buf))
+    if (clen > 4096u)
       return AN_E_RANGE;
     if (clen > 0u)
     {
+      ca_buf = (char *)os_malloc ((size_t)clen + 1u);
+      if (!ca_buf)
+        return AN_E_NOMEM;
       for (i = 0u; i < clen; i++)
         ca_buf[i] = (char)an_seq_byte (vm, c, i);
       ca_buf[clen] = '\0';
@@ -1093,6 +1096,8 @@ static an_status prim_sock_connect_tls (an_vm *vm, an_obj a, an_obj b, an_obj c,
     }
   }
   rc = os_sock_connect_tls (host, (uint16_t)an_int_val (b), ca_pem);
+  if (ca_buf)
+    os_free (ca_buf);
   if (rc == AN_VOS_ENOTSUP)
     return AN_E_UNSUPPORTED;
   *out = (rc >= 0) ? an_int (rc) : an_false ();

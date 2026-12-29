@@ -25,7 +25,7 @@ USBD_DEVICE_DEFINE (alonzo_usbd, DEVICE_DT_GET (DT_NODELABEL (zephyr_udc0)),
                     ALONZO_USB_VID, ALONZO_USB_PID_CDC);
 
 USBD_DESC_LANG_DEFINE (alonzo_lang);
-USBD_DESC_MANUFACTURER_DEFINE (alonzo_mfr, "HardenedLinux");
+USBD_DESC_MANUFACTURER_DEFINE (alonzo_mfr, "HardenedVault");
 USBD_DESC_PRODUCT_DEFINE (alonzo_product, "Animula Alonzo");
 IF_ENABLED (CONFIG_HWINFO, (USBD_DESC_SERIAL_NUMBER_DEFINE (alonzo_sn)));
 USBD_DESC_CONFIG_DEFINE (alonzo_fs_cfg_desc, "FS Configuration");

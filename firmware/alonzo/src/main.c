@@ -17,6 +17,7 @@
 #include "vos/vos.h"
 #include "vos/zephyr/vos_zephyr.h"
 
+#include <cmsis_core.h>
 #include <ff.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -27,6 +28,7 @@
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/drivers/spi.h>
 #include <zephyr/drivers/uart.h>
+#include <zephyr/fatal.h>
 #include <zephyr/fs/fs.h>
 #include <zephyr/kernel.h>
 #include <zephyr/storage/disk_access.h>
@@ -177,6 +179,23 @@ static const struct gpio_dt_spec user_btn
   = GPIO_DT_SPEC_GET_OR (DT_ALIAS (sw0), gpios, {0});
 static int g_tf_last_err;
 
+#define ALONZO_FAULT_MAGIC 0x414E4654u
+typedef struct
+{
+  uint32_t magic;
+  uint32_t reason;
+  uint32_t pc;
+  uint32_t lr;
+  uint32_t xpsr;
+  uint32_t cfsr;
+  uint32_t mmfar;
+  uint32_t bfar;
+  uint32_t hfsr;
+  uint32_t sp;
+  uint32_t thr;
+} alonzo_fault_rec_t;
+static __noinit alonzo_fault_rec_t g_last_fault;
+
 static void set_hb_mode (const struct gpio_dt_spec *l1,
                          const struct gpio_dt_spec *l2, uint32_t step_ticks)
 {
@@ -193,6 +212,46 @@ static void set_hb_mode (const struct gpio_dt_spec *l1,
   g_hb_led2_div = (l1 == &led_red && l2 == &led_green) ? 3u : 1u;
   g_hb_step_ticks = step_ticks;
   g_hb_override = false;
+}
+
+void k_sys_fatal_error_handler (unsigned int reason, const struct arch_esf *esf)
+{
+  g_last_fault.magic = ALONZO_FAULT_MAGIC;
+  g_last_fault.reason = (uint32_t)reason;
+  if (esf != NULL)
+  {
+    g_last_fault.pc = esf->basic.pc;
+    g_last_fault.lr = esf->basic.lr;
+    g_last_fault.xpsr = esf->basic.xpsr;
+  }
+  else
+  {
+    g_last_fault.pc = 0u;
+    g_last_fault.lr = 0u;
+    g_last_fault.xpsr = 0u;
+  }
+  g_last_fault.cfsr = SCB->CFSR;
+  g_last_fault.mmfar = SCB->MMFAR;
+  g_last_fault.bfar = SCB->BFAR;
+  g_last_fault.hfsr = SCB->HFSR;
+  g_last_fault.sp = (uint32_t)(uintptr_t)esf;
+  g_last_fault.thr = (uint32_t)(uintptr_t)k_current_get ();
+
+  g_hb_override = true;
+  if (gpio_is_ready_dt (&led_green))
+    (void)gpio_pin_set_dt (&led_green, 0);
+  if (gpio_is_ready_dt (&led_blue))
+    (void)gpio_pin_set_dt (&led_blue, 0);
+  if (gpio_is_ready_dt (&led_red))
+    (void)gpio_pin_set_dt (&led_red, 1);
+
+  for (volatile uint32_t i = 0u; i < 4000000u; i++)
+  {
+  }
+  NVIC_SystemReset ();
+  for (;;)
+  {
+  }
 }
 
 static const struct device *const console_dev
@@ -876,10 +935,27 @@ static void handle_cmd_info (link_state_t *ls)
   link_printf (ls,
                "((board . alonzo) (mcu . stm32f411) (uid . \"%s\") "
                "(fw . \"%s\") (gc . %s) (pool-kb . %d) "
-               "(pool-used . %u) (pool-peak . %u) (pubsub-drops . %u))\n",
+               "(pool-used . %u) (pool-peak . %u) (pubsub-drops . %u)",
                uid, ALONZO_FW_VERSION, gc_mode_name (), CONFIG_ANIMULA_POOL_KB,
                (unsigned int)used, (unsigned int)peak,
                (unsigned int)g_pubsub_rx_drops);
+  if (g_last_fault.magic == ALONZO_FAULT_MAGIC)
+  {
+    link_printf (
+      ls,
+      " (last-fault (reason . %u) (pc . \"0x%08x\") "
+      "(lr . \"0x%08x\") (cfsr . \"0x%08x\") "
+      "(mmfar . \"0x%08x\") (bfar . \"0x%08x\") "
+      "(sp . \"0x%08x\") (thr . \"0x%08x\")))\n",
+      (unsigned int)g_last_fault.reason, (unsigned int)g_last_fault.pc,
+      (unsigned int)g_last_fault.lr, (unsigned int)g_last_fault.cfsr,
+      (unsigned int)g_last_fault.mmfar, (unsigned int)g_last_fault.bfar,
+      (unsigned int)g_last_fault.sp, (unsigned int)g_last_fault.thr);
+  }
+  else
+  {
+    link_write_str (ls, ")\n");
+  }
 }
 
 static void handle_cmd_gc_stats (link_state_t *ls)

@@ -702,8 +702,7 @@ int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
 
 int32_t os_sock_close (int32_t sd)
 {
-  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd]
-      || linux_sock_listener[sd])
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
     return AN_VOS_EINVAL;
 #if defined(AN_TLS_MBEDTLS)
   if (linux_tls[sd].active)
