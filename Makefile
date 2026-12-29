@@ -263,11 +263,12 @@ cbmc:
 
 WRIT ?= writ
 writ:
-	$(WRIT) check verify/writ/alonzo-lifecycle.wir verify/writ/animula-link.wir verify/writ/animula-actor.wir verify/writ/animula-net.wir
+	$(WRIT) check verify/writ/alonzo-lifecycle.wir verify/writ/animula-link.wir verify/writ/animula-actor.wir verify/writ/animula-net.wir verify/writ/animula-file.wir
 	$(WRIT) verify verify/writ/alonzo-lifecycle.wir --summary
 	$(WRIT) verify verify/writ/animula-link.wir --summary
 	$(WRIT) verify verify/writ/animula-actor.wir --summary
 	$(WRIT) verify verify/writ/animula-net.wir --summary
+	$(WRIT) verify verify/writ/animula-file.wir --summary
 
 # ---------------------------------------------------------------- kernel
 KDIR ?= /lib/modules/$(shell uname -r)/build

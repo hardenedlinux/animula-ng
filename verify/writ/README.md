@@ -33,6 +33,7 @@ writ uml verify/writ/animula-link.wir --format mermaid --diagram state
 | `verify/writ/animula-link.wir` | 260 | 260 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-actor.wir` | 111 | 111 | 0 | 0 | z3 5.5.0 |
 | `verify/writ/animula-net.wir` | 365 | 365 | 0 | 0 | z3 5.5.0 |
+| `verify/writ/animula-file.wir` | 110 | 110 | 0 | 0 | z3 5.5.0 |
 
 ## Proved invariants and source mapping
 
@@ -90,6 +91,19 @@ protocol phases.
 | `listener-never-http` | `Listening` sockets never carry active HTTP stream state | `laco/lib/animula/http.sld` (`http-serve-once`) | Parsing HTTP frames directly on a listening socket |
 | `http-active-implies-connected` | Non-`HttpIdle` HTTP phases require `Connected` or `HalfClosed` | `laco/lib/animula/net.sld`, `laco/lib/animula/http.sld` | HTTP I/O on a `Free`, closed, or `Listening` socket |
 | `body-read-bounded` | `body-read <= content-length`; zero when `has-content-length` is false | `laco/lib/animula/http.sld` (`%read-http-msg`) | Unbounded body reads or mismatched `Content-Length` accounting |
+
+### `animula-file.wir`
+
+Models the bounded VOS file descriptor table and R7RS-small buffered port state.
+
+| invariant | property | source files | failure mode prevented |
+| --- | --- | --- | --- |
+| `file-table-bounded` | At most 4 open file slots (matching `AN_ZEP_MAX_FILES`) | `vos/zephyr/vos_zephyr.c`, `vos/linux/vos_linux.c` | Unbounded file handle allocation on constrained targets |
+| `free-file-clean` | `FileFree` slots hold no fd, EOF flag, or read-buffer bytes | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c`, `laco/lib/scheme/file.sld` | Stale EOF or buffered bytes leaking across reused slots |
+| `open-file-has-fd` | Every non-`FileFree` port holds an active OS descriptor | `vos/linux/vos_linux.c`, `vos/zephyr/vos_zephyr.c` | Reading/writing through a closed or unallocated file slot |
+| `buf-pos-bounded` | `0 <= buf-pos <= buf-len <= 128` | `laco/lib/scheme/file.sld` (`%refill!`, `peek-u8`, `read-u8`) | Out-of-bounds read-buffer cursor |
+| `output-port-no-read-buf` | `FileOpenOut` carries no EOF flag or read-buffer state | `laco/lib/scheme/file.sld` (`open-output-file`, `write-bytevector`) | Mixing input buffer state into output ports |
+| `eof-clears-buffer` | `eof` implies `FileOpenIn` with `buf-len = 0` and `buf-pos = 0` | `laco/lib/scheme/file.sld` (`%refill!`) | Returning stale bytes after EOF has been latched |
 
 ## State diagrams
 

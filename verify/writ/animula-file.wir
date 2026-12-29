@@ -1,0 +1,170 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal verification model of the Animula-NG VOS file descriptor table and
+;; R7RS-small buffered port state machine (vos_linux.c, vos_zephyr.c, file.sld).
+;;
+;; Verification-only model: proves bounded open file slots (max 4, matching
+;; AN_ZEP_MAX_FILES on Zephyr FatFs), clean slot reclamation on close,
+;; buffer cursor bounds (0 <= buf-pos <= buf-len <= 128), zero read buffer
+;; state on output ports, and empty buffer whenever EOF is set.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-file"))
+
+  (enum FileState
+    FileFree
+    FileOpenIn
+    FileOpenOut)
+
+  (entity FilePort
+    (field state FileState)
+    (field has-fd Bool)
+    (field is-binary Bool)
+    (field eof Bool)
+    (field buf-len (Int :min 0 :max 128))
+    (field buf-pos (Int :min 0 :max 128)))
+
+  (state-machine FilePort state
+    (:initial FileFree)
+    (FileFree FileOpenIn)
+    (FileFree FileOpenOut)
+    (FileOpenIn FileFree)
+    (FileOpenOut FileFree))
+
+  (fn open-file-count () (Int :min 0)
+    (count FilePort (f) :where (not (= (. f state) FileFree))))
+
+  ;; 1. Active open file slots stay bounded at 4 (matches AN_ZEP_MAX_FILES).
+  (invariant file-table-bounded
+    (<= (open-file-count) 4))
+
+  ;; 2. Free file slots hold no fd, EOF flag, or leftover read buffer state.
+  (invariant free-file-clean
+    (forall ((f FilePort))
+      (=> (= (. f state) FileFree)
+          (and (not (. f has-fd))
+               (not (. f eof))
+               (= (. f buf-len) 0)
+               (= (. f buf-pos) 0)))))
+
+  ;; 3. Every open file port holds a valid OS descriptor.
+  (invariant open-file-has-fd
+    (forall ((f FilePort))
+      (=> (not (= (. f state) FileFree))
+          (. f has-fd))))
+
+  ;; 4. Buffered read cursor never exceeds valid buffered byte count.
+  (invariant buf-pos-bounded
+    (forall ((f FilePort))
+      (<= (. f buf-pos) (. f buf-len))))
+
+  ;; 5. Output ports never carry read-buffer bytes or EOF state.
+  (invariant output-port-no-read-buf
+    (forall ((f FilePort))
+      (=> (= (. f state) FileOpenOut)
+          (and (not (. f eof))
+               (= (. f buf-len) 0)
+               (= (. f buf-pos) 0)))))
+
+  ;; 6. EOF is only set on input ports and always clears the read buffer.
+  (invariant eof-clears-buffer
+    (forall ((f FilePort))
+      (=> (. f eof)
+          (and (= (. f state) FileOpenIn)
+               (= (. f buf-len) 0)
+               (= (. f buf-pos) 0)))))
+
+  (action alloc-free-file
+    (returns (Ref FilePort))
+    (ensures (= (. result state) FileFree))
+    (body
+      (let ((f (new FilePort
+                    (state FileFree)
+                    (has-fd false)
+                    (is-binary false)
+                    (eof false)
+                    (buf-len 0)
+                    (buf-pos 0))))
+        (return f))))
+
+  (action open-input
+    (params (f (Ref FilePort)) (bin Bool))
+    (aborts not-free table-full)
+    (ensures (and (= (. f state) FileOpenIn) (. f has-fd)))
+    (body
+      (unless (= (. f state) FileFree) (abort not-free))
+      (when (>= (open-file-count) 4) (abort table-full))
+      (set! (. f has-fd) true)
+      (set! (. f is-binary) bin)
+      (set! (. f eof) false)
+      (set! (. f buf-len) 0)
+      (set! (. f buf-pos) 0)
+      (set! (. f state) FileOpenIn)))
+
+  (action open-output
+    (params (f (Ref FilePort)) (bin Bool))
+    (aborts not-free table-full)
+    (ensures (and (= (. f state) FileOpenOut) (. f has-fd)))
+    (body
+      (unless (= (. f state) FileFree) (abort not-free))
+      (when (>= (open-file-count) 4) (abort table-full))
+      (set! (. f has-fd) true)
+      (set! (. f is-binary) bin)
+      (set! (. f eof) false)
+      (set! (. f buf-len) 0)
+      (set! (. f buf-pos) 0)
+      (set! (. f state) FileOpenOut)))
+
+  (action refill-data
+    (params (f (Ref FilePort)) (n (Int :min 1 :max 128)))
+    (aborts not-input at-eof buf-not-empty)
+    (ensures (and (= (. f buf-len) n) (= (. f buf-pos) 0)))
+    (body
+      (unless (= (. f state) FileOpenIn) (abort not-input))
+      (when (. f eof) (abort at-eof))
+      (unless (= (. f buf-pos) (. f buf-len)) (abort buf-not-empty))
+      (set! (. f buf-len) n)
+      (set! (. f buf-pos) 0)))
+
+  (action refill-eof
+    (params (f (Ref FilePort)))
+    (aborts not-input at-eof buf-not-empty)
+    (ensures (and (. f eof) (= (. f buf-len) 0) (= (. f buf-pos) 0)))
+    (body
+      (unless (= (. f state) FileOpenIn) (abort not-input))
+      (when (. f eof) (abort at-eof))
+      (unless (= (. f buf-pos) (. f buf-len)) (abort buf-not-empty))
+      (set! (. f eof) true)
+      (set! (. f buf-len) 0)
+      (set! (. f buf-pos) 0)))
+
+  (action read-byte
+    (params (f (Ref FilePort)))
+    (aborts not-input buf-exhausted)
+    (ensures (<= (. f buf-pos) (. f buf-len)))
+    (body
+      (unless (= (. f state) FileOpenIn) (abort not-input))
+      (unless (< (. f buf-pos) (. f buf-len)) (abort buf-exhausted))
+      (set! (. f buf-pos) (+ (. f buf-pos) 1))))
+
+  (action write-chunk
+    (params (f (Ref FilePort)) (n (Int :min 1 :max 512)))
+    (aborts not-output)
+    (ensures (= (. f state) FileOpenOut))
+    (body
+      (unless (= (. f state) FileOpenOut) (abort not-output))
+      (set! (. f buf-len) 0)
+      (set! (. f buf-pos) 0)))
+
+  (action close-file
+    (params (f (Ref FilePort)))
+    (aborts already-free)
+    (ensures (and (= (. f state) FileFree) (not (. f has-fd))))
+    (body
+      (when (= (. f state) FileFree) (abort already-free))
+      (set! (. f has-fd) false)
+      (set! (. f is-binary) false)
+      (set! (. f eof) false)
+      (set! (. f buf-len) 0)
+      (set! (. f buf-pos) 0)
+      (set! (. f state) FileFree))))
