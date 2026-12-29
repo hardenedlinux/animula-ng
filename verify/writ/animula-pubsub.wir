@@ -1,0 +1,385 @@
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;;
+;; Formal verification model of the Animula-NG unified Pub/Sub bus
+;; (laco/lib/animula/pubsub.sld) and the host BLE/USB <-> MQTT 3.1.1 bridge
+;; (tools/animula-cli.in).
+;;
+;; Verification-only model: proves clean resource release on close, handle and
+;; TLS transport discipline, bounded subscription/actor/queue/frame capacities,
+;; bridge dual-link liveness, and non-zero MQTT Packet Identifier wrap-around.
+
+(writ-ir (version 0 1)
+  (meta (name "animula-pubsub"))
+
+  (enum PsTransport
+    PsLocal
+    PsMqtt
+    PsMqtts
+    PsBle)
+
+  (enum PsBusState
+    PsClosed
+    PsOpen
+    PsDegraded)
+
+  (enum PsBridgeState
+    PsBrStopped
+    PsBrRunning)
+
+  (entity PubSubBus
+    (field state PsBusState)
+    (field transport PsTransport)
+    (field has-handle Bool)
+    (field tls-enabled Bool)
+    (field sub-count (Int :min 0 :max 16))
+    (field actor-bind-count (Int :min 0 :max 8))
+    (field pending-rx (Int :min 0 :max 8))
+    (field last-frame-bytes (Int :min 0 :max 240)))
+
+  (entity BleMqttBridge
+    (field state PsBridgeState)
+    (field dev-link-up Bool)
+    (field mqtt-up Bool)
+    (field next-pid (Int :min 1 :max 65535))
+    (field in-flight-frames (Int :min 0 :max 8)))
+
+  (state-machine PubSubBus state
+    (:initial PsClosed)
+    (PsClosed PsOpen)
+    (PsOpen PsDegraded)
+    (PsOpen PsClosed)
+    (PsDegraded PsClosed))
+
+  (state-machine BleMqttBridge state
+    (:initial PsBrStopped)
+    (PsBrStopped PsBrRunning)
+    (PsBrRunning PsBrStopped))
+
+  ;; 1. Closed buses hold no handle, TLS flag, subscriptions, bindings, or queued frames.
+  (invariant closed-bus-clean
+    (forall ((b PubSubBus))
+      (=> (= (. b state) PsClosed)
+          (and (not (. b has-handle))
+               (not (. b tls-enabled))
+               (= (. b sub-count) 0)
+               (= (. b actor-bind-count) 0)
+               (= (. b pending-rx) 0)
+               (= (. b last-frame-bytes) 0)))))
+
+  ;; 2. Local in-process buses never hold a network/link handle or TLS state.
+  (invariant local-bus-no-handle
+    (forall ((b PubSubBus))
+      (=> (= (. b transport) PsLocal)
+          (and (not (. b has-handle))
+               (not (. b tls-enabled))))))
+
+  ;; 3. Active (open or degraded) remote buses always hold an underlying handle awaiting close.
+  (invariant network-bus-has-handle
+    (forall ((b PubSubBus))
+      (=> (and (!= (. b state) PsClosed)
+               (in (. b transport) PsMqtt PsMqtts PsBle))
+          (. b has-handle))))
+
+  ;; 4. Active MQTTS buses always have TLS enabled.
+  (invariant mqtts-requires-tls
+    (forall ((b PubSubBus))
+      (=> (and (!= (. b state) PsClosed)
+               (= (. b transport) PsMqtts))
+          (. b tls-enabled))))
+
+  ;; 5. Subscriptions, Actor bindings, RX queue depth, and frame sizes stay strictly bounded.
+  (invariant pubsub-bounds
+    (forall ((b PubSubBus))
+      (and (<= (. b sub-count) 16)
+           (<= (. b actor-bind-count) 8)
+           (<= (. b pending-rx) 8)
+           (<= (. b last-frame-bytes) 240))))
+
+  ;; 6. A running bridge requires both the device link (BLE/USB) and MQTT TCP link to be up.
+  (invariant bridge-requires-both-links
+    (forall ((r BleMqttBridge))
+      (=> (= (. r state) PsBrRunning)
+          (and (. r dev-link-up)
+               (. r mqtt-up)))))
+
+  ;; 7. MQTT 3.1.1 Packet Identifier stays strictly within 1..65535 (never zero).
+  (invariant mqtt-pid-nonzero
+    (forall ((r BleMqttBridge))
+      (and (>= (. r next-pid) 1)
+           (<= (. r next-pid) 65535))))
+
+  (action ps-alloc
+    (returns (Ref PubSubBus))
+    (ensures (= (. result state) PsClosed))
+    (body
+      (let ((b (new PubSubBus
+                    (state PsClosed)
+                    (transport PsLocal)
+                    (has-handle false)
+                    (tls-enabled false)
+                    (sub-count 0)
+                    (actor-bind-count 0)
+                    (pending-rx 0)
+                    (last-frame-bytes 0))))
+        (return b))))
+
+  (action ps-open-local
+    (params (b (Ref PubSubBus)))
+    (aborts not-closed)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b transport) PsLocal)
+                  (not (. b has-handle))
+                  (not (. b tls-enabled))))
+    (body
+      (unless (= (. b state) PsClosed) (abort not-closed))
+      (set! (. b transport) PsLocal)
+      (set! (. b has-handle) false)
+      (set! (. b tls-enabled) false)
+      (set! (. b state) PsOpen)))
+
+  (action ps-open-mqtt
+    (params (b (Ref PubSubBus)) (connect-ok Bool))
+    (aborts not-closed connect-failed)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b transport) PsMqtt)
+                  (. b has-handle)
+                  (not (. b tls-enabled))))
+    (body
+      (unless (= (. b state) PsClosed) (abort not-closed))
+      (unless connect-ok (abort connect-failed))
+      (set! (. b transport) PsMqtt)
+      (set! (. b has-handle) true)
+      (set! (. b tls-enabled) false)
+      (set! (. b state) PsOpen)))
+
+  (action ps-open-mqtts
+    (params (b (Ref PubSubBus)) (tls-ok Bool))
+    (aborts not-closed tls-handshake-failed)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b transport) PsMqtts)
+                  (. b has-handle)
+                  (. b tls-enabled)))
+    (body
+      (unless (= (. b state) PsClosed) (abort not-closed))
+      (unless tls-ok (abort tls-handshake-failed))
+      (set! (. b transport) PsMqtts)
+      (set! (. b has-handle) true)
+      (set! (. b tls-enabled) true)
+      (set! (. b state) PsOpen)))
+
+  (action ps-open-ble
+    (params (b (Ref PubSubBus)))
+    (aborts not-closed)
+    (ensures (and (= (. b state) PsOpen)
+                  (= (. b transport) PsBle)
+                  (. b has-handle)
+                  (not (. b tls-enabled))))
+    (body
+      (unless (= (. b state) PsClosed) (abort not-closed))
+      (set! (. b transport) PsBle)
+      (set! (. b has-handle) true)
+      (set! (. b tls-enabled) false)
+      (set! (. b state) PsOpen)))
+
+  (action ps-subscribe
+    (params (b (Ref PubSubBus)))
+    (aborts not-open subs-full)
+    (ensures (= (. b sub-count) (+ (old (. b sub-count)) 1)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (>= (. b sub-count) 16) (abort subs-full))
+      (set! (. b sub-count) (+ (. b sub-count) 1))))
+
+  (action ps-bind-actor
+    (params (b (Ref PubSubBus)))
+    (aborts not-open actor-binds-full)
+    (ensures (= (. b actor-bind-count) (+ (old (. b actor-bind-count)) 1)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (>= (. b actor-bind-count) 8) (abort actor-binds-full))
+      (set! (. b actor-bind-count) (+ (. b actor-bind-count) 1))))
+
+  (action ps-publish-local
+    (params (b (Ref PubSubBus)))
+    (aborts not-open not-local)
+    (ensures (= (. b state) PsOpen))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (unless (= (. b transport) PsLocal) (abort not-local))))
+
+  (action ps-publish-net
+    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 240)))
+    (aborts not-open not-mqtt)
+    (ensures (and (= (. b last-frame-bytes) len) (<= (. b last-frame-bytes) 240)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (unless (in (. b transport) PsMqtt PsMqtts) (abort not-mqtt))
+      (set! (. b last-frame-bytes) len)))
+
+  (action ps-publish-ble
+    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 240)))
+    (aborts not-open not-ble)
+    (ensures (and (= (. b last-frame-bytes) len) (<= (. b last-frame-bytes) 240)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (unless (= (. b transport) PsBle) (abort not-ble))
+      (set! (. b last-frame-bytes) len)))
+
+  (action ps-rx-enqueue
+    (params (b (Ref PubSubBus)) (len (Int :min 0 :max 240)))
+    (aborts not-open is-local rx-queue-full)
+    (ensures (and (= (. b pending-rx) (+ (old (. b pending-rx)) 1))
+                  (= (. b last-frame-bytes) len)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (= (. b transport) PsLocal) (abort is-local))
+      (when (>= (. b pending-rx) 8) (abort rx-queue-full))
+      (set! (. b pending-rx) (+ (. b pending-rx) 1))
+      (set! (. b last-frame-bytes) len)))
+
+  (action ps-poll-dispatch
+    (params (b (Ref PubSubBus)))
+    (aborts not-open rx-queue-empty)
+    (ensures (= (. b pending-rx) (- (old (. b pending-rx)) 1)))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (= (. b pending-rx) 0) (abort rx-queue-empty))
+      (set! (. b pending-rx) (- (. b pending-rx) 1))))
+
+  (action ps-link-drop
+    (params (b (Ref PubSubBus)))
+    (aborts not-open is-local)
+    (ensures (= (. b state) PsDegraded))
+    (body
+      (unless (= (. b state) PsOpen) (abort not-open))
+      (when (= (. b transport) PsLocal) (abort is-local))
+      (set! (. b state) PsDegraded)))
+
+  (action ps-close
+    (params (b (Ref PubSubBus)))
+    (aborts already-closed)
+    (ensures (and (= (. b state) PsClosed)
+                  (not (. b has-handle))
+                  (not (. b tls-enabled))
+                  (= (. b sub-count) 0)
+                  (= (. b actor-bind-count) 0)
+                  (= (. b pending-rx) 0)
+                  (= (. b last-frame-bytes) 0)))
+    (body
+      (when (= (. b state) PsClosed) (abort already-closed))
+      (set! (. b transport) PsLocal)
+      (set! (. b has-handle) false)
+      (set! (. b tls-enabled) false)
+      (set! (. b sub-count) 0)
+      (set! (. b actor-bind-count) 0)
+      (set! (. b pending-rx) 0)
+      (set! (. b last-frame-bytes) 0)
+      (set! (. b state) PsClosed)))
+
+  (action br-alloc
+    (returns (Ref BleMqttBridge))
+    (ensures (and (= (. result state) PsBrStopped)
+                  (= (. result next-pid) 1)
+                  (= (. result in-flight-frames) 0)))
+    (body
+      (let ((r (new BleMqttBridge
+                    (state PsBrStopped)
+                    (dev-link-up false)
+                    (mqtt-up false)
+                    (next-pid 1)
+                    (in-flight-frames 0))))
+        (return r))))
+
+  (action br-start
+    (params (r (Ref BleMqttBridge)) (dev-ok Bool) (mqtt-ok Bool))
+    (aborts already-running link-down)
+    (ensures (and (= (. r state) PsBrRunning)
+                  (. r dev-link-up)
+                  (. r mqtt-up)))
+    (body
+      (unless (= (. r state) PsBrStopped) (abort already-running))
+      (unless (and dev-ok mqtt-ok) (abort link-down))
+      (set! (. r dev-link-up) true)
+      (set! (. r mqtt-up) true)
+      (set! (. r in-flight-frames) 0)
+      (set! (. r state) PsBrRunning)))
+
+  (action br-dev-to-mqtt-pub
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running queue-full)
+    (ensures (= (. r in-flight-frames) (+ (old (. r in-flight-frames)) 1)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (when (>= (. r in-flight-frames) 8) (abort queue-full))
+      (set! (. r in-flight-frames) (+ (. r in-flight-frames) 1))))
+
+  ;; Matches tools/animula-cli.in:736 wrap-around (65535 -> 1).
+  (action br-dev-to-mqtt-sub
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running queue-full)
+    (ensures (and (>= (. r next-pid) 1)
+                  (<= (. r next-pid) 65535)
+                  (= (. r in-flight-frames) (+ (old (. r in-flight-frames)) 1))))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (when (>= (. r in-flight-frames) 8) (abort queue-full))
+      (set! (. r in-flight-frames) (+ (. r in-flight-frames) 1))
+      (if (>= (. r next-pid) 65535)
+          (then (set! (. r next-pid) 1))
+          (else (set! (. r next-pid) (+ (. r next-pid) 1))))))
+
+  (action br-mqtt-to-dev-pub
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running queue-full)
+    (ensures (= (. r in-flight-frames) (+ (old (. r in-flight-frames)) 1)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (when (>= (. r in-flight-frames) 8) (abort queue-full))
+      (set! (. r in-flight-frames) (+ (. r in-flight-frames) 1))))
+
+  (action br-drain-one
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running queue-empty)
+    (ensures (= (. r in-flight-frames) (- (old (. r in-flight-frames)) 1)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (when (= (. r in-flight-frames) 0) (abort queue-empty))
+      (set! (. r in-flight-frames) (- (. r in-flight-frames) 1))))
+
+  (action br-stop-dev-drop
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running)
+    (ensures (and (= (. r state) PsBrStopped)
+                  (not (. r dev-link-up))
+                  (= (. r in-flight-frames) 0)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (set! (. r dev-link-up) false)
+      (set! (. r in-flight-frames) 0)
+      (set! (. r state) PsBrStopped)))
+
+  (action br-stop-mqtt-drop
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running)
+    (ensures (and (= (. r state) PsBrStopped)
+                  (not (. r mqtt-up))
+                  (= (. r in-flight-frames) 0)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (set! (. r mqtt-up) false)
+      (set! (. r in-flight-frames) 0)
+      (set! (. r state) PsBrStopped)))
+
+  (action br-stop-clean
+    (params (r (Ref BleMqttBridge)))
+    (aborts not-running)
+    (ensures (and (= (. r state) PsBrStopped)
+                  (not (. r dev-link-up))
+                  (not (. r mqtt-up))
+                  (= (. r in-flight-frames) 0)))
+    (body
+      (unless (= (. r state) PsBrRunning) (abort not-running))
+      (set! (. r dev-link-up) false)
+      (set! (. r mqtt-up) false)
+      (set! (. r in-flight-frames) 0)
+      (set! (. r state) PsBrStopped))))
