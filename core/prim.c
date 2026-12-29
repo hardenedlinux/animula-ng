@@ -987,6 +987,18 @@ bool an_prim_implemented (uint16_t pn)
   case 209: /* actor-recv! */
   case 210: /* actor-yield! */
   case 211: /* actor-watch-irq! */
+  case 212: /* %file-open */
+  case 213: /* %file-close */
+  case 214: /* %file-read */
+  case 215: /* %file-write */
+  case 216: /* file-exists? */
+  case 217: /* delete-file */
+  case 218: /* sock-connect */
+  case 219: /* sock-listen */
+  case 220: /* sock-accept */
+  case 221: /* sock-recv */
+  case 222: /* sock-send */
+  case 223: /* sock-close */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -1421,6 +1433,225 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     if (rc == AN_VOS_ENOTSUP)
       return AN_E_UNSUPPORTED;
     *out = an_unspec ();
+    return AN_OK;
+  }
+  case 212: /* %file-open (path mode) */
+  {
+    char path[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (!is_str (a) || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    if (len == 0u || len >= sizeof (path))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      path[i] = (char)an_seq_byte (vm, a, i);
+    path[len] = '\0';
+    if (an_int_val (b) < 0)
+      return AN_E_RANGE;
+    rc = os_file_open (path, (uint32_t)an_int_val (b));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 213: /* %file-close (fd) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    rc = os_file_close (an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 214: /* %file-read (fd max-len) */
+  {
+    uint8_t buf[512];
+    uint32_t want, i;
+    int32_t n;
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (b) < 0 || an_int_val (b) > (int32_t)sizeof (buf))
+      return AN_E_RANGE;
+    want = (uint32_t)an_int_val (b);
+    n = os_file_read (an_int_val (a), buf, want);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (n < 0)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, (uint32_t)n);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < (uint32_t)n; i++)
+      an_heap_set_byte (vm, out->v, i, buf[i]);
+    return AN_OK;
+  }
+  case 215: /* %file-write (fd data) */
+  {
+    uint8_t buf[512];
+    uint32_t len, i;
+    int32_t n;
+    if (a.t != AN_T_INT || (!is_str (b) && !is_bv (b)))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, b);
+    if (len > (uint32_t)sizeof (buf))
+      len = (uint32_t)sizeof (buf);
+    for (i = 0u; i < len; i++)
+      buf[i] = an_seq_byte (vm, b, i);
+    n = os_file_write (an_int_val (a), buf, len);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (n >= 0) ? an_int (n) : an_false ();
+    return AN_OK;
+  }
+  case 216: /* file-exists? (path) */
+  {
+    char path[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (!is_str (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    if (len == 0u || len >= sizeof (path))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      path[i] = (char)an_seq_byte (vm, a, i);
+    path[len] = '\0';
+    rc = os_file_exists (path);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc > 0);
+    return AN_OK;
+  }
+  case 217: /* delete-file (path) */
+  {
+    char path[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (!is_str (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    if (len == 0u || len >= sizeof (path))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      path[i] = (char)an_seq_byte (vm, a, i);
+    path[len] = '\0';
+    rc = os_file_delete (path);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
+    return AN_OK;
+  }
+  case 218: /* sock-connect (host port) */
+  {
+    char host[256];
+    uint32_t len, i;
+    int32_t rc;
+    if (!is_str (a) || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (b) < 1 || an_int_val (b) > 65535)
+      return AN_E_RANGE;
+    len = an_seq_len (vm, a);
+    if (len == 0u || len >= sizeof (host))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      host[i] = (char)an_seq_byte (vm, a, i);
+    host[len] = '\0';
+    rc = os_sock_connect (host, (uint16_t)an_int_val (b));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 219: /* sock-listen (port backlog) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 1 || an_int_val (a) > 65535 || an_int_val (b) < 0)
+      return AN_E_RANGE;
+    rc = os_sock_listen ((uint16_t)an_int_val (a), (uint32_t)an_int_val (b));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 220: /* sock-accept (listen-sd timeout-ms) */
+  {
+    uint32_t to_ms;
+    int32_t rc;
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    to_ms = (an_int_val (b) < 0) ? UINT32_MAX : (uint32_t)an_int_val (b);
+    rc = os_sock_accept (an_int_val (a), to_ms);
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 221: /* sock-recv (sd max-len timeout-ms) */
+  {
+    uint8_t buf[512];
+    uint32_t want, to_ms, i;
+    int32_t n;
+    if (a.t != AN_T_INT || b.t != AN_T_INT || c.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (b) < 0 || an_int_val (b) > (int32_t)sizeof (buf))
+      return AN_E_RANGE;
+    want = (uint32_t)an_int_val (b);
+    to_ms = (an_int_val (c) < 0) ? UINT32_MAX : (uint32_t)an_int_val (c);
+    n = os_sock_recv (an_int_val (a), buf, want, to_ms);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (n < 0)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, (uint32_t)n);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < (uint32_t)n; i++)
+      an_heap_set_byte (vm, out->v, i, buf[i]);
+    return AN_OK;
+  }
+  case 222: /* sock-send (sd data) */
+  {
+    uint8_t buf[512];
+    uint32_t len, i;
+    int32_t n;
+    if (a.t != AN_T_INT || (!is_str (b) && !is_bv (b)))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, b);
+    if (len > (uint32_t)sizeof (buf))
+      len = (uint32_t)sizeof (buf);
+    for (i = 0u; i < len; i++)
+      buf[i] = an_seq_byte (vm, b, i);
+    n = os_sock_send (an_int_val (a), buf, len);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (n >= 0) ? an_int (n) : an_false ();
+    return AN_OK;
+  }
+  case 223: /* sock-close (sd) */
+  {
+    int32_t rc;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    rc = os_sock_close (an_int_val (a));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = an_bool (rc == AN_VOS_OK);
     return AN_OK;
   }
   case 30: /* get-board-id */

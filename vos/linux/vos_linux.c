@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* VOS for Linux userland (CI, development).  Uses libc. */
+#define _POSIX_C_SOURCE 200809L
 #include "../vos.h"
 
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -190,5 +197,282 @@ int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
   if (timeout_ms > 0u)
     (void)os_sleep_us (timeout_ms * 1000u);
   return 0;
+}
+
+#define AN_LINUX_MAX_FILES 16
+#define AN_LINUX_MAX_SOCKS 16
+
+static int linux_files[AN_LINUX_MAX_FILES];
+static bool linux_file_used[AN_LINUX_MAX_FILES];
+static int linux_socks[AN_LINUX_MAX_SOCKS];
+static bool linux_sock_used[AN_LINUX_MAX_SOCKS];
+
+static int alloc_file_slot (int real_fd)
+{
+  int i;
+  for (i = 0; i < AN_LINUX_MAX_FILES; i++)
+  {
+    if (!linux_file_used[i])
+    {
+      linux_file_used[i] = true;
+      linux_files[i] = real_fd;
+      return i;
+    }
+  }
+  return -1;
+}
+
+static int alloc_sock_slot (int real_fd)
+{
+  int i;
+  for (i = 0; i < AN_LINUX_MAX_SOCKS; i++)
+  {
+    if (!linux_sock_used[i])
+    {
+      linux_sock_used[i] = true;
+      linux_socks[i] = real_fd;
+      return i;
+    }
+  }
+  return -1;
+}
+
+int32_t os_file_open (const char *path, uint32_t mode)
+{
+  int flags;
+  int real_fd, slot;
+
+  if (!path || path[0] == '\0')
+    return AN_VOS_EINVAL;
+  if (mode == AN_FILE_READ)
+    flags = O_RDONLY;
+  else if (mode == AN_FILE_WRITE)
+    flags = O_WRONLY | O_CREAT | O_TRUNC;
+  else if (mode == AN_FILE_APPEND)
+    flags = O_WRONLY | O_CREAT | O_APPEND;
+  else
+    return AN_VOS_EINVAL;
+
+  real_fd = open (path, flags, 0644);
+  if (real_fd < 0)
+    return AN_VOS_EIO;
+  slot = alloc_file_slot (real_fd);
+  if (slot < 0)
+  {
+    (void)close (real_fd);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_file_close (int32_t fd)
+{
+  if (fd < 0 || fd >= AN_LINUX_MAX_FILES || !linux_file_used[fd])
+    return AN_VOS_EINVAL;
+  (void)close (linux_files[fd]);
+  linux_files[fd] = -1;
+  linux_file_used[fd] = false;
+  return AN_VOS_OK;
+}
+
+int32_t os_file_read (int32_t fd, uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (fd < 0 || fd >= AN_LINUX_MAX_FILES || !linux_file_used[fd] || !buf)
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  if (len > (size_t)INT32_MAX)
+    len = (size_t)INT32_MAX;
+  n = read (linux_files[fd], buf, len);
+  if (n < 0)
+    return AN_VOS_EIO;
+  return (int32_t)n;
+}
+
+int32_t os_file_write (int32_t fd, const uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (fd < 0 || fd >= AN_LINUX_MAX_FILES || !linux_file_used[fd])
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  if (len > (size_t)INT32_MAX)
+    len = (size_t)INT32_MAX;
+  n = write (linux_files[fd], buf, len);
+  if (n < 0)
+    return AN_VOS_EIO;
+  return (int32_t)n;
+}
+
+int32_t os_file_exists (const char *path)
+{
+  if (!path || path[0] == '\0')
+    return 0;
+  return (access (path, F_OK) == 0) ? 1 : 0;
+}
+
+int32_t os_file_delete (const char *path)
+{
+  if (!path || path[0] == '\0')
+    return AN_VOS_EINVAL;
+  return (unlink (path) == 0) ? AN_VOS_OK : AN_VOS_ENOENT;
+}
+
+int32_t os_sock_connect (const char *host, uint16_t port)
+{
+  struct addrinfo hints, *res = NULL, *it;
+  char port_str[16];
+  int s = -1, slot;
+
+  if (!host || host[0] == '\0')
+    return AN_VOS_EINVAL;
+
+  memset (&hints, 0, sizeof (hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  (void)snprintf (port_str, sizeof (port_str), "%u", (unsigned int)port);
+
+  if (getaddrinfo (host, port_str, &hints, &res) != 0)
+    return AN_VOS_EIO;
+
+  for (it = res; it != NULL; it = it->ai_next)
+  {
+    s = socket (it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (s < 0)
+      continue;
+    if (connect (s, it->ai_addr, it->ai_addrlen) == 0)
+      break;
+    (void)close (s);
+    s = -1;
+  }
+  freeaddrinfo (res);
+
+  if (s < 0)
+    return AN_VOS_EIO;
+  slot = alloc_sock_slot (s);
+  if (slot < 0)
+  {
+    (void)close (s);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_listen (uint16_t port, uint32_t backlog)
+{
+  struct sockaddr_in sin;
+  int s, opt = 1, slot;
+
+  s = socket (AF_INET, SOCK_STREAM, 0);
+  if (s < 0)
+    return AN_VOS_EIO;
+  (void)setsockopt (s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof (opt));
+
+  memset (&sin, 0, sizeof (sin));
+  sin.sin_family = AF_INET;
+  sin.sin_addr.s_addr = htonl (INADDR_ANY);
+  sin.sin_port = htons (port);
+
+  if (bind (s, (struct sockaddr *)&sin, sizeof (sin)) != 0
+      || listen (s, (backlog == 0u) ? 4 : (int)backlog) != 0)
+  {
+    (void)close (s);
+    return AN_VOS_EIO;
+  }
+  slot = alloc_sock_slot (s);
+  if (slot < 0)
+  {
+    (void)close (s);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
+{
+  struct pollfd pfd;
+  int pr, cs, slot;
+
+  if (listen_sd < 0 || listen_sd >= AN_LINUX_MAX_SOCKS
+      || !linux_sock_used[listen_sd])
+    return AN_VOS_EINVAL;
+
+  pfd.fd = linux_socks[listen_sd];
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  pr = poll (&pfd, 1, (timeout_ms == UINT32_MAX) ? -1 : (int)timeout_ms);
+  if (pr == 0)
+    return AN_VOS_ETIMEDOUT;
+  if (pr < 0)
+    return AN_VOS_EIO;
+
+  cs = accept (linux_socks[listen_sd], NULL, NULL);
+  if (cs < 0)
+    return AN_VOS_EIO;
+  slot = alloc_sock_slot (cs);
+  if (slot < 0)
+  {
+    (void)close (cs);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
+{
+  struct pollfd pfd;
+  int pr;
+  ssize_t n;
+
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd] || !buf)
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+
+  pfd.fd = linux_socks[sd];
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  pr = poll (&pfd, 1, (timeout_ms == UINT32_MAX) ? -1 : (int)timeout_ms);
+  if (pr == 0)
+    return AN_VOS_ETIMEDOUT;
+  if (pr < 0)
+    return AN_VOS_EIO;
+
+  if (len > (size_t)INT32_MAX)
+    len = (size_t)INT32_MAX;
+  n = recv (linux_socks[sd], buf, len, 0);
+  if (n < 0)
+    return AN_VOS_EIO;
+  return (int32_t)n;
+}
+
+int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  if (len > (size_t)INT32_MAX)
+    len = (size_t)INT32_MAX;
+  n = send (linux_socks[sd], buf, len, MSG_NOSIGNAL);
+  if (n < 0)
+    return AN_VOS_EIO;
+  return (int32_t)n;
+}
+
+int32_t os_sock_close (int32_t sd)
+{
+  if (sd < 0 || sd >= AN_LINUX_MAX_SOCKS || !linux_sock_used[sd])
+    return AN_VOS_EINVAL;
+  (void)close (linux_socks[sd]);
+  linux_socks[sd] = -1;
+  linux_sock_used[sd] = false;
+  return AN_VOS_OK;
 }
 #endif

@@ -133,4 +133,77 @@ int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
   (void)timeout_ms;
   return 0;
 }
+int32_t os_file_open (const char *path, uint32_t mode)
+{
+  (void)path;
+  (void)mode;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_close (int32_t fd)
+{
+  (void)fd;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_read (int32_t fd, uint8_t *buf, size_t len)
+{
+  (void)fd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_write (int32_t fd, const uint8_t *buf, size_t len)
+{
+  (void)fd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_exists (const char *path)
+{
+  (void)path;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_delete (const char *path)
+{
+  (void)path;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_connect (const char *host, uint16_t port)
+{
+  (void)host;
+  (void)port;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_listen (uint16_t port, uint32_t backlog)
+{
+  (void)port;
+  (void)backlog;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
+{
+  (void)listen_sd;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
+{
+  (void)sd;
+  (void)buf;
+  (void)len;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
+{
+  (void)sd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_close (int32_t sd)
+{
+  (void)sd;
+  return AN_VOS_ENOTSUP;
+}
 #endif

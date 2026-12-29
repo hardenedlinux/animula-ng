@@ -23,6 +23,12 @@
 #include <zephyr/drivers/spi.h>
 #endif
 #include <zephyr/drivers/uart.h>
+#if defined(CONFIG_FILE_SYSTEM)
+#include <zephyr/fs/fs.h>
+#endif
+#if defined(CONFIG_NET_SOCKETS)
+#include <zephyr/net/socket.h>
+#endif
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
@@ -624,3 +630,330 @@ int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
     *edge_out = ev.edge;
   return 1;
 }
+
+/* --------------------------------------------------------------------------
+ * File I/O (CONFIG_FILE_SYSTEM / FatFs).
+ * -------------------------------------------------------------------------- */
+#if defined(CONFIG_FILE_SYSTEM)
+#define AN_ZEP_MAX_FILES 4
+static struct fs_file_t zephyr_files[AN_ZEP_MAX_FILES];
+static bool zephyr_file_used[AN_ZEP_MAX_FILES];
+
+int32_t os_file_open (const char *path, uint32_t mode)
+{
+  fs_mode_t flags;
+  int i, slot = -1;
+
+  if (!path || path[0] == '\0')
+    return AN_VOS_EINVAL;
+  if (mode == AN_FILE_READ)
+    flags = FS_O_READ;
+  else if (mode == AN_FILE_WRITE)
+    flags = FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC;
+  else if (mode == AN_FILE_APPEND)
+    flags = FS_O_CREATE | FS_O_WRITE | FS_O_APPEND;
+  else
+    return AN_VOS_EINVAL;
+
+  for (i = 0; i < AN_ZEP_MAX_FILES; i++)
+  {
+    if (!zephyr_file_used[i])
+    {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0)
+    return AN_VOS_ENOMEM;
+
+  fs_file_t_init (&zephyr_files[slot]);
+  if (fs_open (&zephyr_files[slot], path, flags) != 0)
+    return AN_VOS_EIO;
+  zephyr_file_used[slot] = true;
+  return slot;
+}
+
+int32_t os_file_close (int32_t fd)
+{
+  if (fd < 0 || fd >= AN_ZEP_MAX_FILES || !zephyr_file_used[fd])
+    return AN_VOS_EINVAL;
+  (void)fs_close (&zephyr_files[fd]);
+  zephyr_file_used[fd] = false;
+  return AN_VOS_OK;
+}
+
+int32_t os_file_read (int32_t fd, uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (fd < 0 || fd >= AN_ZEP_MAX_FILES || !zephyr_file_used[fd] || !buf)
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  n = fs_read (&zephyr_files[fd], buf, len);
+  return (n < 0) ? AN_VOS_EIO : (int32_t)n;
+}
+
+int32_t os_file_write (int32_t fd, const uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (fd < 0 || fd >= AN_ZEP_MAX_FILES || !zephyr_file_used[fd])
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  n = fs_write (&zephyr_files[fd], buf, len);
+  return (n < 0) ? AN_VOS_EIO : (int32_t)n;
+}
+
+int32_t os_file_exists (const char *path)
+{
+  struct fs_dirent entry;
+  if (!path || path[0] == '\0')
+    return 0;
+  return (fs_stat (path, &entry) == 0) ? 1 : 0;
+}
+
+int32_t os_file_delete (const char *path)
+{
+  if (!path || path[0] == '\0')
+    return AN_VOS_EINVAL;
+  return (fs_unlink (path) == 0) ? AN_VOS_OK : AN_VOS_ENOENT;
+}
+#else
+int32_t os_file_open (const char *path, uint32_t mode)
+{
+  (void)path;
+  (void)mode;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_close (int32_t fd)
+{
+  (void)fd;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_read (int32_t fd, uint8_t *buf, size_t len)
+{
+  (void)fd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_write (int32_t fd, const uint8_t *buf, size_t len)
+{
+  (void)fd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_exists (const char *path)
+{
+  (void)path;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_file_delete (const char *path)
+{
+  (void)path;
+  return AN_VOS_ENOTSUP;
+}
+#endif
+
+/* --------------------------------------------------------------------------
+ * TCP sockets (CONFIG_NET_SOCKETS; zero footprint when disabled).
+ * -------------------------------------------------------------------------- */
+#if defined(CONFIG_NET_SOCKETS)
+#define AN_ZEP_MAX_SOCKS 8
+static int zephyr_socks[AN_ZEP_MAX_SOCKS];
+static bool zephyr_sock_used[AN_ZEP_MAX_SOCKS];
+
+static int z_alloc_sock_slot (int real_fd)
+{
+  int i;
+  for (i = 0; i < AN_ZEP_MAX_SOCKS; i++)
+  {
+    if (!zephyr_sock_used[i])
+    {
+      zephyr_sock_used[i] = true;
+      zephyr_socks[i] = real_fd;
+      return i;
+    }
+  }
+  return -1;
+}
+
+int32_t os_sock_connect (const char *host, uint16_t port)
+{
+  struct zsock_addrinfo hints, *res = NULL, *it;
+  char port_str[16];
+  int s = -1, slot;
+
+  if (!host || host[0] == '\0')
+    return AN_VOS_EINVAL;
+  memset (&hints, 0, sizeof (hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  (void)snprintk (port_str, sizeof (port_str), "%u", (unsigned int)port);
+  if (zsock_getaddrinfo (host, port_str, &hints, &res) != 0)
+    return AN_VOS_EIO;
+  for (it = res; it != NULL; it = it->ai_next)
+  {
+    s = zsock_socket (it->ai_family, it->ai_socktype, it->ai_protocol);
+    if (s < 0)
+      continue;
+    if (zsock_connect (s, it->ai_addr, it->ai_addrlen) == 0)
+      break;
+    (void)zsock_close (s);
+    s = -1;
+  }
+  zsock_freeaddrinfo (res);
+  if (s < 0)
+    return AN_VOS_EIO;
+  slot = z_alloc_sock_slot (s);
+  if (slot < 0)
+  {
+    (void)zsock_close (s);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_listen (uint16_t port, uint32_t backlog)
+{
+  struct sockaddr_in sin;
+  int s, opt = 1, slot;
+
+  s = zsock_socket (AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (s < 0)
+    return AN_VOS_EIO;
+  (void)zsock_setsockopt (s, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof (opt));
+  memset (&sin, 0, sizeof (sin));
+  sin.sin_family = AF_INET;
+  sin.sin_addr.s_addr = htonl (INADDR_ANY);
+  sin.sin_port = htons (port);
+  if (zsock_bind (s, (struct sockaddr *)&sin, sizeof (sin)) != 0
+      || zsock_listen (s, (backlog == 0u) ? 4 : (int)backlog) != 0)
+  {
+    (void)zsock_close (s);
+    return AN_VOS_EIO;
+  }
+  slot = z_alloc_sock_slot (s);
+  if (slot < 0)
+  {
+    (void)zsock_close (s);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
+{
+  struct zsock_pollfd pfd;
+  int pr, cs, slot;
+
+  if (listen_sd < 0 || listen_sd >= AN_ZEP_MAX_SOCKS
+      || !zephyr_sock_used[listen_sd])
+    return AN_VOS_EINVAL;
+  pfd.fd = zephyr_socks[listen_sd];
+  pfd.events = ZSOCK_POLLIN;
+  pfd.revents = 0;
+  pr = zsock_poll (&pfd, 1, (timeout_ms == UINT32_MAX) ? -1 : (int)timeout_ms);
+  if (pr == 0)
+    return AN_VOS_ETIMEDOUT;
+  if (pr < 0)
+    return AN_VOS_EIO;
+  cs = zsock_accept (zephyr_socks[listen_sd], NULL, NULL);
+  if (cs < 0)
+    return AN_VOS_EIO;
+  slot = z_alloc_sock_slot (cs);
+  if (slot < 0)
+  {
+    (void)zsock_close (cs);
+    return AN_VOS_ENOMEM;
+  }
+  return slot;
+}
+
+int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
+{
+  struct zsock_pollfd pfd;
+  int pr;
+  ssize_t n;
+
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd] || !buf)
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  pfd.fd = zephyr_socks[sd];
+  pfd.events = ZSOCK_POLLIN;
+  pfd.revents = 0;
+  pr = zsock_poll (&pfd, 1, (timeout_ms == UINT32_MAX) ? -1 : (int)timeout_ms);
+  if (pr == 0)
+    return AN_VOS_ETIMEDOUT;
+  if (pr < 0)
+    return AN_VOS_EIO;
+  n = zsock_recv (zephyr_socks[sd], buf, len, 0);
+  return (n < 0) ? AN_VOS_EIO : (int32_t)n;
+}
+
+int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
+{
+  ssize_t n;
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd])
+    return AN_VOS_EINVAL;
+  if (len == 0u)
+    return 0;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  n = zsock_send (zephyr_socks[sd], buf, len, 0);
+  return (n < 0) ? AN_VOS_EIO : (int32_t)n;
+}
+
+int32_t os_sock_close (int32_t sd)
+{
+  if (sd < 0 || sd >= AN_ZEP_MAX_SOCKS || !zephyr_sock_used[sd])
+    return AN_VOS_EINVAL;
+  (void)zsock_close (zephyr_socks[sd]);
+  zephyr_socks[sd] = -1;
+  zephyr_sock_used[sd] = false;
+  return AN_VOS_OK;
+}
+#else
+int32_t os_sock_connect (const char *host, uint16_t port)
+{
+  (void)host;
+  (void)port;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_listen (uint16_t port, uint32_t backlog)
+{
+  (void)port;
+  (void)backlog;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms)
+{
+  (void)listen_sd;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len, uint32_t timeout_ms)
+{
+  (void)sd;
+  (void)buf;
+  (void)len;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len)
+{
+  (void)sd;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_sock_close (int32_t sd)
+{
+  (void)sd;
+  return AN_VOS_ENOTSUP;
+}
+#endif

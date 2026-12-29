@@ -98,6 +98,28 @@ int32_t os_irq_watch (uint32_t pin, uint32_t flags, uint32_t target_pid);
  * Returns 1 if an event was written, 0 on timeout/empty, or negative err. */
 int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
                       uint32_t timeout_ms);
+
+/* File I/O modes for os_file_open / %file-open. */
+#define AN_FILE_READ 0u
+#define AN_FILE_WRITE 1u
+#define AN_FILE_APPEND 2u
+
+int32_t os_file_open (const char *path, uint32_t mode);
+int32_t os_file_close (int32_t fd);
+int32_t os_file_read (int32_t fd, uint8_t *buf, size_t len);
+int32_t os_file_write (int32_t fd, const uint8_t *buf, size_t len);
+int32_t os_file_exists (const char *path);
+int32_t os_file_delete (const char *path);
+
+/* TCP socket hooks (flat descriptor indices; return negative an_vos_err on
+ * failure or AN_VOS_ENOTSUP when sockets are not built in). */
+int32_t os_sock_connect (const char *host, uint16_t port);
+int32_t os_sock_listen (uint16_t port, uint32_t backlog);
+int32_t os_sock_accept (int32_t listen_sd, uint32_t timeout_ms);
+int32_t os_sock_recv (int32_t sd, uint8_t *buf, size_t len,
+                      uint32_t timeout_ms);
+int32_t os_sock_send (int32_t sd, const uint8_t *buf, size_t len);
+int32_t os_sock_close (int32_t sd);
 #endif
 
 #endif /* ANIMULA_VOS_H */
