@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [master, feat/vos-zephyr-alonzo]
+  pull_request:
+    branches: [master]
+
+jobs:
+  linux-vos:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize sonicboom-lite submodule
+        run: git submodule update --init --depth 1 sonicboom-lite
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq -y install build-essential clang guile-3.0 guile-3.0-dev autoconf texinfo
+
+      - name: Run animula-ng test suite (Linux VOS + boom-um + obg-ng)
+        run: make -j"$(nproc)" test
+
+      - name: Run ASan suite
+        run: make -j"$(nproc)" asan
+
+      - name: Run UBSan suite
+        run: make -j"$(nproc)" ubsan
+
+      - name: Run upstream laco test suite (mas + obg-ng)
+        run: |
+          git clone --depth 1 https://github.com/hardenedlinux/laco.git /tmp/laco
+          cd /tmp/laco
+          ./configure
+          make -j"$(nproc)"
+          ANIMULA_VM_PATH="$GITHUB_WORKSPACE/build/linux" make check
+          ANIMULA_VM="$GITHUB_WORKSPACE/build/linux/animula-vm" make check-r7rs
+          ANIMULA_VM_PATH="$GITHUB_WORKSPACE/build/linux-obg" make check
+          ANIMULA_VM="$GITHUB_WORKSPACE/build/linux-obg/animula-vm" make check-r7rs
