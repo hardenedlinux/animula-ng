@@ -120,6 +120,8 @@ static void scan_children (an_vm *vm, uint32_t ref);
 static void rem_record (an_vm *vm, uint32_t parent);
 static void obg_barrier_edge (an_vm *vm, uint32_t parent, uint32_t child);
 static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words);
+static void shade_scratch_long_refs (an_vm *vm, uint32_t root_ref,
+                                     uint32_t q[AN_SCRATCH_PROMOTE_CAP]);
 static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st);
 static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st);
 
@@ -207,6 +209,7 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->scratch_top = long_words;
   vm->scratch_peak_words = 0u;
   vm->scratch_oom_count = 0u;
+  vm->promote_root = 0u;
   vm->scratch_active = false;
   vm->nroots = 0u;
 
@@ -247,9 +250,9 @@ void an_heap_mark_perm (an_vm *vm, uint32_t ref)
   {
     /* Preserve any existing GEN1 children across future Minor/active GC. */
     rem_record (vm, ref);
-    if (vm->gc_phase == AN_GC_MARK)
-      scan_children (vm, ref);
   }
+  if (vm->gc_phase == AN_GC_MARK)
+    scan_children (vm, ref);
 }
 
 an_obj an_heap_get (const an_vm *vm, uint32_t ref, uint32_t w)
@@ -541,6 +544,30 @@ static void shade_roots (an_vm *vm)
     shade_obj (vm, vm->roots[i]);
   if (vm->clo != 0u)
     shade_ref (vm, vm->clo);
+  if (vm->promote_root != 0u && vm->gc_phase == AN_GC_MARK)
+  {
+    uint32_t pq[AN_SCRATCH_PROMOTE_CAP];
+    an_memset (pq, 0, sizeof (pq));
+    shade_scratch_long_refs (vm, vm->promote_root, pq);
+  }
+  if (vm->gc_major)
+  {
+    /* Unrooted PERM objects survive sweep unconditionally, so Major GC must
+     * scan their children (rem_set is cleared at Major GC start). */
+    uint32_t r = 1u;
+    uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+    /*@ loop variant lim - r; */
+    while (r < lim)
+    {
+      uint32_t h = vm->heap[r];
+      uint32_t sz = HDR_SIZE (h);
+      if (HDR_GEN (h) == AN_GEN_PERM)
+        scan_children (vm, r);
+      if (sz >= lim - r)
+        break;
+      r += sz + 1u;
+    }
+  }
 #if !defined(AN_KERNEL)
   {
     uint32_t a, m;
@@ -1526,14 +1553,28 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
   an_memset (map_src, 0, sizeof (map_src));
   an_memset (map_dst, 0, sizeof (map_dst));
   an_memset (q, 0, sizeof (q));
-  shade_scratch_long_refs (vm, root_ref, q);
+  if (vm->gc_phase == AN_GC_SWEEP)
+  {
+    /* Protect any WHITE long-heap objects ahead of sweep_cur that are still
+     * reachable only via not-yet-copied scratch nodes. */
+    vm->gc_phase = AN_GC_MARK;
+    shade_scratch_long_refs (vm, root_ref, q);
+    drain_mark_all (vm);
+    vm->gc_phase = AN_GC_SWEEP;
+  }
+  else
+  {
+    shade_scratch_long_refs (vm, root_ref, q);
+  }
   an_memset (q, 0, sizeof (q));
+  vm->promote_root = root_ref;
   vm->scratch_active = false;
 
   root_dst
     = copy_scratch_node (vm, root_ref, map_src, map_dst, &nmap, q, &qtail, st);
   if (*st != AN_OK || root_dst == 0u)
   {
+    vm->promote_root = 0u;
     vm->scratch_active = saved_active;
     return 0u;
   }
@@ -1541,6 +1582,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
   /* Protect promoted root across any GC triggered while promoting children. */
   if (!an_push_root (vm, an_mk (AN_T_VECTOR, 0u, root_dst)))
   {
+    vm->promote_root = 0u;
     vm->scratch_active = saved_active;
     *st = AN_E_HEAP;
     return 0u;
@@ -1588,6 +1630,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         if (*st != AN_OK)
         {
           an_pop_roots (vm, 1u);
+          vm->promote_root = 0u;
           vm->scratch_active = saved_active;
           return 0u;
         }
@@ -1617,6 +1660,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
           if (*st != AN_OK)
           {
             an_pop_roots (vm, 1u);
+            vm->promote_root = 0u;
             vm->scratch_active = saved_active;
             return 0u;
           }
@@ -1652,6 +1696,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
         if (*st != AN_OK)
         {
           an_pop_roots (vm, 1u);
+          vm->promote_root = 0u;
           vm->scratch_active = saved_active;
           return 0u;
         }
@@ -1663,6 +1708,7 @@ static uint32_t promote_ref (an_vm *vm, uint32_t root_ref, an_status *st)
   }
 
   an_pop_roots (vm, 1u);
+  vm->promote_root = 0u;
   vm->scratch_active = saved_active;
   return root_dst;
 }

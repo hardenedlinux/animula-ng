@@ -470,6 +470,7 @@ typedef struct an_vm
   uint32_t gc_rebalance_count;
   uint32_t scratch_peak_words;
   uint32_t scratch_oom_count;
+  uint32_t promote_root;
   uint32_t rem_count;
   uint32_t rem_set[AN_GC_REM_CAP];
 #else
