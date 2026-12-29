@@ -999,6 +999,17 @@ bool an_prim_implemented (uint16_t pn)
   case 221: /* sock-recv */
   case 222: /* sock-send */
   case 223: /* sock-close */
+  case 224: /* pwm-set! */
+  case 225: /* adc-read */
+  case 226: /* uart-write! */
+  case 227: /* uart-read */
+  case 228: /* wdt-init! */
+  case 229: /* wdt-feed! */
+  case 230: /* wifi-connect! */
+  case 231: /* wifi-disconnect! */
+  case 232: /* wifi-status */
+  case 233: /* link-send! */
+  case 234: /* link-recv */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -1792,6 +1803,51 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     if (rc == AN_VOS_ENOTSUP)
       return AN_E_UNSUPPORTED;
     *out = (rc >= 0) ? an_int (rc) : an_false ();
+    return AN_OK;
+  }
+  case 233: /* link-send! (data) */
+  {
+    uint8_t buf[AN_LINK_MAX_PAYLOAD];
+    uint32_t len, i;
+    int32_t n;
+    if (!is_str (a) && !is_bv (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    if (len > (uint32_t)sizeof (buf))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      buf[i] = an_seq_byte (vm, a, i);
+    n = os_link_send (buf, len);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    *out = (n >= 0) ? an_int (n) : an_false ();
+    return AN_OK;
+  }
+  case 234: /* link-recv (timeout-ms) */
+  {
+    uint8_t buf[AN_LINK_MAX_PAYLOAD];
+    uint32_t to_ms, i;
+    int32_t n;
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    to_ms = (an_int_val (a) < 0) ? UINT32_MAX : (uint32_t)an_int_val (a);
+    n = os_link_recv (buf, sizeof (buf), to_ms);
+    if (n == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (n == AN_VOS_ETIMEDOUT)
+      n = 0;
+    if (n < 0)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    st = an_charge (vm, (uint32_t)n);
+    if (st == AN_OK)
+      st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < (uint32_t)n; i++)
+      an_heap_set_byte (vm, out->v, i, buf[i]);
     return AN_OK;
   }
   case 30: /* get-board-id */

@@ -138,6 +138,12 @@ int32_t os_wifi_connect (const char *ssid, const char *pass,
                          uint32_t timeout_ms);
 int32_t os_wifi_disconnect (void);
 int32_t os_wifi_status (void);
+
+/* Multiplexed app-data link channel (e.g. Alonzo BLE/USB FT_PUBSUB 0x20,
+ * or bounded in-process loopback queue on Linux CI). */
+#define AN_LINK_MAX_PAYLOAD 240u
+int32_t os_link_send (const uint8_t *buf, size_t len);
+int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms);
 #endif
 
 #endif /* ANIMULA_VOS_H */

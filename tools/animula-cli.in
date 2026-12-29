@@ -25,6 +25,7 @@
 (define FT-XFER-DATA #x11)
 (define FT-XFER-END #x12)
 (define FT-XFER-ABORT #x13)
+(define FT-PUBSUB #x20)
 (define FT-ACK #x80)
 (define FT-NAK #x81)
 

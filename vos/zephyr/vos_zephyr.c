@@ -1198,3 +1198,64 @@ int32_t os_wifi_status (void)
   return AN_VOS_ENOTSUP;
 #endif
 }
+
+/* --------------------------------------------------------------------------
+ * Multiplexed app-data link channel (e.g. Alonzo FT_PUBSUB 0x20).
+ * -------------------------------------------------------------------------- */
+#define AN_ZEP_LINK_Q_CAP 8u
+typedef struct
+{
+  uint16_t len;
+  uint8_t data[AN_LINK_MAX_PAYLOAD];
+} an_zep_link_msg_t;
+
+K_MSGQ_DEFINE (an_link_rx_msgq, sizeof (an_zep_link_msg_t), AN_ZEP_LINK_Q_CAP,
+               4);
+static int32_t (*an_link_tx_cb) (const uint8_t *buf, size_t len);
+
+void vos_zephyr_set_link_tx_hook (int32_t (*cb) (const uint8_t *buf,
+                                                 size_t len))
+{
+  an_link_tx_cb = cb;
+}
+
+int32_t vos_zephyr_link_rx_push (const uint8_t *buf, size_t len)
+{
+  an_zep_link_msg_t msg;
+  if ((len > 0u && !buf) || len > AN_LINK_MAX_PAYLOAD)
+    return AN_VOS_EINVAL;
+  msg.len = (uint16_t)len;
+  if (len > 0u)
+    memcpy (msg.data, buf, len);
+  return (k_msgq_put (&an_link_rx_msgq, &msg, K_NO_WAIT) == 0) ? AN_VOS_OK
+                                                               : AN_VOS_ENOMEM;
+}
+
+int32_t os_link_send (const uint8_t *buf, size_t len)
+{
+  if ((len > 0u && !buf) || len > AN_LINK_MAX_PAYLOAD)
+    return AN_VOS_EINVAL;
+  if (!an_link_tx_cb)
+    return AN_VOS_ENOTSUP;
+  return an_link_tx_cb (buf, len);
+}
+
+int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+  an_zep_link_msg_t msg;
+  k_timeout_t to;
+  int rc;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  to = (timeout_ms == UINT32_MAX) ? K_FOREVER
+       : (timeout_ms == 0u)       ? K_NO_WAIT
+                                  : K_MSEC (timeout_ms);
+  rc = k_msgq_get (&an_link_rx_msgq, &msg, to);
+  if (rc != 0)
+    return AN_VOS_ETIMEDOUT;
+  if ((size_t)msg.len > cap)
+    return AN_VOS_ENOMEM;
+  if (msg.len > 0u)
+    memcpy (buf, msg.data, msg.len);
+  return (int32_t)msg.len;
+}

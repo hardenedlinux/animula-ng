@@ -259,4 +259,17 @@ int32_t os_wifi_status (void)
 {
   return AN_VOS_ENOTSUP;
 }
+int32_t os_link_send (const uint8_t *buf, size_t len)
+{
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+  (void)buf;
+  (void)cap;
+  (void)timeout_ms;
+  return AN_VOS_ENOTSUP;
+}
 #endif

@@ -537,4 +537,49 @@ int32_t os_wifi_status (void)
 {
   return AN_VOS_ENOTSUP;
 }
+
+/* Bounded 8-slot in-process loopback queue for app link frames (CI). */
+#define AN_LINUX_LINK_Q_CAP 8u
+typedef struct
+{
+  uint16_t len;
+  uint8_t data[AN_LINK_MAX_PAYLOAD];
+} an_linux_link_msg_t;
+
+static an_linux_link_msg_t linux_link_q[AN_LINUX_LINK_Q_CAP];
+static uint32_t linux_link_head;
+static uint32_t linux_link_tail;
+static uint32_t linux_link_count;
+
+int32_t os_link_send (const uint8_t *buf, size_t len)
+{
+  if ((len > 0u && !buf) || len > AN_LINK_MAX_PAYLOAD)
+    return AN_VOS_EINVAL;
+  if (linux_link_count >= AN_LINUX_LINK_Q_CAP)
+    return AN_VOS_ENOMEM;
+  linux_link_q[linux_link_tail].len = (uint16_t)len;
+  if (len > 0u)
+    memcpy (linux_link_q[linux_link_tail].data, buf, len);
+  linux_link_tail = (linux_link_tail + 1u) % AN_LINUX_LINK_Q_CAP;
+  linux_link_count++;
+  return (int32_t)len;
+}
+
+int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+  uint16_t n;
+  (void)timeout_ms;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  if (linux_link_count == 0u)
+    return AN_VOS_ETIMEDOUT;
+  n = linux_link_q[linux_link_head].len;
+  if ((size_t)n > cap)
+    return AN_VOS_ENOMEM;
+  if (n > 0u)
+    memcpy (buf, linux_link_q[linux_link_head].data, n);
+  linux_link_head = (linux_link_head + 1u) % AN_LINUX_LINK_Q_CAP;
+  linux_link_count--;
+  return (int32_t)n;
+}
 #endif

@@ -1377,6 +1377,9 @@ static void handle_frame (link_state_t *ls)
       xfer_cleanup (true);
     link_send_ack (ls, f->seq, true, XFER_OK);
     break;
+  case ALONZO_FT_PUBSUB:
+    (void)vos_zephyr_link_rx_push (f->payload, f->len);
+    break;
   default:
     link_send_ack (ls, f->seq, false, XFER_ERR_ARG);
     break;
@@ -1531,6 +1534,15 @@ static an_status run_boot_program (void)
   return st;
 }
 
+static int32_t alonzo_link_tx_cb (const uint8_t *buf, size_t len)
+{
+  link_state_t *ls = g_ble_connected ? &g_links[LINK_BLE] : &g_links[LINK_USB];
+  if (len > ALONZO_FRAME_MAX_PAYLOAD)
+    return AN_VOS_EINVAL;
+  link_send_frame (ls, ALONZO_FT_PUBSUB, ls->tx_seq++, buf, (uint16_t)len);
+  return (int32_t)len;
+}
+
 int main (void)
 {
   an_status st;
@@ -1544,6 +1556,7 @@ int main (void)
 
   board_io_init ();
   vos_zephyr_set_led_hook (on_vm_led_write);
+  vos_zephyr_set_link_tx_hook (alonzo_link_tx_cb);
   /* Instant green LED feedback during USB enumeration (zero timer IRQ load). */
   if (gpio_is_ready_dt (&led_green))
     (void)gpio_pin_set_dt (&led_green, 1);

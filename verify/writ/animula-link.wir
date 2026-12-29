@@ -407,4 +407,47 @@
     (params (d (Ref BleNode)))
     (ensures (not (. d connected)))
     (body
-      (set! (. d connected) false))))
+      (set! (. d connected) false)))
+
+  ;; Bounded multiplexed app-data queue (FT_PUBSUB 0x20), orthogonal to XFER.
+  (entity LinkAppQueue
+    (field q-count (Int :min 0 :max 8))
+    (field last-len (Int :min 0 :max 240)))
+
+  (invariant app-queue-bounded
+    (forall ((q LinkAppQueue))
+      (<= (. q q-count) 8)))
+
+  (invariant app-queue-len-bounded
+    (forall ((q LinkAppQueue))
+      (<= (. q last-len) 240)))
+
+  (action pubsub-init-queue
+    (returns (Ref LinkAppQueue))
+    (ensures (and (= (. result q-count) 0) (= (. result last-len) 0)))
+    (body
+      (let ((q (new LinkAppQueue (q-count 0) (last-len 0))))
+        (return q))))
+
+  (action pubsub-rx-push
+    (params (q (Ref LinkAppQueue)) (len (Int :min 0 :max 240)))
+    (aborts queue-full)
+    (ensures (and (<= (. q q-count) 8) (= (. q last-len) len)))
+    (body
+      (when (>= (. q q-count) 8) (abort queue-full))
+      (set! (. q q-count) (+ (. q q-count) 1))
+      (set! (. q last-len) len)))
+
+  (action pubsub-rx-pop
+    (params (q (Ref LinkAppQueue)))
+    (aborts queue-empty)
+    (ensures (<= (. q q-count) 8))
+    (body
+      (when (= (. q q-count) 0) (abort queue-empty))
+      (set! (. q q-count) (- (. q q-count) 1))))
+
+  (action pubsub-tx-send
+    (params (q (Ref LinkAppQueue)) (len (Int :min 0 :max 240)))
+    (ensures (<= (. q last-len) 240))
+    (body
+      (set! (. q last-len) len))))

@@ -484,7 +484,11 @@
   (prim 231 wifi-disconnect! (arity 0) (full allow) (kernel reject)
         (note "(wifi-disconnect!): disconnect Wi-Fi STA; returns #t or #f"))
   (prim 232 wifi-status  (arity 0) (full allow) (kernel reject)
-        (note "(wifi-status): return 0=down, 1=connecting, 2=connected, or #f")))
+        (note "(wifi-status): return 0=down, 1=connecting, 2=connected, or #f"))
+  (prim 233 link-send!   (arity 1) (full check) (kernel reject)
+        (note "(link-send! data): send up to 240 bytes over the multiplexed app link channel; returns count or #f"))
+  (prim 234 link-recv    (arity 1) (full check) (kernel reject)
+        (note "(link-recv timeout-ms): receive next app link frame (up to 240 bytes); returns bytevector (#u8() on timeout) or #f")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).
