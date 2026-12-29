@@ -645,14 +645,24 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
     return st;
   }
 
+  static const uint32_t heap_sizes[]
+    = {ALONZO_VM_HEAP_BYTES, 24576u, 16384u, 12288u, 8192u};
+  size_t hi;
+
   cfg.stack_slots = ALONZO_VM_STACK_SLOTS;
-  cfg.heap_bytes = ALONZO_VM_HEAP_BYTES;
   cfg.scratch_bytes = 0u;
   cfg.depth_limit = ALONZO_VM_DEPTH_LIMIT;
   cfg.budget = 0u;
   cfg.tier = AN_TIER_FULL;
 
-  st = an_vm_init (&g_vm, &prog, &cfg);
+  st = AN_E_NOMEM;
+  for (hi = 0u; hi < sizeof (heap_sizes) / sizeof (heap_sizes[0]); hi++)
+  {
+    cfg.heap_bytes = heap_sizes[hi];
+    st = an_vm_init (&g_vm, &prog, &cfg);
+    if (st != AN_E_NOMEM)
+      break;
+  }
   if (st != AN_OK)
   {
     if (err_out && err_cap > 0u)
