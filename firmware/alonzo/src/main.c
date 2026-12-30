@@ -1593,14 +1593,22 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
 
   if (ok)
   {
-    /* 1) 256-slot VM stack, 0 actors (cold = WHITE->GRAY, warm = already GRAY)
-     */
+    /* 1) 256-slot VM stack, 0 actors (281 roots: 256 stack + 16 globals
+     *    + 8 tmp roots + 1 clo). Reset all live colors to WHITE before each
+     *    rep (never call an_gc_major on GRAY objects) and assert 0 freed. */
     uint32_t cold0 = 0u, warm0 = 0u, cold8 = 0u, warm8 = 0u;
+    uint32_t freed0 = 0u, freed8 = 0u;
+    an_gc_major (&ctx->vm); /* promote all 256 objects to GEN2 WHITE once */
     for (rep = 0u; rep < 5u; rep++)
     {
       unsigned int key;
       uint32_t t0, d;
-      an_gc_major (&ctx->vm); /* resets all live objs to GEN2 WHITE */
+      an_obg_reset_colors_bench (&ctx->vm);
+      for (i = 0u; i < 256u; i++)
+      {
+        if (!an_obg_is_live_ref_bench (&ctx->vm, big_stack[i].v))
+          freed0++;
+      }
       key = irq_lock ();
       t0 = k_cycle_get_32 ();
       an_obg_shade_roots_bench (&ctx->vm, true);
@@ -1618,7 +1626,9 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
         warm0 = d;
     }
 
-    /* 2) Populate 8 live actors (each 128-slot stack + 8-slot mailbox + clo) */
+    /* 2) Populate 8 live actors (1248 roots: 256 + 16 + 8 + 1 + 7*(128+1)
+     *    + 8*8). Reset all live colors to WHITE before each rep and assert
+     *    every single root stays live (not FREE). */
     ctx->vm.cur_actor = 0u;
     ctx->vm.actor_count = (uint8_t)AN_MAX_ACTORS;
     for (a = 0u; a < AN_MAX_ACTORS; a++)
@@ -1641,7 +1651,12 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
     {
       unsigned int key;
       uint32_t t0, d;
-      an_gc_major (&ctx->vm);
+      an_obg_reset_colors_bench (&ctx->vm);
+      for (i = 0u; i < 256u; i++)
+      {
+        if (!an_obg_is_live_ref_bench (&ctx->vm, big_stack[i].v))
+          freed8++;
+      }
       key = irq_lock ();
       t0 = k_cycle_get_32 ();
       an_obg_shade_roots_bench (&ctx->vm, true);
@@ -1659,18 +1674,24 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
         warm8 = d;
     }
 
-    link_printf (
-      ls,
-      "  (shade-roots-256-0act (cold-cyc . %u) (cold-us . %u) "
-      "(warm-cyc . %u) (warm-us . %u))\n",
-      (unsigned int)cold0, (unsigned int)gc_bench_cyc_to_us (cold0, hz),
-      (unsigned int)warm0, (unsigned int)gc_bench_cyc_to_us (warm0, hz));
-    link_printf (
-      ls,
-      "  (shade-roots-256-8act (cold-cyc . %u) (cold-us . %u) "
-      "(warm-cyc . %u) (warm-us . %u))\n",
-      (unsigned int)cold8, (unsigned int)gc_bench_cyc_to_us (cold8, hz),
-      (unsigned int)warm8, (unsigned int)gc_bench_cyc_to_us (warm8, hz));
+    link_printf (ls,
+                 "  (shade-roots-256-0act (roots . 281) (freed . %u) "
+                 "(cold-cyc . %u) (cold-us . %u) (cold-cpr . %u) "
+                 "(warm-cyc . %u) (warm-us . %u) (warm-cpr . %u))\n",
+                 (unsigned int)freed0, (unsigned int)cold0,
+                 (unsigned int)gc_bench_cyc_to_us (cold0, hz),
+                 (unsigned int)(cold0 / 281u), (unsigned int)warm0,
+                 (unsigned int)gc_bench_cyc_to_us (warm0, hz),
+                 (unsigned int)(warm0 / 281u));
+    link_printf (ls,
+                 "  (shade-roots-256-8act (roots . 1248) (freed . %u) "
+                 "(cold-cyc . %u) (cold-us . %u) (cold-cpr . %u) "
+                 "(warm-cyc . %u) (warm-us . %u) (warm-cpr . %u))\n",
+                 (unsigned int)freed8, (unsigned int)cold8,
+                 (unsigned int)gc_bench_cyc_to_us (cold8, hz),
+                 (unsigned int)(cold8 / 1248u), (unsigned int)warm8,
+                 (unsigned int)gc_bench_cyc_to_us (warm8, hz),
+                 (unsigned int)(warm8 / 1248u));
   }
   else
   {

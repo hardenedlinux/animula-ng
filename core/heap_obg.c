@@ -651,6 +651,36 @@ void an_obg_shade_roots_bench (an_vm *vm, bool major)
   shade_roots (vm);
 }
 
+void an_obg_reset_colors_bench (an_vm *vm)
+{
+  uint32_t r = 1u;
+  uint32_t lim;
+  if (vm->heap == NULL)
+    return;
+  lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  /*@ loop variant lim - r; */
+  while (r < lim)
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t sz = HDR_SIZE (h);
+    if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) != AN_COL_WHITE)
+      vm->heap[r] = SET_COLOR (h, AN_COL_WHITE);
+    if (sz >= lim - r)
+      break;
+    r += sz + 1u;
+  }
+  vm->mark_sp = 0u;
+  vm->mark_overflow = false;
+}
+
+bool an_obg_is_live_ref_bench (const an_vm *vm, uint32_t ref)
+{
+  if (vm->heap == NULL || ref == 0u || ref >= vm->long_end
+      || !valid_ref (vm, ref))
+    return false;
+  return HDR_GEN (vm->heap[ref]) != AN_GEN_FREE;
+}
+
 static void rem_compact_if_done (an_vm *vm)
 {
   if (vm->scan_obj == 0u && vm->rem_scan_end > 0u

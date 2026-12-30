@@ -48,8 +48,10 @@ an_status an_model_call (an_vm *vm, uint16_t pn, const an_obj *args,
 an_status an_display (an_vm *vm, an_obj o);
 
 #if defined(AN_GC_OBG)
-/* Benchmark helper: invoke shade_roots directly (probes off). */
+/* Benchmark helpers: invoke shade_roots directly (probes off). */
 void an_obg_shade_roots_bench (an_vm *vm, bool major);
+void an_obg_reset_colors_bench (an_vm *vm);
+bool an_obg_is_live_ref_bench (const an_vm *vm, uint32_t ref);
 #endif
 
 #endif
