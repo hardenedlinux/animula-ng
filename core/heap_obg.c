@@ -212,6 +212,8 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->promote_root = 0u;
   vm->rescan_cur = 0u;
   vm->perm_count = 0u;
+  vm->rem_scan_cur = 0u;
+  vm->rem_scan_end = 0u;
   vm->scratch_active = false;
   vm->nroots = 0u;
 
@@ -601,17 +603,21 @@ static void shade_roots (an_vm *vm)
 #endif
 }
 
-static void shade_rem_set (an_vm *vm)
+static uint32_t shade_rem_set_step (an_vm *vm, uint32_t budget)
 {
-  uint32_t n = vm->rem_count;
-  uint32_t i;
-  vm->rem_count = 0u;
-  if (n > AN_GC_REM_CAP)
-    n = AN_GC_REM_CAP;
-  /*@ loop variant n - i; */
-  for (i = 0u; i < n; i++)
+  uint32_t done = 0u;
+  /*@ loop variant budget - done; */
+  while (done < budget && vm->rem_scan_cur < vm->rem_scan_end)
   {
-    uint32_t p = vm->rem_set[i];
+    uint32_t idx = vm->rem_scan_cur++;
+    uint32_t p;
+    done++;
+    if (idx >= AN_GC_REM_CAP)
+    {
+      vm->rem_scan_cur = vm->rem_scan_end;
+      break;
+    }
+    p = vm->rem_set[idx];
     if (p != 0u && p < vm->long_end && valid_ref (vm, p))
     {
       uint32_t h = vm->heap[p];
@@ -620,6 +626,32 @@ static void shade_rem_set (an_vm *vm)
         scan_children (vm, p);
     }
   }
+  if (vm->rem_scan_end > 0u && vm->rem_scan_cur >= vm->rem_scan_end)
+  {
+    uint32_t end = vm->rem_scan_end;
+    uint32_t cnt
+      = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
+    uint32_t dst = 0u;
+    uint32_t i;
+    /*@ loop variant cnt - i; */
+    for (i = end; i < cnt; i++)
+      vm->rem_set[dst++] = vm->rem_set[i];
+    vm->rem_count = dst;
+    vm->rem_scan_cur = 0u;
+    vm->rem_scan_end = 0u;
+  }
+  return done;
+}
+
+static void shade_rem_set (an_vm *vm)
+{
+  if (vm->rem_scan_end == 0u)
+  {
+    vm->rem_scan_cur = 0u;
+    vm->rem_scan_end
+      = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
+  }
+  (void)shade_rem_set_step (vm, AN_GC_REM_CAP);
 }
 
 static void gc_start (an_vm *vm, bool major)
@@ -631,12 +663,18 @@ static void gc_start (an_vm *vm, bool major)
   vm->mark_sp = 0u;
   vm->mark_overflow = false;
   vm->rescan_cur = 0u;
+  vm->rem_scan_cur = 0u;
+  vm->rem_scan_end = 0u;
   vm->sweep_cur = 1u;
   vm->alloc_since_gc = 0u;
 
   shade_roots (vm);
   if (!major)
-    shade_rem_set (vm);
+  {
+    vm->rem_scan_end
+      = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
+    (void)shade_rem_set_step (vm, 16u);
+  }
   else
   {
     /* Major GC scans everything from roots, so clear remembered set. */
@@ -651,6 +689,8 @@ static void gc_start (an_vm *vm, bool major)
         vm->heap[p] &= ~HDR_REM;
     }
     vm->rem_count = 0u;
+    vm->rem_scan_cur = 0u;
+    vm->rem_scan_end = 0u;
     vm->rem_overflow = false;
   }
 }
@@ -772,6 +812,9 @@ static void begin_sweep (an_vm *vm)
 static void gc_mark_step (an_vm *vm, uint32_t budget)
 {
   uint32_t done = 0u;
+  uint32_t rbud = (budget > 16u) ? budget : 16u;
+  if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
+    (void)shade_rem_set_step (vm, rbud);
   /*@ loop variant budget - done; */
   while (done < budget && vm->mark_sp > 0u)
   {
@@ -798,6 +841,11 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
 
   if (vm->mark_sp == 0u)
   {
+    if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
+    {
+      (void)shade_rem_set_step (vm, rbud);
+      return;
+    }
     if (vm->rescan_cur != 0u || vm->mark_overflow)
     {
       if (vm->rescan_cur == 0u)
@@ -812,8 +860,6 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
     /* Incremental root re-check closes the stack-mutation window before sweep
      * without an unbounded drain_mark_all() pause. */
     shade_roots (vm);
-    if (!vm->gc_major && vm->rem_count > 0u)
-      shade_rem_set (vm);
     if (vm->mark_sp > 0u || vm->mark_overflow)
       return;
     begin_sweep (vm);
@@ -1315,7 +1361,9 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
     }
     an_gc_step (vm, work);
   }
-  else if (vm->live_words >= vm->gc_trigger_live)
+  else if (vm->live_words >= vm->gc_trigger_live
+           || (vm->bump_cur >= vm->gc_trigger_live && payload_words >= 64u
+               && vm->cache_free[class_for_words (payload_words)] == 0u))
   {
     gc_start (vm, false);
     an_gc_step (vm, AN_GC_STEP_WORK);
@@ -1360,7 +1408,18 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
       return r;
   }
 
-  /* Slow path 3: run a full Major GC to guarantee dead GEN2 reclamation, then
+  /* Slow path 3: try a Minor GC before paying for a full Major GC when
+   * GEN1 objects exist and remembered-set overflow is not pending. */
+  if (vm->gen1_min < vm->gen1_max && !vm->rem_overflow
+      && vm->minor_since_major < AN_GC_MAJOR_EVERY)
+  {
+    an_gc_minor (vm);
+    r = try_alloc_long (vm, kind, payload_words);
+    if (r != 0u)
+      return r;
+  }
+
+  /* Slow path 4: run a full Major GC to guarantee dead GEN2 reclamation, then
    * coalesce free runs if the heap still cannot satisfy the request. */
   {
     uint32_t live_before = vm->live_words;
