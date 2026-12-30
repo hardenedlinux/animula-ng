@@ -39,6 +39,9 @@ if(CONFIG_ANIMULA_NG)
   if(CONFIG_ANIMULA_GC_OBG)
     # PUBLIC so callers (e.g. app main.c) see the exact same an_vm layout.
     target_compile_definitions(animula_ng PUBLIC AN_GC_OBG)
+    set_source_files_properties(${ANIMULA_ROOT}/core/heap.c PROPERTIES
+      COMPILE_OPTIONS "-O2"
+    )
   endif()
 
   if(DEFINED CONFIG_ANIMULA_MAX_FUNCS)
