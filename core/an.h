@@ -475,6 +475,9 @@ typedef struct an_vm
   uint32_t perm_count;
   uint32_t rem_scan_cur;
   uint32_t rem_scan_end;
+  uint32_t scan_obj;
+  uint32_t scan_cur;
+  bool scan_is_rem;
   uint32_t rem_count;
   uint32_t rem_set[AN_GC_REM_CAP];
 #else

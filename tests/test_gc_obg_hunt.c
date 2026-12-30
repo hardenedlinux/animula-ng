@@ -46,6 +46,7 @@ static int g_hunt_hits = 0;
 #define HDR_KIND_SHIFT_T (AN_HDR_SIZE_BITS + 3u)
 #define HDR_GEN_SHIFT_T (AN_HDR_SIZE_BITS + 6u)
 #define HDR_COL_SHIFT_T (AN_HDR_SIZE_BITS + 8u)
+#define HDR_REM_T (1u << (AN_HDR_SIZE_BITS + 10u))
 #define HDR_SCRATCH_T (1u << (AN_HDR_SIZE_BITS + 11u))
 
 #define H_SIZE(h) ((h) & HDR_SIZE_MASK_T)
@@ -1185,6 +1186,236 @@ static void test_hunt_random_oracle_fuzz (void)
   free (vm.heap);
 }
 
+/* ---------------------------------------------------------------- */
+/* Hunt 6: Half-scanned vector mutations (Major, Minor, rem_set)     */
+/* ---------------------------------------------------------------- */
+static void test_hunt_half_scanned_vector (void)
+{
+  /* Subcase 6a: Major GC half-scanned 200-slot vector. Mutate both scanned
+   * (< scan_cur) and unscanned (>= scan_cur) slots with WHITE objects. */
+  {
+    an_vm vm;
+    an_prog prog;
+    an_obj stack[16], globals[16];
+    init_vm (&vm, &prog, stack, 16u, globals, 16u, 65536u, 0u);
+
+    uint32_t vec = mk_vec (&vm, 2u * 200u);
+    CHECK (vec != 0u, "hunt6a: alloc 200-slot vec");
+    globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+    for (uint32_t i = 0u; i < 200u; i++)
+    {
+      uint32_t p = mk_pair (&vm, an_int (1000 + (int32_t)i), an_null ());
+      an_heap_set (&vm, vec, i << 1, an_mk (AN_T_PAIR, 0u, p));
+    }
+    an_gc_major (&vm);
+
+    /* Allocate two WHITE victims before Major GC starts (drop their roots
+     * once stored into the half-scanned vector). */
+    uint32_t v_scanned = mk_pair (&vm, an_int (0x1111), an_int (0x2222));
+    uint32_t v_unscanned = mk_pair (&vm, an_int (0x3333), an_int (0x4444));
+    globals[1] = an_mk (AN_T_PAIR, 0u, v_scanned);
+    globals[2] = an_mk (AN_T_PAIR, 0u, v_unscanned);
+    an_gc_major (&vm); /* promote victims to GEN2 WHITE */
+
+    /* Drop roots for victims so ONLY vec keeps them alive once stored, then
+     * force incremental Major GC via minor_since_major >= AN_GC_MAJOR_EVERY. */
+    globals[1] = an_null ();
+    globals[2] = an_null ();
+    vm.minor_since_major = AN_GC_MAJOR_EVERY;
+    uint32_t churn = 0u;
+    while (vm.gc_phase == 0u && churn < 8000u)
+    {
+      (void)an_alloc (&vm, AN_HK_PAIR, 4u);
+      churn++;
+    }
+    CHECK (vm.gc_phase == 1u && vm.gc_major, "hunt6a: entered major MARK");
+
+    /* Step with small budget until vec is actively half-scanned. */
+    uint32_t guard = 0u;
+    while (vm.gc_phase == 1u && vm.scan_obj != vec && guard < 500u)
+    {
+      an_gc_step (&vm, 4u);
+      guard++;
+    }
+    CHECK (vm.gc_phase == 1u && vm.scan_obj == vec && vm.scan_cur > 0u
+             && vm.scan_cur < 400u,
+           "hunt6a: caught vec half-scanned in major MARK");
+    CHECK (H_COL (vm.heap[v_scanned]) == 0u
+             && H_COL (vm.heap[v_unscanned]) == 0u,
+           "hunt6a: victims are WHITE before store");
+
+    uint32_t scanned_slot = 0u;
+    uint32_t unscanned_slot = (vm.scan_cur >> 1) + 4u;
+    if (unscanned_slot >= 200u)
+      unscanned_slot = 199u;
+    an_heap_set (&vm, vec, scanned_slot << 1, an_mk (AN_T_PAIR, 0u, v_scanned));
+    an_heap_set (&vm, vec, unscanned_slot << 1,
+                 an_mk (AN_T_PAIR, 0u, v_unscanned));
+
+    /* Finish incremental cycle step-by-step. */
+    guard = 0u;
+    while (vm.gc_phase != 0u && guard < 4000u)
+    {
+      if (vm.gc_phase == 2u)
+        CHECK (vm.scan_obj == 0u, "hunt6a: scan_obj==0 during SWEEP");
+      an_gc_step (&vm, 4u);
+      guard++;
+    }
+    CHECK (vm.gc_phase == 0u, "hunt6a: completed major GC");
+
+    an_obj got_s = an_heap_get (&vm, vec, scanned_slot << 1);
+    an_obj got_u = an_heap_get (&vm, vec, unscanned_slot << 1);
+    CHECK (got_s.v == v_scanned && H_GEN (vm.heap[v_scanned]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, v_scanned, 0u)) == 0x1111,
+           "hunt6a: WHITE child stored in scanned slot survived major GC");
+    CHECK (got_u.v == v_unscanned && H_GEN (vm.heap[v_unscanned]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, v_unscanned, 0u)) == 0x3333,
+           "hunt6a: WHITE child stored in unscanned slot survived major GC");
+    verify_heap_invariants (&vm, "hunt6a final");
+    free (vm.heap);
+  }
+
+  /* Subcase 6b: Minor GC half-scanned GEN1 vector. */
+  {
+    an_vm vm;
+    an_prog prog;
+    an_obj stack[16], globals[16];
+    init_vm (&vm, &prog, stack, 16u, globals, 16u, 65536u, 0u);
+
+    uint32_t vec = mk_vec (&vm, 2u * 200u);
+    CHECK (vec != 0u, "hunt6b: alloc GEN1 200-slot vec");
+    globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+    for (uint32_t i = 0u; i < 200u; i++)
+    {
+      uint32_t p = mk_pair (&vm, an_int (2000 + (int32_t)i), an_null ());
+      an_heap_set (&vm, vec, i << 1, an_mk (AN_T_PAIR, 0u, p));
+    }
+
+    /* Two WHITE GEN1 victims not rooted anywhere. */
+    uint32_t v_scanned = mk_pair (&vm, an_int (0x5555), an_null ());
+    uint32_t v_unscanned = mk_pair (&vm, an_int (0x6666), an_null ());
+
+    /* Trigger incremental Minor GC naturally. */
+    uint32_t churn = 0u;
+    while (vm.gc_phase == 0u && churn < 8000u)
+    {
+      (void)an_alloc (&vm, AN_HK_PAIR, 4u);
+      churn++;
+    }
+    CHECK (vm.gc_phase == 1u && !vm.gc_major, "hunt6b: entered minor MARK");
+
+    uint32_t guard = 0u;
+    while (vm.gc_phase == 1u && vm.scan_obj != vec && guard < 500u)
+    {
+      an_gc_step (&vm, 4u);
+      guard++;
+    }
+    CHECK (vm.gc_phase == 1u && vm.scan_obj == vec && !vm.scan_is_rem
+             && vm.scan_cur > 0u && vm.scan_cur < 400u,
+           "hunt6b: caught GEN1 vec half-scanned in minor MARK");
+
+    uint32_t scanned_slot = 0u;
+    uint32_t unscanned_slot = (vm.scan_cur >> 1) + 4u;
+    if (unscanned_slot >= 200u)
+      unscanned_slot = 199u;
+    an_heap_set (&vm, vec, scanned_slot << 1, an_mk (AN_T_PAIR, 0u, v_scanned));
+    an_heap_set (&vm, vec, unscanned_slot << 1,
+                 an_mk (AN_T_PAIR, 0u, v_unscanned));
+
+    guard = 0u;
+    while (vm.gc_phase != 0u && guard < 4000u)
+    {
+      if (vm.gc_phase == 2u)
+        CHECK (vm.scan_obj == 0u, "hunt6b: scan_obj==0 during SWEEP");
+      an_gc_step (&vm, 4u);
+      guard++;
+    }
+    CHECK (vm.gc_phase == 0u, "hunt6b: completed minor GC");
+    CHECK (H_GEN (vm.heap[v_scanned]) == GEN_2_T
+             && an_int_val (an_heap_get (&vm, v_scanned, 0u)) == 0x5555,
+           "hunt6b: GEN1 victim in scanned slot promoted & intact");
+    CHECK (H_GEN (vm.heap[v_unscanned]) == GEN_2_T
+             && an_int_val (an_heap_get (&vm, v_unscanned, 0u)) == 0x6666,
+           "hunt6b: GEN1 victim in unscanned slot promoted & intact");
+    verify_heap_invariants (&vm, "hunt6b final");
+    free (vm.heap);
+  }
+
+  /* Subcase 6c: Half-scanned remembered GEN2 vector in shade_rem_set_step.
+   * Verify HDR_REM remains set until the last slot finishes, and both scanned
+   * and unscanned slot mutations survive Minor GC. */
+  {
+    an_vm vm;
+    an_prog prog;
+    an_obj stack[16], globals[16];
+    init_vm (&vm, &prog, stack, 16u, globals, 16u, 65536u, 0u);
+
+    uint32_t vec = mk_vec (&vm, 2u * 200u);
+    CHECK (vec != 0u, "hunt6c: alloc 200-slot vec");
+    globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+    an_gc_major (&vm); /* vec is now GEN2 */
+    CHECK (H_GEN (vm.heap[vec]) == GEN_2_T, "hunt6c: vec promoted to GEN2");
+
+    /* Store a GEN1 child into tail slot 195 so vec enters rem_set. */
+    uint32_t tail_child = mk_pair (&vm, an_int (0x7777), an_null ());
+    an_heap_set (&vm, vec, 195u << 1, an_mk (AN_T_PAIR, 0u, tail_child));
+    CHECK ((vm.heap[vec] & HDR_REM_T) != 0u, "hunt6c: vec has HDR_REM set");
+
+    /* Two more unrooted WHITE GEN1 victims to inject while half-scanned. */
+    uint32_t v_scanned = mk_pair (&vm, an_int (0x8888), an_null ());
+    uint32_t v_unscanned = mk_pair (&vm, an_int (0x9999), an_null ());
+
+    /* Trigger incremental Minor GC naturally. */
+    uint32_t churn = 0u;
+    while (vm.gc_phase == 0u && churn < 8000u)
+    {
+      (void)an_alloc (&vm, AN_HK_PAIR, 4u);
+      churn++;
+    }
+    CHECK (vm.gc_phase == 1u && !vm.gc_major, "hunt6c: entered minor MARK");
+    CHECK (vm.scan_obj == vec && vm.scan_is_rem && vm.scan_cur > 0u
+             && vm.scan_cur < 400u,
+           "hunt6c: remembered GEN2 vec paused mid-scan");
+    CHECK ((vm.heap[vec] & HDR_REM_T) != 0u,
+           "hunt6c: HDR_REM stays set while half-scanned");
+
+    uint32_t scanned_slot = 0u;
+    uint32_t unscanned_slot = (vm.scan_cur >> 1) + 4u;
+    if (unscanned_slot >= 195u)
+      unscanned_slot = 194u;
+    an_heap_set (&vm, vec, scanned_slot << 1, an_mk (AN_T_PAIR, 0u, v_scanned));
+    an_heap_set (&vm, vec, unscanned_slot << 1,
+                 an_mk (AN_T_PAIR, 0u, v_unscanned));
+
+    /* Finish incremental cycle step-by-step. */
+    uint32_t guard = 0u;
+    while (vm.gc_phase != 0u && guard < 4000u)
+    {
+      if (vm.scan_obj == vec)
+        CHECK ((vm.heap[vec] & HDR_REM_T) != 0u,
+               "hunt6c: HDR_REM held until last slot");
+      if (vm.gc_phase == 2u)
+        CHECK (vm.scan_obj == 0u, "hunt6c: scan_obj==0 during SWEEP");
+      an_gc_step (&vm, 4u);
+      guard++;
+    }
+    CHECK (vm.gc_phase == 0u, "hunt6c: completed minor GC");
+    CHECK ((vm.heap[vec] & HDR_REM_T) == 0u,
+           "hunt6c: HDR_REM cleared after full scan");
+    CHECK (H_GEN (vm.heap[tail_child]) == GEN_2_T
+             && an_int_val (an_heap_get (&vm, tail_child, 0u)) == 0x7777,
+           "hunt6c: tail GEN1 child survived rem_set slice");
+    CHECK (H_GEN (vm.heap[v_scanned]) == GEN_2_T
+             && an_int_val (an_heap_get (&vm, v_scanned, 0u)) == 0x8888,
+           "hunt6c: GEN1 victim in scanned slot survived rem_set slice");
+    CHECK (H_GEN (vm.heap[v_unscanned]) == GEN_2_T
+             && an_int_val (an_heap_get (&vm, v_unscanned, 0u)) == 0x9999,
+           "hunt6c: GEN1 victim in unscanned slot survived rem_set slice");
+    verify_heap_invariants (&vm, "hunt6c final");
+    free (vm.heap);
+  }
+}
+
 int main (void)
 {
   test_hunt_promote_idle_uaf ();
@@ -1192,6 +1423,7 @@ int main (void)
   test_hunt_rem_overflow_all_phases ();
   test_hunt_rebalance_fragmentation_torture ();
   test_hunt_random_oracle_fuzz ();
+  test_hunt_half_scanned_vector ();
   printf ("[gc-obg-hunt] checks=%d fail=%d hunt_hits=%d\n", g_checks, g_fail,
           g_hunt_hits);
   return (g_fail != 0) ? 1 : 0;

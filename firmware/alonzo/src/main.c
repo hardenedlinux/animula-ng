@@ -1432,6 +1432,287 @@ static void handle_cmd_gc_bench (link_state_t *ls)
   os_free (ctx);
 }
 
+#if defined(AN_GC_OBG)
+static void run_gc_step_vec_case (link_state_t *ls, gc_bench_ctx_t *ctx,
+                                  uint32_t hz, uint32_t vec_len)
+{
+  const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
+  const uint32_t n_pairs = 100u;
+  const uint32_t n_allocs = 4000u;
+  uint32_t pairs[100];
+  uint32_t vec, i;
+  uint32_t max_cyc = 0u, max_idx = 0u;
+  uint32_t min0, maj0, reb0, live_pct;
+  bool ok = true;
+
+  if (!gc_bench_init (ctx, heap_bytes, 0u))
+  {
+    link_printf (ls, "  (vec-%u (err . init))\n", (unsigned int)vec_len);
+    return;
+  }
+
+  vec = an_alloc (&ctx->vm, AN_HK_VECTOR, vec_len << 1);
+  if (vec == 0u)
+    ok = false;
+  else
+    ctx->globals[0] = an_mk (AN_T_VECTOR, 0u, vec);
+
+  for (i = 0u; ok && i < n_pairs; i++)
+  {
+    uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+    if (p == 0u)
+    {
+      ok = false;
+      break;
+    }
+    an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)i));
+    pairs[i] = p;
+  }
+  for (i = 0u; ok && i < vec_len; i++)
+    an_heap_set (&ctx->vm, vec, i << 1,
+                 an_mk (AN_T_PAIR, 0u, pairs[i % n_pairs]));
+
+  if (ok)
+  {
+    an_gc (&ctx->vm);
+    live_pct = (ctx->vm.live_words * 100u) / ctx->vm.long_end;
+    min0 = ctx->vm.gc_minor_count;
+    maj0 = ctx->vm.gc_major_count;
+    reb0 = ctx->vm.gc_rebalance_count;
+    ctx->cause[0] = '\0';
+
+    for (i = 0u; i < n_allocs; i++)
+    {
+      uint32_t pmin = ctx->vm.gc_minor_count;
+      uint32_t pmaj = ctx->vm.gc_major_count;
+      uint32_t preb = ctx->vm.gc_rebalance_count;
+      uint8_t ph0 = ctx->vm.gc_phase;
+      unsigned int key = irq_lock ();
+      uint32_t t0 = k_cycle_get_32 ();
+      uint32_t r = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+      uint32_t d = k_cycle_get_32 () - t0;
+      irq_unlock (key);
+      if (r == 0u)
+      {
+        ok = false;
+        break;
+      }
+      if (d > max_cyc)
+      {
+        max_cyc = d;
+        max_idx = i;
+        (void)snprintk (ctx->cause, sizeof (ctx->cause),
+                        "ph=%u->%u min+%u maj+%u reb+%u", (unsigned int)ph0,
+                        (unsigned int)ctx->vm.gc_phase,
+                        (unsigned int)(ctx->vm.gc_minor_count - pmin),
+                        (unsigned int)(ctx->vm.gc_major_count - pmaj),
+                        (unsigned int)(ctx->vm.gc_rebalance_count - preb));
+      }
+    }
+    if (ok)
+    {
+      link_printf (
+        ls,
+        "  (vec-%u (live-pct . %u) (max-cyc . %u) (max-us . %u) (at . %u) "
+        "(min . %u) (maj . %u) (reb . %u) (why . \"%s\"))\n",
+        (unsigned int)vec_len, (unsigned int)live_pct, (unsigned int)max_cyc,
+        (unsigned int)gc_bench_cyc_to_us (max_cyc, hz), (unsigned int)max_idx,
+        (unsigned int)(ctx->vm.gc_minor_count - min0),
+        (unsigned int)(ctx->vm.gc_major_count - maj0),
+        (unsigned int)(ctx->vm.gc_rebalance_count - reb0), ctx->cause);
+    }
+    else
+    {
+      link_printf (ls, "  (vec-%u (err . oom))\n", (unsigned int)vec_len);
+    }
+  }
+  else
+  {
+    link_printf (ls, "  (vec-%u (err . setup))\n", (unsigned int)vec_len);
+  }
+
+  if (ctx->vm.heap != NULL)
+  {
+    os_free (ctx->vm.heap);
+    ctx->vm.heap = NULL;
+  }
+  k_yield ();
+}
+
+static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
+                                    uint32_t hz)
+{
+  an_obj *big_stack = (an_obj *)os_malloc (256u * sizeof (an_obj));
+  an_obj *act_stacks
+    = (an_obj *)os_malloc ((AN_MAX_ACTORS * AN_ACTOR_STACK) * sizeof (an_obj));
+  uint32_t i, a, m, rep;
+  bool ok = true;
+
+  if (big_stack == NULL || act_stacks == NULL)
+  {
+    if (big_stack)
+      os_free (big_stack);
+    if (act_stacks)
+      os_free (act_stacks);
+    link_write_str (ls, "  (shade-roots (err . nomem))\n");
+    return;
+  }
+
+  if (!gc_bench_init (ctx, 24576u, 0u))
+  {
+    os_free (act_stacks);
+    os_free (big_stack);
+    link_write_str (ls, "  (shade-roots (err . init))\n");
+    return;
+  }
+
+  ctx->vm.stack = big_stack;
+  ctx->vm.stack_cap = 256u;
+  ctx->vm.sp = 256u;
+
+  for (i = 0u; i < 256u; i++)
+  {
+    uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+    if (p == 0u)
+    {
+      ok = false;
+      break;
+    }
+    an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)i));
+    big_stack[i] = an_mk (AN_T_PAIR, 0u, p);
+  }
+  for (i = 0u; ok && i < 16u; i++)
+    ctx->globals[i] = big_stack[i];
+  for (i = 0u; ok && i < AN_TMP_ROOTS; i++)
+    ctx->vm.roots[i] = big_stack[16u + i];
+  ctx->vm.nroots = AN_TMP_ROOTS;
+  ctx->vm.clo = ok ? big_stack[0].v : 0u;
+
+  if (ok)
+  {
+    /* 1) 256-slot VM stack, 0 actors (cold = WHITE->GRAY, warm = already GRAY)
+     */
+    uint32_t cold0 = 0u, warm0 = 0u, cold8 = 0u, warm8 = 0u;
+    for (rep = 0u; rep < 5u; rep++)
+    {
+      unsigned int key;
+      uint32_t t0, d;
+      an_gc_major (&ctx->vm); /* resets all live objs to GEN2 WHITE */
+      key = irq_lock ();
+      t0 = k_cycle_get_32 ();
+      an_obg_shade_roots_bench (&ctx->vm, true);
+      d = k_cycle_get_32 () - t0;
+      irq_unlock (key);
+      if (d > cold0)
+        cold0 = d;
+
+      key = irq_lock ();
+      t0 = k_cycle_get_32 ();
+      an_obg_shade_roots_bench (&ctx->vm, true);
+      d = k_cycle_get_32 () - t0;
+      irq_unlock (key);
+      if (d > warm0)
+        warm0 = d;
+    }
+
+    /* 2) Populate 8 live actors (each 128-slot stack + 8-slot mailbox + clo) */
+    ctx->vm.cur_actor = 0u;
+    ctx->vm.actor_count = (uint8_t)AN_MAX_ACTORS;
+    for (a = 0u; a < AN_MAX_ACTORS; a++)
+    {
+      an_actor *ac = &ctx->vm.actors[a];
+      ac->state = AN_ACTOR_READY;
+      ac->stack = &act_stacks[a * AN_ACTOR_STACK];
+      ac->stack_cap = AN_ACTOR_STACK;
+      ac->sp = AN_ACTOR_STACK;
+      ac->clo = big_stack[a].v;
+      ac->mbox_head = 0u;
+      ac->mbox_count = (uint8_t)AN_MAILBOX_CAP;
+      for (i = 0u; i < AN_ACTOR_STACK; i++)
+        ac->stack[i] = big_stack[(a * 17u + i) & 255u];
+      for (m = 0u; m < AN_MAILBOX_CAP; m++)
+        ac->mbox[m] = big_stack[(a * 8u + m) & 255u];
+    }
+
+    for (rep = 0u; rep < 5u; rep++)
+    {
+      unsigned int key;
+      uint32_t t0, d;
+      an_gc_major (&ctx->vm);
+      key = irq_lock ();
+      t0 = k_cycle_get_32 ();
+      an_obg_shade_roots_bench (&ctx->vm, true);
+      d = k_cycle_get_32 () - t0;
+      irq_unlock (key);
+      if (d > cold8)
+        cold8 = d;
+
+      key = irq_lock ();
+      t0 = k_cycle_get_32 ();
+      an_obg_shade_roots_bench (&ctx->vm, true);
+      d = k_cycle_get_32 () - t0;
+      irq_unlock (key);
+      if (d > warm8)
+        warm8 = d;
+    }
+
+    link_printf (
+      ls,
+      "  (shade-roots-256-0act (cold-cyc . %u) (cold-us . %u) "
+      "(warm-cyc . %u) (warm-us . %u))\n",
+      (unsigned int)cold0, (unsigned int)gc_bench_cyc_to_us (cold0, hz),
+      (unsigned int)warm0, (unsigned int)gc_bench_cyc_to_us (warm0, hz));
+    link_printf (
+      ls,
+      "  (shade-roots-256-8act (cold-cyc . %u) (cold-us . %u) "
+      "(warm-cyc . %u) (warm-us . %u))\n",
+      (unsigned int)cold8, (unsigned int)gc_bench_cyc_to_us (cold8, hz),
+      (unsigned int)warm8, (unsigned int)gc_bench_cyc_to_us (warm8, hz));
+  }
+  else
+  {
+    link_write_str (ls, "  (shade-roots (err . setup))\n");
+  }
+
+  if (ctx->vm.heap != NULL)
+  {
+    os_free (ctx->vm.heap);
+    ctx->vm.heap = NULL;
+  }
+  os_free (act_stacks);
+  os_free (big_stack);
+  k_yield ();
+}
+#endif
+
+static void handle_cmd_gc_step_bench (link_state_t *ls)
+{
+#if defined(AN_GC_OBG)
+  static const uint32_t lens[5] = {50u, 200u, 700u, 1400u, 2800u};
+  gc_bench_ctx_t *ctx = (gc_bench_ctx_t *)os_malloc (sizeof (gc_bench_ctx_t));
+  uint32_t hz = sys_clock_hw_cycles_per_sec ();
+  uint32_t i;
+
+  if (ctx == NULL)
+  {
+    link_write_str (ls, "(error nomem \"gc-step-bench ctx alloc failed\")\n");
+    return;
+  }
+  link_printf (
+    ls,
+    "((gc-step-bench (gc . %s) (hz . %u) (irq-masked . #t) (probes . #f))\n",
+    gc_mode_name (), (unsigned int)hz);
+  for (i = 0u; i < 5u; i++)
+    run_gc_step_vec_case (ls, ctx, hz, lens[i]);
+  run_gc_step_roots_case (ls, ctx, hz);
+  link_write_str (ls, ")\n");
+  os_free (ctx);
+#else
+  link_write_str (ls,
+                  "(error unsupported \"gc-step-bench requires obg-ng\")\n");
+#endif
+}
+
 static void handle_cmd_led (link_state_t *ls, const alonzo_cmd *cmd)
 {
   const struct gpio_dt_spec *spec = &led_red;
@@ -1651,6 +1932,9 @@ static void dispatch_line (link_state_t *ls)
     break;
   case ALONZO_CMD_GC_BENCH:
     handle_cmd_gc_bench (ls);
+    break;
+  case ALONZO_CMD_GC_STEP_BENCH:
+    handle_cmd_gc_step_bench (ls);
     break;
   case ALONZO_CMD_LED:
     handle_cmd_led (ls, &cmd);

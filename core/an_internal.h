@@ -47,4 +47,9 @@ an_status an_model_call (an_vm *vm, uint16_t pn, const an_obj *args,
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);
 
+#if defined(AN_GC_OBG)
+/* Benchmark helper: invoke shade_roots directly (probes off). */
+void an_obg_shade_roots_bench (an_vm *vm, bool major);
+#endif
+
 #endif

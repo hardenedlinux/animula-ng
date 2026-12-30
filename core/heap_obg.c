@@ -214,6 +214,9 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->perm_count = 0u;
   vm->rem_scan_cur = 0u;
   vm->rem_scan_end = 0u;
+  vm->scan_obj = 0u;
+  vm->scan_cur = 0u;
+  vm->scan_is_rem = false;
   vm->scratch_active = false;
   vm->nroots = 0u;
 
@@ -476,11 +479,18 @@ static void shade_obj (an_vm *vm, an_obj o)
     shade_ref (vm, o.v);
 }
 
-static void scan_children (an_vm *vm, uint32_t ref)
+static uint32_t scan_children_step (an_vm *vm, uint32_t ref, uint32_t *cur_w,
+                                    uint32_t word_budget, bool *done_out)
 {
-  uint32_t h, size, kind, avail, w;
+  uint32_t h, size, kind, avail, w, used = 0u;
+  *done_out = true;
   if (ref == 0u || ref >= vm->heap_words)
-    return;
+    return 1u;
+  if (word_budget == 0u)
+  {
+    *done_out = false;
+    return 0u;
+  }
   h = vm->heap[ref];
   size = HDR_SIZE (h);
   kind = HDR_KIND (h);
@@ -492,41 +502,69 @@ static void scan_children (an_vm *vm, uint32_t ref)
   {
   case AN_HK_PAIR:
   case AN_HK_VECTOR:
+    w = *cur_w;
     /*@ loop variant size - w; */
-    for (w = 0u; w + 2u <= size; w += 2u)
+    while (w + 2u <= size && used < word_budget)
     {
       uint32_t idx = ref + 1u + w;
       if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+      {
+        w = size;
         break;
+      }
       shade_obj (vm, load_obj (&vm->heap[idx]));
+      w += 2u;
+      used += 2u;
     }
-    break;
+    *cur_w = w;
+    *done_out = (w + 2u > size);
+    return (used > 0u) ? used : 1u;
   case AN_HK_CLOSURE:
   {
     uint32_t info = (size > AN_CLO_W_INFO && ref + 1u < vm->heap_words)
                       ? vm->heap[ref + 1u]
                       : 0u;
     uint32_t env = info & 0xFFu;
-    uint32_t i;
-    if (size > AN_CLO_W_SCLO && ref + 1u + AN_CLO_W_SCLO < vm->heap_words)
-      shade_ref (vm, vm->heap[ref + 1u + AN_CLO_W_SCLO]);
-    /*@ loop variant env - i; */
-    for (i = 0u; i < env; i++)
+    uint32_t end_w = AN_CLO_W_ENV + (env << 1);
+    if (end_w > size)
+      end_w = size;
+    w = *cur_w;
+    if (w == 0u)
     {
-      uint32_t at = AN_CLO_W_ENV + (i << 1);
-      uint32_t idx;
-      if (at + 2u > size)
-        break;
-      idx = ref + 1u + at;
-      if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
-        break;
-      shade_obj (vm, load_obj (&vm->heap[idx]));
+      if (size > AN_CLO_W_SCLO && ref + 1u + AN_CLO_W_SCLO < vm->heap_words)
+        shade_ref (vm, vm->heap[ref + 1u + AN_CLO_W_SCLO]);
+      used += 1u;
+      w = AN_CLO_W_ENV;
     }
-    break;
+    /*@ loop variant end_w - w; */
+    while (w + 2u <= end_w && used < word_budget)
+    {
+      uint32_t idx = ref + 1u + w;
+      if (idx >= vm->heap_words || vm->heap_words - idx < 2u)
+      {
+        w = end_w;
+        break;
+      }
+      shade_obj (vm, load_obj (&vm->heap[idx]));
+      w += 2u;
+      used += 2u;
+    }
+    *cur_w = w;
+    *done_out = (w + 2u > end_w);
+    return (used > 0u) ? used : 1u;
   }
   default:
-    break;
+    *cur_w = size;
+    *done_out = true;
+    return 1u;
   }
+}
+
+static void scan_children (an_vm *vm, uint32_t ref)
+{
+  uint32_t cur = 0u;
+  bool done = false;
+  (void)scan_children_step (vm, ref, &cur, AN_MAX_OBJ_WORDS + 1u, &done);
 }
 
 static void shade_roots (an_vm *vm)
@@ -603,30 +641,20 @@ static void shade_roots (an_vm *vm)
 #endif
 }
 
-static uint32_t shade_rem_set_step (an_vm *vm, uint32_t budget)
+void an_obg_shade_roots_bench (an_vm *vm, bool major)
 {
-  uint32_t done = 0u;
-  /*@ loop variant budget - done; */
-  while (done < budget && vm->rem_scan_cur < vm->rem_scan_end)
-  {
-    uint32_t idx = vm->rem_scan_cur++;
-    uint32_t p;
-    done++;
-    if (idx >= AN_GC_REM_CAP)
-    {
-      vm->rem_scan_cur = vm->rem_scan_end;
-      break;
-    }
-    p = vm->rem_set[idx];
-    if (p != 0u && p < vm->long_end && valid_ref (vm, p))
-    {
-      uint32_t h = vm->heap[p];
-      vm->heap[p] = h & ~HDR_REM;
-      if (HDR_GEN (h) == AN_GEN2 || HDR_GEN (h) == AN_GEN_PERM)
-        scan_children (vm, p);
-    }
-  }
-  if (vm->rem_scan_end > 0u && vm->rem_scan_cur >= vm->rem_scan_end)
+  if (vm->heap == NULL)
+    return;
+  vm->gc_major = major;
+  vm->mark_sp = 0u;
+  vm->mark_overflow = false;
+  shade_roots (vm);
+}
+
+static void rem_compact_if_done (an_vm *vm)
+{
+  if (vm->scan_obj == 0u && vm->rem_scan_end > 0u
+      && vm->rem_scan_cur >= vm->rem_scan_end)
   {
     uint32_t end = vm->rem_scan_end;
     uint32_t cnt
@@ -640,18 +668,108 @@ static uint32_t shade_rem_set_step (an_vm *vm, uint32_t budget)
     vm->rem_scan_cur = 0u;
     vm->rem_scan_end = 0u;
   }
-  return done;
+}
+
+static uint32_t resume_scan_obj (an_vm *vm, uint32_t word_budget)
+{
+  uint32_t used;
+  bool done = false;
+  if (vm->scan_obj == 0u)
+    return 0u;
+  used
+    = scan_children_step (vm, vm->scan_obj, &vm->scan_cur, word_budget, &done);
+  if (done)
+  {
+    uint32_t finished = vm->scan_obj;
+    bool was_rem = vm->scan_is_rem;
+    vm->scan_obj = 0u;
+    vm->scan_cur = 0u;
+    vm->scan_is_rem = false;
+    if (was_rem)
+    {
+      if (finished < vm->long_end)
+        vm->heap[finished] &= ~HDR_REM;
+      if (vm->rem_scan_cur < vm->rem_scan_end)
+        vm->rem_scan_cur++;
+      rem_compact_if_done (vm);
+    }
+  }
+  return used;
+}
+
+static uint32_t shade_rem_set_step (an_vm *vm, uint32_t word_budget)
+{
+  uint32_t used = 0u;
+  if (vm->scan_obj != 0u)
+  {
+    if (!vm->scan_is_rem)
+      return 0u;
+    used += resume_scan_obj (vm, word_budget);
+    if (vm->scan_obj != 0u || used >= word_budget)
+      return used;
+  }
+  /*@ loop variant word_budget - used; */
+  while (used < word_budget && vm->scan_obj == 0u
+         && vm->rem_scan_cur < vm->rem_scan_end)
+  {
+    uint32_t idx = vm->rem_scan_cur;
+    uint32_t p;
+    if (idx >= AN_GC_REM_CAP)
+    {
+      vm->rem_scan_cur = vm->rem_scan_end;
+      break;
+    }
+    p = vm->rem_set[idx];
+    if (p != 0u && p < vm->long_end && valid_ref (vm, p))
+    {
+      uint32_t h = vm->heap[p];
+      if (HDR_GEN (h) == AN_GEN2 || HDR_GEN (h) == AN_GEN_PERM)
+      {
+        uint32_t cur = 0u;
+        bool done = false;
+        used += scan_children_step (vm, p, &cur, word_budget - used, &done);
+        if (!done)
+        {
+          /* Keep HDR_REM set and rem_scan_cur pinned until last slot finishes.
+           */
+          vm->scan_obj = p;
+          vm->scan_cur = cur;
+          vm->scan_is_rem = true;
+          return used;
+        }
+      }
+      else
+      {
+        used += 1u;
+      }
+      vm->heap[p] &= ~HDR_REM;
+    }
+    else
+    {
+      used += 1u;
+    }
+    vm->rem_scan_cur++;
+  }
+  rem_compact_if_done (vm);
+  return used;
 }
 
 static void shade_rem_set (an_vm *vm)
 {
+  uint32_t guard = AN_GC_REM_CAP + 2u;
   if (vm->rem_scan_end == 0u)
   {
     vm->rem_scan_cur = 0u;
     vm->rem_scan_end
       = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
   }
-  (void)shade_rem_set_step (vm, AN_GC_REM_CAP);
+  /*@ loop variant guard; */
+  while ((vm->scan_obj != 0u || vm->rem_scan_cur < vm->rem_scan_end)
+         && guard > 0u)
+  {
+    guard--;
+    (void)shade_rem_set_step (vm, AN_MAX_OBJ_WORDS + 1u);
+  }
 }
 
 static void gc_start (an_vm *vm, bool major)
@@ -665,6 +783,9 @@ static void gc_start (an_vm *vm, bool major)
   vm->rescan_cur = 0u;
   vm->rem_scan_cur = 0u;
   vm->rem_scan_end = 0u;
+  vm->scan_obj = 0u;
+  vm->scan_cur = 0u;
+  vm->scan_is_rem = false;
   vm->sweep_cur = 1u;
   vm->alloc_since_gc = 0u;
 
@@ -673,7 +794,7 @@ static void gc_start (an_vm *vm, bool major)
   {
     vm->rem_scan_end
       = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
-    (void)shade_rem_set_step (vm, 16u);
+    (void)shade_rem_set_step (vm, AN_GC_STEP_WORK << 2);
   }
   else
   {
@@ -715,31 +836,41 @@ static void rescan_gray (an_vm *vm)
   }
 }
 
-static void rescan_gray_step (an_vm *vm, uint32_t budget)
+static void rescan_gray_step (an_vm *vm, uint32_t word_budget)
 {
   uint32_t r = (vm->rescan_cur >= 1u) ? vm->rescan_cur : 1u;
   uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
-  uint32_t max_blocks = budget << 2;
+  uint32_t max_blocks = word_budget;
   uint32_t seen = 0u;
+  uint32_t used = 0u;
   if (max_blocks > 32u)
     max_blocks = 32u;
+  if (vm->scan_obj != 0u)
+    return;
   /*@ loop variant lim - r; */
-  while (r < lim && seen < max_blocks && vm->mark_sp < (AN_MARK_STACK >> 1))
+  while (r < lim && used < word_budget && seen < max_blocks
+         && vm->mark_sp < (AN_MARK_STACK >> 1))
   {
     uint32_t h = vm->heap[r];
     uint32_t sz = HDR_SIZE (h);
+    uint32_t next_r = (sz < lim - r) ? (r + sz + 1u) : lim;
     seen++;
     if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
     {
+      uint32_t cur = 0u;
+      bool done = false;
       vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
-      scan_children (vm, r);
+      used += scan_children_step (vm, r, &cur, word_budget - used, &done);
+      if (!done)
+      {
+        vm->scan_obj = r;
+        vm->scan_cur = cur;
+        vm->scan_is_rem = false;
+        vm->rescan_cur = (next_r < lim) ? next_r : 0u;
+        return;
+      }
     }
-    if (sz >= lim - r)
-    {
-      r = lim;
-      break;
-    }
-    r += sz + 1u;
+    r = next_r;
   }
   vm->rescan_cur = (r < lim) ? r : 0u;
 }
@@ -747,7 +878,15 @@ static void rescan_gray_step (an_vm *vm, uint32_t budget)
 static void drain_mark_all (an_vm *vm)
 {
   uint32_t passes = 0u;
-  vm->rescan_cur = 0u;
+  if (vm->rescan_cur != 0u)
+  {
+    /* An incremental rescan_gray_step was still in progress; force a full
+     * rescan_gray pass so no GRAY objects beyond rescan_cur are missed. */
+    vm->mark_overflow = true;
+    vm->rescan_cur = 0u;
+  }
+  if (vm->scan_obj != 0u)
+    (void)resume_scan_obj (vm, AN_MAX_OBJ_WORDS + 1u);
   /*@ loop variant vm->long_end - passes; */
   while (passes < vm->long_end)
   {
@@ -811,16 +950,30 @@ static void begin_sweep (an_vm *vm)
 
 static void gc_mark_step (an_vm *vm, uint32_t budget)
 {
-  uint32_t done = 0u;
-  uint32_t rbud = (budget > 16u) ? budget : 16u;
+  uint32_t word_budget = budget << 2;
+  uint32_t used = 0u;
+  if (word_budget < 4u)
+    word_budget = 4u;
+
+  if (vm->scan_obj != 0u)
+  {
+    used += resume_scan_obj (vm, word_budget);
+    if (vm->scan_obj != 0u || used >= word_budget)
+      return;
+  }
+
   if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
-    (void)shade_rem_set_step (vm, rbud);
-  /*@ loop variant budget - done; */
-  while (done < budget && vm->mark_sp > 0u)
+  {
+    used += shade_rem_set_step (vm, word_budget - used);
+    if (vm->scan_obj != 0u || used >= word_budget)
+      return;
+  }
+
+  /*@ loop variant word_budget - used; */
+  while (used < word_budget && vm->mark_sp > 0u)
   {
     uint32_t top = vm->mark_sp - 1u;
     uint32_t r;
-    done++;
     if (top >= AN_MARK_STACK)
     {
       vm->mark_sp = 0u;
@@ -833,17 +986,35 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
       uint32_t h = vm->heap[r];
       if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
       {
+        uint32_t cur = 0u;
+        bool done = false;
         vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
-        scan_children (vm, r);
+        used += scan_children_step (vm, r, &cur, word_budget - used, &done);
+        if (!done)
+        {
+          vm->scan_obj = r;
+          vm->scan_cur = cur;
+          vm->scan_is_rem = false;
+          return;
+        }
       }
+      else
+      {
+        used += 1u;
+      }
+    }
+    else
+    {
+      used += 1u;
     }
   }
 
-  if (vm->mark_sp == 0u)
+  if (vm->scan_obj == 0u && vm->mark_sp == 0u)
   {
     if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
     {
-      (void)shade_rem_set_step (vm, rbud);
+      if (used < word_budget)
+        (void)shade_rem_set_step (vm, word_budget - used);
       return;
     }
     if (vm->rescan_cur != 0u || vm->mark_overflow)
@@ -853,14 +1024,15 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
         vm->mark_overflow = false;
         vm->rescan_cur = 1u;
       }
-      rescan_gray_step (vm, budget);
-      if (vm->mark_sp > 0u || vm->rescan_cur != 0u || vm->mark_overflow)
+      if (used < word_budget)
+        rescan_gray_step (vm, word_budget - used);
+      if (vm->scan_obj != 0u || vm->mark_sp > 0u || vm->rescan_cur != 0u
+          || vm->mark_overflow)
         return;
     }
-    /* Incremental root re-check closes the stack-mutation window before sweep
-     * without an unbounded drain_mark_all() pause. */
+    /* Atomic final root scan closes the stack-mutation window before sweep. */
     shade_roots (vm);
-    if (vm->mark_sp > 0u || vm->mark_overflow)
+    if (vm->scan_obj != 0u || vm->mark_sp > 0u || vm->mark_overflow)
       return;
     begin_sweep (vm);
   }

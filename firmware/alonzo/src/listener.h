@@ -33,7 +33,8 @@ typedef enum
   ALONZO_CMD_SD_DIAG = 12,
   ALONZO_CMD_CAT = 13,
   ALONZO_CMD_GC_BENCH = 14,
-  ALONZO_CMD_ERROR = 15
+  ALONZO_CMD_GC_STEP_BENCH = 15,
+  ALONZO_CMD_ERROR = 16
 } alonzo_cmd_kind;
 
 typedef enum
