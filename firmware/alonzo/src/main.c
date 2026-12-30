@@ -1433,6 +1433,17 @@ static void handle_cmd_gc_bench (link_state_t *ls)
 }
 
 #if defined(AN_GC_OBG)
+static void bench_dwt_enable (void)
+{
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+static inline uint32_t bench_cyc_now (void)
+{
+  return DWT->CYCCNT;
+}
+
 static void run_gc_step_vec_case (link_state_t *ls, gc_bench_ctx_t *ctx,
                                   uint32_t hz, uint32_t vec_len)
 {
@@ -1491,9 +1502,9 @@ static void run_gc_step_vec_case (link_state_t *ls, gc_bench_ctx_t *ctx,
       uint32_t preb = ctx->vm.gc_rebalance_count;
       uint8_t ph0 = ctx->vm.gc_phase;
       unsigned int key = irq_lock ();
-      uint32_t t0 = k_cycle_get_32 ();
+      uint32_t t0 = bench_cyc_now ();
       uint32_t r = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
-      uint32_t d = k_cycle_get_32 () - t0;
+      uint32_t d = bench_cyc_now () - t0;
       irq_unlock (key);
       if (r == 0u)
       {
@@ -1610,17 +1621,17 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
           freed0++;
       }
       key = irq_lock ();
-      t0 = k_cycle_get_32 ();
+      t0 = bench_cyc_now ();
       an_obg_shade_roots_bench (&ctx->vm, true);
-      d = k_cycle_get_32 () - t0;
+      d = bench_cyc_now () - t0;
       irq_unlock (key);
       if (d > cold0)
         cold0 = d;
 
       key = irq_lock ();
-      t0 = k_cycle_get_32 ();
+      t0 = bench_cyc_now ();
       an_obg_shade_roots_bench (&ctx->vm, true);
-      d = k_cycle_get_32 () - t0;
+      d = bench_cyc_now () - t0;
       irq_unlock (key);
       if (d > warm0)
         warm0 = d;
@@ -1658,17 +1669,17 @@ static void run_gc_step_roots_case (link_state_t *ls, gc_bench_ctx_t *ctx,
           freed8++;
       }
       key = irq_lock ();
-      t0 = k_cycle_get_32 ();
+      t0 = bench_cyc_now ();
       an_obg_shade_roots_bench (&ctx->vm, true);
-      d = k_cycle_get_32 () - t0;
+      d = bench_cyc_now () - t0;
       irq_unlock (key);
       if (d > cold8)
         cold8 = d;
 
       key = irq_lock ();
-      t0 = k_cycle_get_32 ();
+      t0 = bench_cyc_now ();
       an_obg_shade_roots_bench (&ctx->vm, true);
-      d = k_cycle_get_32 () - t0;
+      d = bench_cyc_now () - t0;
       irq_unlock (key);
       if (d > warm8)
         warm8 = d;
@@ -1722,10 +1733,12 @@ static void handle_cmd_gc_step_bench (link_state_t *ls)
     link_write_str (ls, "(error nomem \"gc-step-bench ctx alloc failed\")\n");
     return;
   }
-  link_printf (
-    ls,
-    "((gc-step-bench (gc . %s) (hz . %u) (irq-masked . #t) (probes . #f))\n",
-    gc_mode_name (), (unsigned int)hz);
+  bench_dwt_enable ();
+  link_printf (ls,
+               "((gc-step-bench (gc . %s) (hz . %u) (timer . dwt-cyccnt) "
+               "(irq-masked . #t) "
+               "(probes . #f))\n",
+               gc_mode_name (), (unsigned int)hz);
   for (i = 0u; i < 5u; i++)
     run_gc_step_vec_case (ls, ctx, hz, lens[i]);
   run_gc_step_roots_case (ls, ctx, hz);
