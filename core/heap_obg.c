@@ -63,6 +63,12 @@
 #define AN_GC_MARK 1u
 #define AN_GC_SWEEP 2u
 
+/* Hard real-time mode (f_max = 33%, S_max = 4 words): Major-only cycles,
+ * trigger just above f_max, fixed 8-word mark and 8-block sweep budgets. */
+#define AN_GC_RT_MARK_WORDS 8u
+#define AN_GC_RT_SWEEP_BLOCKS 8u
+#define AN_GC_RT_TRIGGER_PCT 35u
+
 #define MK_HDR(size, cls, kind, gen, col, rem, scr)                       \
   (((uint32_t)(size) & HDR_SIZE_MASK)                                     \
    | (((uint32_t)(cls) & 0x7u) << HDR_CLS_SHIFT)                          \
@@ -144,7 +150,7 @@ static void refill_cache (an_vm *vm, uint32_t cls)
     return;
   sw = CLS_WORDS (cls);
   stride = sw + 1u;
-  batch = cls_batch_tab[cls];
+  batch = vm->gc_hard_rt ? 1u : cls_batch_tab[cls];
   /*@ loop variant batch - k; */
   for (k = 0u; k < batch; k++)
   {
@@ -198,6 +204,7 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->rem_overflow = false;
   vm->gc_phase = AN_GC_IDLE;
   vm->gc_major = false;
+  vm->gc_hard_rt = false;
   vm->sweep_cur = 1u;
   vm->sweep_end = 1u;
   vm->gen1_min = long_words;
@@ -209,6 +216,7 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->gc_count = 0u;
   vm->gc_minor_count = 0u;
   vm->gc_major_count = 0u;
+  vm->gc_finish_count = 0u;
   vm->gc_rebalance_count = 0u;
   vm->alloc_cache_hits = 0u;
   vm->alloc_heap_carves = 0u;
@@ -458,9 +466,10 @@ static void obg_barrier_edge (an_vm *vm, uint32_t parent, uint32_t child)
   if (cgen == AN_GEN_FREE)
     return;
   /* Generational barrier: GEN2/PERM parent (or GEN1 ahead of sweep) -> GEN1
-   * child. */
-  if (((h & HDR_GEN_OLD_BIT) != 0u
-       || (vm->gc_phase == AN_GC_SWEEP && parent >= vm->sweep_cur))
+   * child. Skipped in hard real-time mode (Major-only never uses rem_set). */
+  if (!vm->gc_hard_rt
+      && ((h & HDR_GEN_OLD_BIT) != 0u
+          || (vm->gc_phase == AN_GC_SWEEP && parent >= vm->sweep_cur))
       && cgen == AN_GEN1)
     rem_record (vm, parent);
   /* Incremental tri-color barrier during MARK phase. */
@@ -906,7 +915,8 @@ static void shade_rem_set (an_vm *vm)
 
 static void gc_start (an_vm *vm, bool major)
 {
-  if (vm->rem_overflow || vm->minor_since_major >= AN_GC_MAJOR_EVERY)
+  if (vm->gc_hard_rt || vm->rem_overflow
+      || vm->minor_since_major >= AN_GC_MAJOR_EVERY)
     major = true;
   vm->gc_major = major;
   vm->gc_phase = AN_GC_MARK;
@@ -1348,6 +1358,43 @@ void an_gc (an_vm *vm)
   an_gc_major (vm);
 }
 
+void an_gc_set_hard_rt (an_vm *vm, bool enable, uint32_t trigger_pct)
+{
+  if (vm == NULL || vm->heap == NULL)
+    return;
+  if (enable)
+  {
+    uint32_t pct = (trigger_pct > 0u && trigger_pct <= 90u)
+                     ? trigger_pct
+                     : AN_GC_RT_TRIGGER_PCT;
+    uint32_t trig;
+    if (vm->gc_phase != AN_GC_IDLE && !vm->gc_major)
+      gc_finish (vm);
+    vm->gc_hard_rt = true;
+    trig = (vm->long_end / 100u) * pct + ((vm->long_end % 100u) * pct) / 100u;
+    if (trig < 1u)
+      trig = 1u;
+    vm->gc_trigger_live = trig;
+  }
+  else
+  {
+    vm->gc_hard_rt = false;
+    vm->gc_trigger_live = (vm->long_end - 1u) - (vm->long_end >> 2);
+    /* Force the next cycle to be Major to re-establish generational state. */
+    vm->rem_overflow = true;
+  }
+}
+
+uint32_t an_gc_fallback_finish_count (const an_vm *vm)
+{
+  return (vm != NULL) ? vm->gc_finish_count : 0u;
+}
+
+uint32_t an_gc_fallback_rebalance_count (const an_vm *vm)
+{
+  return (vm != NULL) ? vm->gc_rebalance_count : 0u;
+}
+
 /* Emergency cross-class free-run coalescing (only invoked when bump_cur hits
  * long_end AND Major GC still cannot satisfy a different size class).
  * Non-moving: merges contiguous FREE slots into bump_cur if they reach the
@@ -1690,31 +1737,46 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
   /* Incremental GC pacing using precomputed bitwise thresholds. */
   if (vm->gc_phase != AN_GC_IDLE)
   {
-    uint32_t work = AN_GC_STEP_WORK;
-    if (vm->gc_major || vm->live_words >= vm->gc_urgent_live)
+    if (vm->gc_hard_rt)
     {
-      uint32_t free_w = (vm->long_end > vm->live_words)
-                          ? (vm->long_end - vm->live_words)
-                          : 1u;
-      work = 16u + (vm->live_objs >> 7);
-      if (free_w < (vm->long_end >> 4))
-        work = 48u;
-      if (work > 48u)
-        work = 48u;
+      if (vm->gc_phase == AN_GC_MARK)
+        gc_mark_step (vm, AN_GC_RT_MARK_WORDS >> 2);
+      else if (vm->gc_phase == AN_GC_SWEEP)
+        gc_sweep_step (vm, AN_GC_RT_SWEEP_BLOCKS);
     }
-    an_gc_step (vm, work);
+    else
+    {
+      uint32_t work = AN_GC_STEP_WORK;
+      if (vm->gc_major || vm->live_words >= vm->gc_urgent_live)
+      {
+        uint32_t free_w = (vm->long_end > vm->live_words)
+                            ? (vm->long_end - vm->live_words)
+                            : 1u;
+        work = 16u + (vm->live_objs >> 7);
+        if (free_w < (vm->long_end >> 4))
+          work = 48u;
+        if (work > 48u)
+          work = 48u;
+      }
+      an_gc_step (vm, work);
+    }
   }
   else if (vm->live_words >= vm->gc_trigger_live
-           || (vm->bump_cur >= vm->gc_trigger_live && payload_words >= 64u
+           || (!vm->gc_hard_rt && vm->bump_cur >= vm->gc_trigger_live
+               && payload_words >= 64u
                && vm->cache_free[class_for_words (payload_words)] == 0u))
   {
-    gc_start (vm, false);
-    an_gc_step (vm, AN_GC_STEP_WORK);
+    gc_start (vm, vm->gc_hard_rt);
+    if (!vm->gc_hard_rt)
+      an_gc_step (vm, AN_GC_STEP_WORK);
   }
 
   r = try_alloc_long (vm, kind, payload_words);
   if (r != 0u)
     return r;
+
+  /* Allocation missed the bounded incremental path: record fallback. */
+  vm->gc_finish_count++;
 
   /* Slow path 1: during SWEEP, advance in small slices and stop as soon as a
    * slot of the requested class is reclaimed; otherwise finish the cycle. */
@@ -1753,7 +1815,7 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
 
   /* Slow path 3: try a Minor GC before paying for a full Major GC when
    * GEN1 objects exist and remembered-set overflow is not pending. */
-  if (vm->gen1_min < vm->gen1_max && !vm->rem_overflow
+  if (!vm->gc_hard_rt && vm->gen1_min < vm->gen1_max && !vm->rem_overflow
       && vm->minor_since_major < AN_GC_MAJOR_EVERY)
   {
     an_gc_minor (vm);

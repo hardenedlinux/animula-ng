@@ -455,6 +455,7 @@ typedef struct an_vm
   uint32_t cache_free[AN_OBG_CLASSES];
   uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
   bool gc_major;
+  bool gc_hard_rt;
   bool scratch_active;
   bool rem_overflow;
   uint32_t scratch_top;
@@ -467,6 +468,7 @@ typedef struct an_vm
   uint32_t minor_since_major;
   uint32_t gc_minor_count;
   uint32_t gc_major_count;
+  uint32_t gc_finish_count;
   uint32_t gc_rebalance_count;
   uint32_t scratch_peak_words;
   uint32_t scratch_oom_count;
@@ -754,6 +756,9 @@ void an_gc (an_vm *vm);
 void an_gc_minor (an_vm *vm);
 void an_gc_major (an_vm *vm);
 void an_gc_step (an_vm *vm, uint32_t work_budget);
+void an_gc_set_hard_rt (an_vm *vm, bool enable, uint32_t trigger_pct);
+uint32_t an_gc_fallback_finish_count (const an_vm *vm);
+uint32_t an_gc_fallback_rebalance_count (const an_vm *vm);
 void an_heap_mark_perm (an_vm *vm, uint32_t ref);
 uint32_t an_heap_live_objs (const an_vm *vm);
 void an_scratch_begin (an_vm *vm);

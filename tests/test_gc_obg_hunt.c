@@ -1416,6 +1416,98 @@ static void test_hunt_half_scanned_vector (void)
   }
 }
 
+/* ---------------------------------------------------------------- */
+/* Hunt 7: Hard real-time mode (33% live pair ring, 200k allocs)     */
+/* ---------------------------------------------------------------- */
+static void test_hunt_hard_rt_33pct_ring (void)
+{
+  const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
+  const uint32_t ring_len = 811u;     /* 811 * 5 = 4055 words = 33.0% live */
+  const uint32_t n_allocs = 200000u;
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[16], globals[8];
+  uint32_t head = 0u, tail = 0u, i;
+
+  init_vm (&vm, &prog, stack, 16u, globals, 8u, heap_bytes, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  for (i = 0u; i < ring_len; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    CHECK (p != 0u, "hunt7: initial ring alloc");
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)i));
+    an_heap_set (&vm, p, 2u, an_null ());
+    if (head == 0u)
+    {
+      head = p;
+      tail = p;
+      globals[0] = an_mk (AN_T_PAIR, 0u, head);
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+    else
+    {
+      an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+      tail = p;
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+  }
+
+  for (i = 0u; i < n_allocs; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    an_obj next_head;
+    if (p == 0u)
+    {
+      CHECK (false, "hunt7: OOM during 200k hard-rt ring");
+      break;
+    }
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)(ring_len + i)));
+    an_heap_set (&vm, p, 2u, an_null ());
+    an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+    tail = p;
+    globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    next_head = an_heap_get (&vm, head, 2u);
+    head = next_head.v;
+    globals[0] = next_head;
+  }
+
+  CHECK (an_gc_fallback_finish_count (&vm) == 0u,
+         "hunt7: zero gc_finish fallbacks at 33% live");
+  CHECK (an_gc_fallback_rebalance_count (&vm) == 0u,
+         "hunt7: zero rebalance fallbacks at 33% live");
+  CHECK (vm.gc_minor_count == 0u, "hunt7: Major-only (zero minor cycles)");
+  CHECK (vm.gc_major_count > 100u, "hunt7: >100 major cycles completed");
+
+  /* Verify every single pair in the 811-pair ring survived with exact ID. */
+  {
+    an_obj cur = globals[0];
+    uint32_t cnt = 0u;
+    int32_t expect = (int32_t)n_allocs;
+    while (cur.t == AN_T_PAIR && cnt <= ring_len + 1u)
+    {
+      int32_t v = an_int_val (an_heap_get (&vm, cur.v, 0u));
+      if (v != expect)
+      {
+        CHECK (false, "hunt7: ring sequence mismatch");
+        break;
+      }
+      expect++;
+      cnt++;
+      cur = an_heap_get (&vm, cur.v, 2u);
+    }
+    CHECK (cnt == ring_len, "hunt7: all 811 ring pairs intact");
+  }
+
+  /* Verify switching back to generational mode works cleanly. */
+  an_gc_set_hard_rt (&vm, false, 0u);
+  an_gc_major (&vm);
+  CHECK (an_heap_live_objs (&vm) == exact_reach (&vm, NULL),
+         "hunt7: exact reach == live_objs after mode exit");
+  verify_heap_invariants (&vm, "hunt7 final");
+  free (vm.heap);
+}
+
 int main (void)
 {
   test_hunt_promote_idle_uaf ();
@@ -1424,6 +1516,7 @@ int main (void)
   test_hunt_rebalance_fragmentation_torture ();
   test_hunt_random_oracle_fuzz ();
   test_hunt_half_scanned_vector ();
+  test_hunt_hard_rt_33pct_ring ();
   printf ("[gc-obg-hunt] checks=%d fail=%d hunt_hits=%d\n", g_checks, g_fail,
           g_hunt_hits);
   return (g_fail != 0) ? 1 : 0;
