@@ -129,10 +129,29 @@ loops (`GC=obg`, `-DAN_GC_OBG`), usable across both userland and
 | **W4** (1 MiB event stream, 2k x 64 allocs) | P99.9 170.8–181.3 us (Max 191 us) | **P99.9 2.24–2.40 us** (Max 2.44–4.04 us) | **47–71x** lower Max pause (`obg+scratch` **1.12–1.22 ms**, `gc=0`) |
 | **W5** (256 KiB fragmented, 50k allocs) | 2.86–3.07 ms (P99 1.34–1.47 us) | **0.44–0.48 ms** (**P99 0.05 us**, Max 0.09–1.51 us) | **6.4x** faster, **29x** lower P99 |
 
+### Real-Time Worst-Case Pause Windows (96 MHz STM32F411 Alonzo, 24 KiB OBG Heap)
+
+Measured directly on bare-metal hardware via Zephyr `k_cycle_get_32()` (`10.42 ns/cycle`, `34,040` timed allocations across 8 scenarios). Zero pauses `> 1 ms`. Zero `rebalance_free_runs()` calls. Zero static RAM overhead.
+
+| Scenario | n | avg (ns) | Max (us) | Max (cycles) | gc (`min/maj/reb`) | Exceedances (`>20/50/100/250/500/1000 us`) |
+|---|---:|---:|---:|---:|---:|---|
+| `rt2-burst-scratch` (8 KiB scratch) | 6,000 | 2,781 | **21** | 2,038 | `0/0/0` | `1 / 0 / 0 / 0 / 0 / 0` |
+| `rt1-steady-24k` (250 live, mixed) | 6,000 | 4,844 | **82** | 7,846 | `12/1/0` | `67 / 12 / 0 / 0 / 0 / 0` |
+| `rt4-mark-ovf` (450-node deep chain) | 5,000 | 4,365 | **88** | 8,422 | `9/1/0` | `72 / 19 / 0 / 0 / 0 / 0` |
+| `rt2-burst-long` (300 live, 150x40) | 6,000 | 4,365 | **93** | 8,975 | `9/1/0` | `84 / 15 / 0 / 0 / 0 / 0` |
+| `rt6-occ-92pct` (92% live) | 4,000 | 62,823 | **168** | 16,170 | `400/49/0` | `3599 / 1243 / 1144 / 0 / 0 / 0` |
+| `rt6-occ-85pct` (85% live) | 4,000 | 41,917 | **171** | 16,376 | `271/33/0` | `2386 / 1231 / 191 / 0 / 0 / 0` |
+| `rt5-rem-ovf` (200 GEN2 parents) | 5,000 | 8,073 | **343** | 32,894 | `20/3/0` | `281 / 98 / 23 / 3 / 0 / 0` |
+| `rt3-phase-rebal` (`cls 0` -> `64w/260w`) | 40 | 51,302 | **812** | 77,974 | `8/1/0` | `14 / 9 / 2 / 1 / 1 / 0` |
+
 ```sh
 make GC=obg                                   # Build userland VM with OBG-NG
 make kmod GC=obg KDIR=/lib/modules/$(uname -r)/build  # Build kernel module with OBG-NG
 make bench-gc                                 # Run pinned MS vs OBG-NG pause & throughput suite
+make bench-gc-rt                              # Run pinned real-time pause-window & spike-attribution suite
+sh tests/bench-gc-rt.sh --runs 3              # Repeat PC real-time pause-window benchmark 3 times
+sh tests/bench-alonzo-gc.sh --port /dev/ttyACM0       # Run bare-metal (gc-bench) on Alonzo via USB
+sh tests/bench-alonzo-gc.sh --ble --addr <MAC>        # Run bare-metal (gc-bench) on Alonzo via BLE
 ```
 
 ---
