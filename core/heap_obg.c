@@ -177,9 +177,9 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->long_end = long_words;
   vm->bump_cur = 1u;
   /* Pure bitwise pacing thresholds (no division on hot path):
-   * trigger incremental GC at 1/8 free (87.5% full), boost at 1/16 free. */
-  vm->gc_trigger_live = (long_words - 1u) - (long_words >> 3);
-  vm->gc_urgent_live = (long_words - 1u) - (long_words >> 4);
+   * trigger incremental GC at 1/4 free (75% full), boost at 1/8 free. */
+  vm->gc_trigger_live = (long_words - 1u) - (long_words >> 2);
+  vm->gc_urgent_live = (long_words - 1u) - (long_words >> 3);
   /*@ loop variant AN_OBG_CLASSES - i; */
   for (i = 0u; i < AN_OBG_CLASSES; i++)
     vm->cache_free[i] = 0u;
@@ -210,6 +210,8 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->scratch_peak_words = 0u;
   vm->scratch_oom_count = 0u;
   vm->promote_root = 0u;
+  vm->rescan_cur = 0u;
+  vm->perm_count = 0u;
   vm->scratch_active = false;
   vm->nroots = 0u;
 
@@ -246,6 +248,8 @@ void an_heap_mark_perm (an_vm *vm, uint32_t ref)
   if (old_gen == AN_GEN_FREE)
     return;
   vm->heap[ref] = SET_GEN (h, AN_GEN_PERM);
+  if (old_gen != AN_GEN_PERM)
+    vm->perm_count++;
   if (old_gen == AN_GEN1)
   {
     /* Preserve any existing GEN1 children across future Minor/active GC. */
@@ -550,7 +554,7 @@ static void shade_roots (an_vm *vm)
     an_memset (pq, 0, sizeof (pq));
     shade_scratch_long_refs (vm, vm->promote_root, pq);
   }
-  if (vm->gc_major)
+  if (vm->gc_major && vm->perm_count > 0u)
   {
     /* Unrooted PERM objects survive sweep unconditionally, so Major GC must
      * scan their children (rem_set is cleared at Major GC start). */
@@ -626,6 +630,7 @@ static void gc_start (an_vm *vm, bool major)
   vm->gc_phase = AN_GC_MARK;
   vm->mark_sp = 0u;
   vm->mark_overflow = false;
+  vm->rescan_cur = 0u;
   vm->sweep_cur = 1u;
   vm->alloc_since_gc = 0u;
 
@@ -670,9 +675,39 @@ static void rescan_gray (an_vm *vm)
   }
 }
 
+static void rescan_gray_step (an_vm *vm, uint32_t budget)
+{
+  uint32_t r = (vm->rescan_cur >= 1u) ? vm->rescan_cur : 1u;
+  uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  uint32_t max_blocks = budget << 2;
+  uint32_t seen = 0u;
+  if (max_blocks > 32u)
+    max_blocks = 32u;
+  /*@ loop variant lim - r; */
+  while (r < lim && seen < max_blocks && vm->mark_sp < (AN_MARK_STACK >> 1))
+  {
+    uint32_t h = vm->heap[r];
+    uint32_t sz = HDR_SIZE (h);
+    seen++;
+    if (HDR_GEN (h) != AN_GEN_FREE && HDR_COLOR (h) == AN_COL_GRAY)
+    {
+      vm->heap[r] = SET_COLOR (h, AN_COL_BLACK);
+      scan_children (vm, r);
+    }
+    if (sz >= lim - r)
+    {
+      r = lim;
+      break;
+    }
+    r += sz + 1u;
+  }
+  vm->rescan_cur = (r < lim) ? r : 0u;
+}
+
 static void drain_mark_all (an_vm *vm)
 {
   uint32_t passes = 0u;
+  vm->rescan_cur = 0u;
   /*@ loop variant vm->long_end - passes; */
   while (passes < vm->long_end)
   {
@@ -763,18 +798,24 @@ static void gc_mark_step (an_vm *vm, uint32_t budget)
 
   if (vm->mark_sp == 0u)
   {
-    if (vm->mark_overflow)
+    if (vm->rescan_cur != 0u || vm->mark_overflow)
     {
-      vm->mark_overflow = false;
-      rescan_gray (vm);
-      if (vm->mark_sp > 0u || vm->mark_overflow)
+      if (vm->rescan_cur == 0u)
+      {
+        vm->mark_overflow = false;
+        vm->rescan_cur = 1u;
+      }
+      rescan_gray_step (vm, budget);
+      if (vm->mark_sp > 0u || vm->rescan_cur != 0u || vm->mark_overflow)
         return;
     }
-    /* Atomic root re-check closes the stack-mutation window before sweep. */
+    /* Incremental root re-check closes the stack-mutation window before sweep
+     * without an unbounded drain_mark_all() pause. */
     shade_roots (vm);
     if (!vm->gc_major && vm->rem_count > 0u)
       shade_rem_set (vm);
-    drain_mark_all (vm);
+    if (vm->mark_sp > 0u || vm->mark_overflow)
+      return;
     begin_sweep (vm);
   }
 }
@@ -1263,9 +1304,14 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
     uint32_t work = AN_GC_STEP_WORK;
     if (vm->gc_major || vm->live_words >= vm->gc_urgent_live)
     {
-      work = 16u + (vm->live_objs >> 8);
-      if (work > 64u)
-        work = 64u;
+      uint32_t free_w = (vm->long_end > vm->live_words)
+                          ? (vm->long_end - vm->live_words)
+                          : 1u;
+      work = 16u + (vm->live_objs >> 7);
+      if (free_w < (vm->long_end >> 4))
+        work = 48u;
+      if (work > 48u)
+        work = 48u;
     }
     an_gc_step (vm, work);
   }
@@ -1279,7 +1325,15 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
   if (r != 0u)
     return r;
 
-  /* Slow path 1: finish any active cycle and retry. */
+  /* Slow path 1: during SWEEP, advance in small slices and stop as soon as a
+   * slot of the requested class is reclaimed; otherwise finish the cycle. */
+  while (vm->gc_phase == AN_GC_SWEEP)
+  {
+    gc_sweep_step (vm, 16u);
+    r = try_alloc_long (vm, kind, payload_words);
+    if (r != 0u)
+      return r;
+  }
   if (vm->gc_phase != AN_GC_IDLE)
   {
     bool was_major = vm->gc_major;
@@ -1294,10 +1348,20 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
     }
   }
 
-  /* Slow path 2: run a full Major GC to guarantee dead GEN2 reclamation.
-   * If Major GC reclaimed less than 1/4 of the heap while the bump frontier
-   * is near long_end and >50% of the heap is idle (stranded in other
-   * size-class caches after a phase shift), coalesce free runs once. */
+  /* Slow path 2: if bump_cur is near long_end while >50% of the heap is idle
+   * (stranded in other size-class caches), rebalance before paying for an
+   * emergency Major GC. */
+  if (vm->bump_cur >= vm->gc_trigger_live
+      && vm->live_words < (vm->long_end >> 1))
+  {
+    rebalance_free_runs (vm, payload_words);
+    r = try_alloc_long (vm, kind, payload_words);
+    if (r != 0u)
+      return r;
+  }
+
+  /* Slow path 3: run a full Major GC to guarantee dead GEN2 reclamation, then
+   * coalesce free runs if the heap still cannot satisfy the request. */
   {
     uint32_t live_before = vm->live_words;
     an_gc_major (vm);
@@ -1311,7 +1375,7 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
   if (r != 0u)
     return r;
 
-  /* Slow path 3: coalesce cross-class idle free runs (non-moving). */
+  /* Slow path 4: coalesce cross-class idle free runs (non-moving). */
   rebalance_free_runs (vm, payload_words);
   return try_alloc_long (vm, kind, payload_words);
 }
