@@ -1438,7 +1438,7 @@ static void run_gc_step_vec_case (link_state_t *ls, gc_bench_ctx_t *ctx,
 {
   const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
   const uint32_t n_pairs = 100u;
-  const uint32_t n_allocs = 4000u;
+  const uint32_t n_allocs = 8000u;
   uint32_t pairs[100];
   uint32_t vec, i;
   uint32_t max_cyc = 0u, max_idx = 0u;
@@ -1475,6 +1475,9 @@ static void run_gc_step_vec_case (link_state_t *ls, gc_bench_ctx_t *ctx,
   if (ok)
   {
     an_gc (&ctx->vm);
+    /* Force the very next incremental GC cycle to be a Major GC so the live
+     * GEN2 vector is genuinely sliced and scanned across allocations. */
+    ctx->vm.minor_since_major = AN_GC_MAJOR_EVERY;
     live_pct = (ctx->vm.live_words * 100u) / ctx->vm.long_end;
     min0 = ctx->vm.gc_minor_count;
     maj0 = ctx->vm.gc_major_count;
