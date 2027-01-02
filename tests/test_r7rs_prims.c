@@ -265,6 +265,67 @@ static void test_error_and_string_prims (void)
               && an_seq_byte (&vm, out, 3) == 0x80u,
             "string U+1F600 UTF-8");
 
+#if AN_FEAT_UTF8
+  /* UTF-8 list->string, string-length, string-ref, substring, %make-string */
+  {
+    an_obj l = an_null (), s, sub, ms;
+    CHECK_EQ (an_cons (&vm, an_mk (AN_T_CHAR, 0, 0x1F600u), l, &l) == AN_OK,
+              "cons U+1F600");
+    CHECK_EQ (an_cons (&vm, an_mk (AN_T_CHAR, 0, 0x4E2Du), l, &l) == AN_OK,
+              "cons U+4E2D");
+    CHECK_EQ (an_cons (&vm, an_mk (AN_T_CHAR, 0, 0x00E9u), l, &l) == AN_OK,
+              "cons U+00E9");
+    CHECK_EQ (an_cons (&vm, an_mk (AN_T_CHAR, 0, 'A'), l, &l) == AN_OK,
+              "cons 'A'");
+    args[0] = l;
+    CHECK_EQ (an_prim_call (&vm, 37, args, &s) == AN_OK, "list->string utf8");
+    CHECK_EQ (an_seq_len (&vm, s) == 10u, "utf8 byte len 1+2+3+4=10");
+    args[0] = s;
+    CHECK_EQ (an_prim_call (&vm, 110, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 4,
+              "string-length utf8 == 4");
+    args[1] = an_int (2);
+    CHECK_EQ (an_prim_call (&vm, 111, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 0x4E2Du,
+              "string-ref utf8[2] == U+4E2D");
+    args[1] = an_int (3);
+    CHECK_EQ (an_prim_call (&vm, 111, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 0x1F600u,
+              "string-ref utf8[3] == U+1F600");
+    args[1] = an_int (1);
+    args[2] = an_int (3);
+    CHECK_EQ (an_prim_call (&vm, 114, args, &sub) == AN_OK,
+              "substring utf8 1..3");
+    args[0] = sub;
+    CHECK_EQ (an_prim_call (&vm, 110, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 2,
+              "substring utf8 len == 2");
+    args[1] = an_int (0);
+    CHECK_EQ (an_prim_call (&vm, 111, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 0x00E9u,
+              "substring utf8[0] == U+00E9");
+    /* %make-string with 3-byte char */
+    args[0] = an_int (3);
+    args[1] = an_mk (AN_T_CHAR, 0, 0x4E2Du);
+    CHECK_EQ (an_prim_call (&vm, 108, args, &ms) == AN_OK, "%make-string utf8");
+    CHECK_EQ (an_seq_len (&vm, ms) == 9u, "%make-string utf8 byte len 9");
+    args[0] = ms;
+    CHECK_EQ (an_prim_call (&vm, 110, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 3,
+              "%make-string utf8 char len 3");
+    /* string-set! shrinking U+4E2D (3B) -> 'X' (1B) */
+    args[0] = ms;
+    args[1] = an_int (1);
+    args[2] = an_mk (AN_T_CHAR, 0, 'X');
+    CHECK_EQ (an_prim_call (&vm, 112, args, &out) == AN_OK,
+              "string-set! shrink utf8");
+    CHECK_EQ (an_seq_len (&vm, ms) == 7u, "string-set! shrunk byte len 7");
+    CHECK_EQ (an_prim_call (&vm, 111, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 'X',
+              "string-set! readback 'X'");
+  }
+#endif
+
   an_vm_fini (&vm);
 }
 

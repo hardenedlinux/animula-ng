@@ -12,6 +12,7 @@
 #include "../vos/vos.h"
 #include "an_internal.h"
 #include "prim_table.h"
+#include "utf8.h"
 
 #ifndef AN_READ_LINE_MAX
 #define AN_READ_LINE_MAX 256u
@@ -1672,33 +1673,6 @@ static AN_NOINLINE an_status prim_rationalize (an_vm *vm, an_obj a, an_obj b,
 }
 #endif
 
-static uint32_t utf8_encode (uint32_t cp, uint8_t buf[4])
-{
-  if (cp <= 0x7Fu)
-  {
-    buf[0] = (uint8_t)cp;
-    return 1u;
-  }
-  if (cp <= 0x7FFu)
-  {
-    buf[0] = (uint8_t)(0xC0u | (cp >> 6));
-    buf[1] = (uint8_t)(0x80u | (cp & 0x3Fu));
-    return 2u;
-  }
-  if (cp <= 0xFFFFu)
-  {
-    buf[0] = (uint8_t)(0xE0u | (cp >> 12));
-    buf[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-    buf[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
-    return 3u;
-  }
-  buf[0] = (uint8_t)(0xF0u | (cp >> 18));
-  buf[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
-  buf[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-  buf[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
-  return 4u;
-}
-
 /* ---------------------------------------------------------------- */
 /* Dispatch                                                           */
 /* ---------------------------------------------------------------- */
@@ -2871,31 +2845,59 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return AN_OK;
   case 37: /* list->string */
   {
-    uint32_t len = 0, i;
+    uint32_t blen = 0u;
     an_obj l = a;
     uint32_t guard = vm->heap_words;
     /*@ loop variant guard; */
     while (l.t == AN_T_PAIR && guard > 0u)
     {
-      if (an_car (vm, l).t != AN_T_CHAR)
+      an_obj ch = an_car (vm, l);
+      if (ch.t != AN_T_CHAR)
         return AN_E_TYPE;
-      len++;
+      if (ch.v > 0x10FFFFu)
+        return AN_E_RANGE;
+#if AN_FEAT_UTF8
+      {
+        uint8_t u8[4];
+        uint32_t n = an_utf8_encode (ch.v, u8);
+        if (blen > 0xFFFFu - n)
+          return AN_E_RANGE;
+        blen += n;
+      }
+#else
+      if (blen >= 0xFFFFu)
+        return AN_E_RANGE;
+      blen++;
+#endif
       guard--;
       l = an_cdr (vm, l);
     }
     if (l.t != AN_T_NULL)
       return AN_E_TYPE;
-    st = an_charge (vm, len);
+    st = an_charge (vm, blen);
     if (st == AN_OK)
-      st = an_new_bytes (vm, AN_T_MSTRING, len, out);
+      st = an_new_bytes (vm, AN_T_MSTRING, blen, out);
     if (st != AN_OK)
       return st;
     l = a;
-    /*@ loop variant len - i; */
-    for (i = 0; i < len; i++)
     {
-      an_heap_set_byte (vm, out->v, i, (uint8_t)an_car (vm, l).v);
-      l = an_cdr (vm, l);
+      uint32_t pos = 0u;
+      /*@ loop variant blen - pos; */
+      while (l.t == AN_T_PAIR && pos < blen)
+      {
+        an_obj ch = an_car (vm, l);
+#if AN_FEAT_UTF8
+        uint8_t u8[4];
+        uint32_t n = an_utf8_encode (ch.v, u8);
+        uint32_t j;
+        for (j = 0u; j < n; j++)
+          an_heap_set_byte (vm, out->v, pos + j, u8[j]);
+        pos += n;
+#else
+        an_heap_set_byte (vm, out->v, pos++, (uint8_t)ch.v);
+#endif
+        l = an_cdr (vm, l);
+      }
     }
     return AN_OK;
   }
@@ -2985,19 +2987,51 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     {
       if (b.t != AN_T_INT || an_int_val (b) < 0 || an_int_val (b) > 255)
         return AN_E_RANGE;
+      fill = (uint8_t)b.v;
+      st = an_charge (vm, k);
+      if (st == AN_OK)
+        st = an_new_bytes (vm, AN_T_MBV, k, out);
+      if (st != AN_OK)
+        return st;
+      /*@ loop variant k - i; */
+      for (i = 0u; i < k; i++)
+        an_heap_set_byte (vm, out->v, i, fill);
+      return AN_OK;
     }
-    else if (b.t != AN_T_CHAR)
+    if (b.t != AN_T_CHAR)
       return AN_E_TYPE;
+#if AN_FEAT_UTF8
+    {
+      uint8_t u8[4];
+      uint32_t w, total, j;
+      if (b.v > 0x10FFFFu)
+        return AN_E_RANGE;
+      w = an_utf8_encode (b.v, u8);
+      if (w > 0u && k > 0xFFFFu / w)
+        return AN_E_RANGE;
+      total = k * w;
+      st = an_charge (vm, total);
+      if (st == AN_OK)
+        st = an_new_bytes (vm, AN_T_MSTRING, total, out);
+      if (st != AN_OK)
+        return st;
+      for (i = 0u; i < k; i++)
+        for (j = 0u; j < w; j++)
+          an_heap_set_byte (vm, out->v, i * w + j, u8[j]);
+      return AN_OK;
+    }
+#else
     fill = (uint8_t)b.v;
     st = an_charge (vm, k);
     if (st == AN_OK)
-      st = an_new_bytes (vm, pn == 72 ? AN_T_MBV : AN_T_MSTRING, k, out);
+      st = an_new_bytes (vm, AN_T_MSTRING, k, out);
     if (st != AN_OK)
       return st;
     /*@ loop variant k - i; */
-    for (i = 0; i < k; i++)
+    for (i = 0u; i < k; i++)
       an_heap_set_byte (vm, out->v, i, fill);
     return AN_OK;
+#endif
   }
   case 73:
     if (!is_bv (a))
@@ -3008,50 +3042,125 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 111: /* string-ref */
   {
     uint32_t k, len;
-    if (pn == 74 ? !is_bv (a) : !is_str (a))
+    if (pn == 74)
+    {
+      if (!is_bv (a))
+        return AN_E_TYPE;
+      len = an_seq_len (vm, a);
+      if (b.t != AN_T_INT || an_int_val (b) < 0
+          || (uint32_t)an_int_val (b) >= len)
+        return AN_E_RANGE;
+      k = (uint32_t)an_int_val (b);
+      *out = an_int ((int32_t)an_seq_byte (vm, a, k));
+      return AN_OK;
+    }
+    if (!is_str (a))
       return AN_E_TYPE;
-    len = an_seq_len (vm, a);
-    if (b.t != AN_T_INT || an_int_val (b) < 0
-        || (uint32_t)an_int_val (b) >= len)
+    if (b.t != AN_T_INT || an_int_val (b) < 0)
       return AN_E_RANGE;
     k = (uint32_t)an_int_val (b);
-    if (pn == 74)
-      *out = an_int ((int32_t)an_seq_byte (vm, a, k));
-    else
-      *out = an_mk (AN_T_CHAR, 0, an_seq_byte (vm, a, k));
+#if AN_FEAT_UTF8
+    {
+      uint32_t off = 0u, blen = an_seq_len (vm, a), cp = 0u;
+      if (!an_utf8_char_to_byte (vm, a, k, &off) || off >= blen)
+        return AN_E_RANGE;
+      (void)an_utf8_decode_at (vm, a, off, blen, &cp);
+      *out = an_mk (AN_T_CHAR, 0u, cp);
+      return AN_OK;
+    }
+#else
+    len = an_seq_len (vm, a);
+    if (k >= len)
+      return AN_E_RANGE;
+    *out = an_mk (AN_T_CHAR, 0u, an_seq_byte (vm, a, k));
     return AN_OK;
+#endif
   }
   case 75:  /* bytevector-u8-set! */
   case 112: /* string-set! */
   {
     uint32_t k;
     uint8_t val;
-    if (a.t != (pn == 75 ? AN_T_MBV : AN_T_MSTRING))
-      return AN_E_TYPE;
-    if (b.t != AN_T_INT || an_int_val (b) < 0
-        || (uint32_t)an_int_val (b) >= an_seq_len (vm, a))
-      return AN_E_RANGE;
-    k = (uint32_t)an_int_val (b);
     if (pn == 75)
     {
+      if (a.t != AN_T_MBV)
+        return AN_E_TYPE;
+      if (b.t != AN_T_INT || an_int_val (b) < 0
+          || (uint32_t)an_int_val (b) >= an_seq_len (vm, a))
+        return AN_E_RANGE;
       if (c.t != AN_T_INT || an_int_val (c) < 0 || an_int_val (c) > 255)
         return AN_E_RANGE;
+      k = (uint32_t)an_int_val (b);
+      val = (uint8_t)c.v;
+      an_heap_set_byte (vm, a.v, k, val);
+      return AN_OK;
     }
-    else if (c.t != AN_T_CHAR)
+    if (a.t != AN_T_MSTRING || c.t != AN_T_CHAR)
       return AN_E_TYPE;
-    val = (uint8_t)c.v;
-    an_heap_set_byte (vm, a.v, k, val);
+    if (b.t != AN_T_INT || an_int_val (b) < 0)
+      return AN_E_RANGE;
+    k = (uint32_t)an_int_val (b);
+#if AN_FEAT_UTF8
+    {
+      uint32_t off = 0u, blen = an_seq_len (vm, a), old_cp = 0u;
+      uint32_t old_w, new_w, j;
+      uint8_t u8[4];
+      if (c.v > 0x10FFFFu)
+        return AN_E_RANGE;
+      if (!an_utf8_char_to_byte (vm, a, k, &off) || off >= blen)
+        return AN_E_RANGE;
+      old_w = an_utf8_decode_at (vm, a, off, blen, &old_cp);
+      new_w = an_utf8_encode (c.v, u8);
+      if (new_w > old_w)
+        return AN_E_RANGE; /* cannot grow fixed heap bytes block in place */
+      for (j = 0u; j < new_w; j++)
+        an_heap_set_byte (vm, a.v, off + j, u8[j]);
+      if (new_w < old_w)
+      {
+        uint32_t diff = old_w - new_w;
+        for (j = off + old_w; j < blen; j++)
+          an_heap_set_byte (vm, a.v, j - diff, an_heap_byte (vm, a.v, j));
+        an_heap_set_word (vm, a.v, AN_BYTES_W_LEN, blen - diff);
+      }
+      return AN_OK;
+    }
+#else
+    if (k >= an_seq_len (vm, a))
+      return AN_E_RANGE;
+    an_heap_set_byte (vm, a.v, k, (uint8_t)c.v);
     return AN_OK;
+#endif
   }
-  case 76:  /* %bytevector-copy bv start end */
-  case 116: /* %string-copy s start end */
-    if (pn == 76 ? !is_bv (a) : !is_str (a))
+  case 76: /* %bytevector-copy bv start end */
+    if (!is_bv (a))
       return AN_E_TYPE;
-    return seq_sub (vm, pn == 76 ? AN_T_MBV : AN_T_MSTRING, a, b, c, out);
+    return seq_sub (vm, AN_T_MBV, a, b, c, out);
   case 114: /* substring s start end */
+  case 116: /* %string-copy s start end */
     if (!is_str (a))
       return AN_E_TYPE;
+#if AN_FEAT_UTF8
+    {
+      uint32_t clen = an_utf8_char_count (vm, a);
+      uint32_t sc = 0u, ec = 0u, sb = 0u, eb = 0u;
+      st = index_arg (b, clen, &sc);
+      if (st == AN_OK)
+        st = index_arg (c, clen, &ec);
+      if (st != AN_OK)
+        return st;
+      if (sc > ec)
+        return AN_E_RANGE;
+      if (!an_utf8_char_to_byte (vm, a, sc, &sb)
+          || !an_utf8_char_to_byte (vm, a, ec, &eb))
+        return AN_E_RANGE;
+      st = an_new_bytes (vm, AN_T_MSTRING, eb - sb, out);
+      if (st != AN_OK)
+        return st;
+      return seq_copy (vm, *out, 0u, a, sb, eb);
+    }
+#else
     return seq_sub (vm, AN_T_MSTRING, a, b, c, out);
+#endif
   case 77:  /* %bytevector-copy! to at from start end */
   case 117: /* %string-copy! */
   {
@@ -3101,7 +3210,11 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 110:
     if (!is_str (a))
       return AN_E_TYPE;
+#if AN_FEAT_UTF8
+    *out = an_int ((int32_t)an_utf8_char_count (vm, a));
+#else
     *out = an_int ((int32_t)an_seq_len (vm, a));
+#endif
     return AN_OK;
   case 113:
   {
@@ -3248,7 +3361,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       return AN_E_TYPE;
     if (a.v > 0x10FFFFu)
       return AN_E_RANGE;
-    n = utf8_encode (a.v, utf8);
+    n = an_utf8_encode (a.v, utf8);
     st = an_charge (vm, n);
     if (st == AN_OK)
       st = an_new_bytes (vm, AN_T_MSTRING, n, out);
