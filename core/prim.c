@@ -2081,11 +2081,36 @@ bool an_prim_implemented (uint16_t pn)
   case 202: /* exact */
   case 204: /* char->integer */
   case 205: /* integer->char */
+#if AN_FEAT_TIME
+  case 264: /* current-jiffy */
+  case 265: /* jiffies-per-second */
+  case 266: /* current-second */
+#endif
+#if !defined(AN_NO_FLOAT)
+  case 267: /* sin */
+  case 268: /* cos */
+  case 269: /* tan */
+  case 270: /* asin */
+  case 271: /* acos */
+  case 272: /* %atan1 */
+  case 273: /* %atan2 */
+  case 274: /* exp */
+  case 275: /* %log1 */
+#if AN_FEAT_COMPLEX
+  case 276: /* make-rectangular */
+  case 277: /* make-polar */
+  case 278: /* real-part */
+  case 279: /* imag-part */
+  case 280: /* magnitude */
+  case 281: /* angle */
+#endif
+#endif
   case 282: /* bitwise-and */
   case 283: /* bitwise-ior */
   case 284: /* bitwise-xor */
   case 285: /* bitwise-not */
   case 286: /* arithmetic-shift */
+  case 287: /* %make-read-error */
   case 288: /* symbol->string */
   case 289: /* string->symbol */
     return true;
