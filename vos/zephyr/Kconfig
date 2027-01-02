@@ -31,6 +31,18 @@ config ANIMULA_MAX_FUNCS
 	  during an_load(). On 64 KiB MCU pools, the host default (4096) would
 	  consume ~48 KiB before an_vm_init() even runs.
 
+config ANIMULA_MAX_ACTORS
+	int "Maximum concurrent actors (including main)"
+	default 8
+	range 2 32
+	depends on ANIMULA_NG
+
+config ANIMULA_ACTOR_STACK
+	int "Per-actor value stack slots"
+	default 128
+	range 32 512
+	depends on ANIMULA_NG
+
 config ANIMULA_RX_RING_BYTES
 	int "VM console UART RX ring buffer size (bytes)"
 	default 512
@@ -87,7 +99,7 @@ config ANIMULA_FEAT_UTF8
 config ANIMULA_FEAT_PORTS
 	bool "Enable unified R7RS AN_T_PORT support"
 	default y
-	depends on ANIMULA_NG && !ANIMULA_PROFILE_RT
+	depends on ANIMULA_NG
 
 config ANIMULA_FEAT_LIBM
 	bool "Use platform libm for transcendental math (mutually exclusive)"

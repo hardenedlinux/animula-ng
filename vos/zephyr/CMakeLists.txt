@@ -77,6 +77,14 @@ if(CONFIG_ANIMULA_NG)
     target_compile_definitions(animula_ng PUBLIC
       AN_MAX_FUNCS=${CONFIG_ANIMULA_MAX_FUNCS}u)
   endif()
+  if(DEFINED CONFIG_ANIMULA_MAX_ACTORS)
+    target_compile_definitions(animula_ng PUBLIC
+      AN_MAX_ACTORS=${CONFIG_ANIMULA_MAX_ACTORS}u)
+  endif()
+  if(DEFINED CONFIG_ANIMULA_ACTOR_STACK)
+    target_compile_definitions(animula_ng PUBLIC
+      AN_ACTOR_STACK=${CONFIG_ANIMULA_ACTOR_STACK}u)
+  endif()
 
   target_link_libraries(animula_ng PUBLIC kernel)
 endif()

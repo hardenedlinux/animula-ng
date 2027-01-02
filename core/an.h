@@ -585,8 +585,12 @@ enum
 #define AN_PC_HALT 0xFFFFFFF1u
 
 #if !defined(AN_KERNEL)
+#ifndef AN_MAX_ACTORS
 #define AN_MAX_ACTORS 8u
+#endif
+#ifndef AN_ACTOR_STACK
 #define AN_ACTOR_STACK 128u
+#endif
 #define AN_MAILBOX_CAP 8u
 #define AN_ACTOR_QUANTUM 64u
 
