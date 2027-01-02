@@ -23,6 +23,7 @@
 #ifndef ANIMULA_VOS_ZEPHYR_H
 #define ANIMULA_VOS_ZEPHYR_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -33,6 +34,7 @@ void vos_zephyr_set_tx_stream_hook (void (*cb) (const uint8_t *buf, size_t len,
                                                 void *ctx),
                                     void *ctx);
 void vos_zephyr_set_led_hook (void (*cb) (uint32_t pin));
+void vos_zephyr_set_fs_mount_hook (bool (*ensure_fn) (void));
 void vos_zephyr_set_link_tx_hook (int32_t (*cb) (const uint8_t *buf,
                                                  size_t len));
 int32_t vos_zephyr_link_rx_push (const uint8_t *buf, size_t len);

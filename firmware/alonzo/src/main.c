@@ -3089,6 +3089,7 @@ int main (void)
 
   board_io_init ();
   vos_zephyr_set_led_hook (on_vm_led_write);
+  vos_zephyr_set_fs_mount_hook (tf_ensure_mount);
   vos_zephyr_set_link_tx_hook (alonzo_link_tx_cb);
   /* Instant green LED feedback during USB enumeration (zero timer IRQ load). */
   if (gpio_is_ready_dt (&led_green))

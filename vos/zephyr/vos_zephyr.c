@@ -693,6 +693,13 @@ int32_t os_event_pop (uint32_t *pid_out, uint32_t *pin_out, uint32_t *edge_out,
 /* --------------------------------------------------------------------------
  * File I/O (CONFIG_FILE_SYSTEM / FatFs).
  * -------------------------------------------------------------------------- */
+static bool (*g_fs_mount_hook) (void);
+
+void vos_zephyr_set_fs_mount_hook (bool (*ensure_fn) (void))
+{
+  g_fs_mount_hook = ensure_fn;
+}
+
 #if defined(CONFIG_FILE_SYSTEM)
 #define AN_ZEP_MAX_FILES 4
 static struct fs_file_t zephyr_files[AN_ZEP_MAX_FILES];
@@ -705,6 +712,8 @@ int32_t os_file_open (const char *path, uint32_t mode)
 
   if (!path || path[0] == '\0')
     return AN_VOS_EINVAL;
+  if (g_fs_mount_hook && !g_fs_mount_hook ())
+    return AN_VOS_EIO;
   if (mode == AN_FILE_READ)
     flags = FS_O_READ;
   else if (mode == AN_FILE_WRITE)
@@ -770,6 +779,8 @@ int32_t os_file_exists (const char *path)
   struct fs_dirent entry;
   if (!path || path[0] == '\0')
     return 0;
+  if (g_fs_mount_hook && !g_fs_mount_hook ())
+    return 0;
   return (fs_stat (path, &entry) == 0) ? 1 : 0;
 }
 
@@ -777,6 +788,8 @@ int32_t os_file_delete (const char *path)
 {
   if (!path || path[0] == '\0')
     return AN_VOS_EINVAL;
+  if (g_fs_mount_hook && !g_fs_mount_hook ())
+    return AN_VOS_EIO;
   return (fs_unlink (path) == 0) ? AN_VOS_OK : AN_VOS_ENOENT;
 }
 #else
@@ -1467,15 +1480,17 @@ static bool an_nvs_key_valid (const char *key)
 
 static int32_t an_nvs_path (const char *key, char *out, size_t cap)
 {
-  static const char prefix[] = "/SD:/.nvs/";
+  static const char prefix[] = "/SD:/nvs/";
   size_t plen = sizeof (prefix) - 1u;
   size_t klen;
   if (!an_nvs_key_valid (key))
     return AN_VOS_EINVAL;
+  if (g_fs_mount_hook && !g_fs_mount_hook ())
+    return AN_VOS_EIO;
   klen = strlen (key);
   if (plen + klen + 1u > cap)
     return AN_VOS_EINVAL;
-  (void)fs_mkdir ("/SD:/.nvs");
+  (void)fs_mkdir ("/SD:/nvs");
   memcpy (out, prefix, plen);
   memcpy (out + plen, key, klen + 1u);
   return AN_VOS_OK;
