@@ -188,6 +188,12 @@ bench-gc-rt:
 	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/bench-gc-rt
 	sh tests/bench-gc-rt.sh
 
+bench-scheme:
+	$(MAKE) build/linux/animula-vm
+	$(MAKE) SUFFIX=-switch DISPATCH=-DAN_DISPATCH_SWITCH build/linux-switch/animula-vm
+	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/animula-vm
+	sh tests/bench-scheme.sh
+
 $(BUILD)/%.o: %.c core/an.h core/an_internal.h core/prim_table.h core/heap_ms.c core/heap_obg.c vos/vos.h vos/vos_types.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(VOS_DEF) $(SBL_INC) -c -o $@ $<
