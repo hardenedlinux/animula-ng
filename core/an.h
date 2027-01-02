@@ -32,6 +32,12 @@
 #endif
 #endif
 
+#if defined(__GNUC__)
+#define AN_NOINLINE __attribute__ ((noinline))
+#else
+#define AN_NOINLINE
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Limits                                                               */
 /* ------------------------------------------------------------------ */

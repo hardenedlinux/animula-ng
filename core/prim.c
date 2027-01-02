@@ -305,8 +305,8 @@ static uint32_t bn_sub_mag (const uint32_t *a, uint32_t na, const uint32_t *b,
   return na;
 }
 
-static an_status bn_add_sub (an_vm *vm, an_obj ao, an_obj bo, bool sub,
-                             an_obj *out)
+static AN_NOINLINE an_status bn_add_sub (an_vm *vm, an_obj ao, an_obj bo,
+                                         bool sub, an_obj *out)
 {
   uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
   uint32_t res[AN_BIGNUM_MAX_LIMBS + 1u];
@@ -344,7 +344,8 @@ static an_status bn_add_sub (an_vm *vm, an_obj ao, an_obj bo, bool sub,
   return bn_make (vm, rneg, res, nr, out);
 }
 
-static an_status bn_mul (an_vm *vm, an_obj ao, an_obj bo, an_obj *out)
+static AN_NOINLINE an_status bn_mul (an_vm *vm, an_obj ao, an_obj bo,
+                                     an_obj *out)
 {
   uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
   uint32_t res[AN_BIGNUM_MAX_LIMBS + 2u];
@@ -442,22 +443,32 @@ static an_status bn_divmod_mag (const uint32_t *a, uint32_t na,
   return AN_OK;
 }
 
-static an_status bn_div_op (an_vm *vm, int mode, an_obj ao, an_obj bo,
-                            an_obj *out)
+static AN_NOINLINE an_status bn_div_op (an_vm *vm, int mode, an_obj ao,
+                                        an_obj bo, an_obj *out)
 {
   /* mode: 0=exact_div, 1=modulo, 2=remainder, 3=floor_quo, 4=trunc_quo */
-  uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
-  uint32_t q[AN_BIGNUM_MAX_LIMBS], r[AN_BIGNUM_MAX_LIMBS + 1u];
+  uint32_t *buf = (uint32_t *)os_malloc ((4u * AN_BIGNUM_MAX_LIMBS + 1u)
+                                         * sizeof (uint32_t));
+  uint32_t *a, *b, *q, *r;
   bool na_neg = false, nb_neg = false;
-  uint32_t na = bn_read_mag (vm, ao, a, &na_neg);
-  uint32_t nb = bn_read_mag (vm, bo, b, &nb_neg);
-  uint32_t nq = 0u, nr = 0u;
+  uint32_t na, nb, nq = 0u, nr = 0u;
   an_status st;
+  if (!buf)
+    return AN_E_NOMEM;
+  a = buf;
+  b = a + AN_BIGNUM_MAX_LIMBS;
+  q = b + AN_BIGNUM_MAX_LIMBS;
+  r = q + AN_BIGNUM_MAX_LIMBS;
+  na = bn_read_mag (vm, ao, a, &na_neg);
+  nb = bn_read_mag (vm, bo, b, &nb_neg);
   if (nb == 0u)
-    return AN_E_DIVZERO;
+  {
+    st = AN_E_DIVZERO;
+    goto done;
+  }
   st = bn_divmod_mag (a, na, b, nb, q, &nq, r, &nr);
   if (st != AN_OK)
-    return st;
+    goto done;
   if (mode == 0)
   {
     if (nr != 0u)
@@ -470,17 +481,26 @@ static an_status bn_div_op (an_vm *vm, int mode, an_obj ao, an_obj bo,
         double db = (bo.t == AN_T_BIGNUM) ? bn_to_double (vm, bo)
                                           : (double)an_int_val (bo);
         *out = an_real (da / db);
-        return AN_OK;
+        st = AN_OK;
+        goto done;
       }
 #endif
-      return AN_E_OVERFLOW;
+      st = AN_E_OVERFLOW;
+      goto done;
     }
-    return bn_make (vm, na_neg != nb_neg, q, nq, out);
+    st = bn_make (vm, na_neg != nb_neg, q, nq, out);
+    goto done;
   }
   if (mode == 2) /* remainder: same sign as dividend */
-    return bn_make (vm, na_neg, r, nr, out);
+  {
+    st = bn_make (vm, na_neg, r, nr, out);
+    goto done;
+  }
   if (mode == 4) /* truncate-quotient */
-    return bn_make (vm, na_neg != nb_neg, q, nq, out);
+  {
+    st = bn_make (vm, na_neg != nb_neg, q, nq, out);
+    goto done;
+  }
   /* floor_quo (3) / modulo (1): if rem != 0 and signs differ, adjust by 1 */
   if (nr != 0u && na_neg != nb_neg)
   {
@@ -488,18 +508,24 @@ static an_status bn_div_op (an_vm *vm, int mode, an_obj ao, an_obj bo,
     {
       uint32_t one = 1u;
       nq = bn_add_mag (q, nq, &one, 1u, q);
-      return bn_make (vm, true, q, nq, out);
+      st = bn_make (vm, true, q, nq, out);
+      goto done;
     }
     else
     {
-      uint32_t mr[AN_BIGNUM_MAX_LIMBS + 1u];
-      uint32_t nmr = bn_sub_mag (b, nb, r, nr, mr);
-      return bn_make (vm, nb_neg, mr, nmr, out);
+      /* Reuse a as scratch for |b| - |r| (nb <= AN_BIGNUM_MAX_LIMBS). */
+      uint32_t nmr = bn_sub_mag (b, nb, r, nr, a);
+      st = bn_make (vm, nb_neg, a, nmr, out);
+      goto done;
     }
   }
   if (mode == 3)
-    return bn_make (vm, na_neg != nb_neg, q, nq, out);
-  return bn_make (vm, nb_neg, r, nr, out);
+    st = bn_make (vm, na_neg != nb_neg, q, nq, out);
+  else
+    st = bn_make (vm, nb_neg, r, nr, out);
+done:
+  os_free (buf);
+  return st;
 }
 
 static bool to_num (an_obj o, num *x)

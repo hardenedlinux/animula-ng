@@ -266,7 +266,7 @@ static void put_seq (const an_vm *vm, an_obj o)
     os_write (buf, k);
 }
 
-static void put_bignum (const an_vm *vm, an_obj o)
+static AN_NOINLINE void put_bignum (const an_vm *vm, an_obj o)
 {
   uint32_t tmp[AN_BIGNUM_MAX_LIMBS];
   uint32_t chunks[70]; /* 2048 bits < 617 decimal digits < 69 * 9 digits */
