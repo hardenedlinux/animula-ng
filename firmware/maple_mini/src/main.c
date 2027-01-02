@@ -147,7 +147,7 @@ static void link_write_str (const char *s)
 
 static void link_printf (const char *fmt, ...)
 {
-  char buf[240];
+  char buf[180];
   va_list ap;
   int n;
   va_start (ap, fmt);
@@ -178,18 +178,14 @@ static an_status run_lef_ram (const uint8_t *buf, uint32_t len,
     = {8192u, 6144u, 4096u, 3072u, 2048u, 1024u};
   an_prog prog;
   an_config cfg;
-  char err[AN_ERRMSG];
   an_status st;
   size_t hi;
 
-  err[0] = '\0';
-  st = an_load (buf, len, AN_TIER_FULL, &prog, err, sizeof (err));
+  if (err_out && err_cap > 0u)
+    err_out[0] = '\0';
+  st = an_load (buf, len, AN_TIER_FULL, &prog, err_out, (uint32_t)err_cap);
   if (st != AN_OK)
-  {
-    if (err_out && err_cap > 0u)
-      (void)snprintf (err_out, err_cap, "%s", err);
     return st;
-  }
 
   cfg.stack_slots = MAPLE_VM_STACK_SLOTS;
   cfg.scratch_bytes = 0u;
