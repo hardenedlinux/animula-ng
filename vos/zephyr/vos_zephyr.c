@@ -267,8 +267,12 @@ const char *os_platform (void)
 
 const char *os_board_id (void)
 {
-#ifdef CONFIG_BOARD
-  return CONFIG_BOARD;
+#if defined(CONFIG_BOARD)
+#if defined(CONFIG_BOARD_REVISION)
+  if (CONFIG_BOARD_REVISION[0] != '\0')
+    return CONFIG_BOARD "@" CONFIG_BOARD_REVISION;
+#endif
+  return CONFIG_BOARD "@1.0.0";
 #else
   return "zephyr-generic";
 #endif
