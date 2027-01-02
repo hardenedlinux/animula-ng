@@ -21,7 +21,7 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 296u
+#define AN_PRIM_COUNT 297u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
 #define AN_HCAT_COUNT 3u
@@ -331,6 +331,7 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 293 nvs-set! */
   1, /* 294 nvs-delete! */
   1, /* 295 uptime-ms */
+  1, /* 296 sched-me-to-os! */
 };
 
 /* 0: not a categorized helper; otherwise 1 + category bit index */
@@ -346,7 +347,7 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
@@ -367,7 +368,7 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   2, 2, 1, 1, 1, 1, 1, 0, 2, 1, 0, 2, 2, 1, 2, 2, 1, 1, 2, 2, 2, 3, 2, 1, 3,
   1, 2, 3, 1, 0, 3, 0, 0, 1, 1, 3, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0,
   1, 1, 0, 1, 3, 1, 1, 1, 2, 2, 1, 1, 2, 2, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 1,
-  1, 2, 2, 1, 1, 1, 1, 2, 2, 2, 1, 2, 2, 1, 1, 1, 1, 1, 2, 1, 0,
+  1, 2, 2, 1, 1, 1, 1, 2, 2, 2, 1, 2, 2, 1, 1, 1, 1, 1, 2, 1, 0, 0,
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -667,6 +668,7 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "nvs-set!",
   "nvs-delete!",
   "uptime-ms",
+  "sched-me-to-os!",
 };
 
 #endif

@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1011,5 +1012,10 @@ int32_t os_nvs_del (const char *key)
   if (unlink (path) != 0)
     return (errno == ENOENT) ? AN_VOS_ENOENT : AN_VOS_EIO;
   return AN_VOS_OK;
+}
+
+void os_yield (void)
+{
+  (void)sched_yield ();
 }
 #endif

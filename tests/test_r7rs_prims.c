@@ -1064,6 +1064,10 @@ static void test_vos_random_nvs_uptime (void)
     CHECK_EQ (t2 >= t1, "uptime-ms monotonic");
   }
 
+  /* sched-me-to-os! (296) */
+  CHECK_EQ (an_prim_call (&vm, 296, args, &out) == AN_OK,
+            "sched-me-to-os! returns ok");
+
   an_vm_fini (&vm);
 }
 

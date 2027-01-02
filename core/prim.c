@@ -2172,6 +2172,7 @@ bool an_prim_implemented (uint16_t pn)
   case 293: /* nvs-set! */
   case 294: /* nvs-delete! */
   case 295: /* uptime-ms */
+  case 296: /* sched-me-to-os! */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -4613,6 +4614,10 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return prim_nvs_del (vm, a, out);
   case 295: /* uptime-ms */
     *out = an_int ((int32_t)((os_time_ns () / 1000000ULL) & 0x7FFFFFFFULL));
+    return AN_OK;
+  case 296: /* sched-me-to-os! */
+    os_yield ();
+    *out = an_unspec ();
     return AN_OK;
 #endif
   default:

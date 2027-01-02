@@ -169,6 +169,7 @@ int32_t os_random (uint8_t *buf, size_t len);
 int32_t os_nvs_get (const char *key, uint8_t *buf, size_t cap);
 int32_t os_nvs_set (const char *key, const uint8_t *buf, size_t len);
 int32_t os_nvs_del (const char *key);
+void os_yield (void);
 #endif
 
 #endif /* ANIMULA_VOS_H */

@@ -1574,3 +1574,8 @@ int32_t os_nvs_del (const char *key)
   return AN_VOS_ENOTSUP;
 }
 #endif
+
+void os_yield (void)
+{
+  k_yield ();
+}

@@ -573,7 +573,9 @@
   (prim 294 nvs-delete!            (arity 1) (full check) (kernel reject)
         (note "(nvs-delete! key): delete persistent NVS key; returns #t or #f"))
   (prim 295 uptime-ms              (arity 0) (full allow) (kernel reject)
-        (note "(uptime-ms): return monotonic uptime in milliseconds (non-negative int32)")))
+        (note "(uptime-ms): return monotonic uptime in milliseconds (non-negative int32)"))
+  (prim 296 sched-me-to-os!        (arity 0) (full allow) (kernel reject)
+        (note "(sched-me-to-os!): cooperatively yield the VM thread to the host OS scheduler")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).
