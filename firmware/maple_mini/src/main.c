@@ -25,6 +25,7 @@
  */
 #include "ble_frame.h"
 #include "core/an.h"
+#include "core/an_internal.h"
 #include "vos/vos.h"
 #include "vos/zephyr/vos_zephyr.h"
 
@@ -201,7 +202,7 @@ static void tx_stream_cb (const uint8_t *buf, size_t len, void *ctx)
 
 static bool status_is_ok (an_status st)
 {
-  return st == AN_OK || st == AN_HALTED;
+  return st == AN_OK || st == AN_HALT;
 }
 
 static an_status run_lef_ram (const uint8_t *buf, uint32_t len,
@@ -382,7 +383,7 @@ static void handle_frame (const alonzo_frame *f)
       break;
     }
     xfer_abort ();
-    g_xfer.ram_buf = (uint8_t *)os_alloc (info.total_size);
+    g_xfer.ram_buf = (uint8_t *)os_malloc (info.total_size);
     if (!g_xfer.ram_buf)
     {
       send_ack (f->seq, XFER_ERR_NOMEM);
@@ -478,7 +479,7 @@ int main (void)
 
   for (;;)
   {
-    int32_t n = os_read (rx_buf, sizeof (rx_buf));
+    int32_t n = os_read (rx_buf, sizeof (rx_buf), 10u);
     if (n > 0)
     {
       int32_t i;
