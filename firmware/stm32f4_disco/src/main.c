@@ -467,6 +467,7 @@ static void handle_frame (const alonzo_frame *f)
     g_xfer.ram_buf = NULL;
     g_xfer.active = false;
     send_ack (f->seq, XFER_OK);
+    k_msleep (20);
 
     err[0] = '\0';
     st = run_lef_ram (buf, sz, &gc, err, sizeof (err));
