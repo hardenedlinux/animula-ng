@@ -34,7 +34,7 @@ config ANIMULA_MAX_FUNCS
 config ANIMULA_MAX_ACTORS
 	int "Maximum concurrent actors (including main)"
 	default 8
-	range 2 32
+	range 1 32
 	depends on ANIMULA_NG
 
 config ANIMULA_ACTOR_STACK

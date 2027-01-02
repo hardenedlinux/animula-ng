@@ -1991,7 +1991,7 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
 #if !defined(AN_KERNEL)
   vm->main_stack = vm->stack;
   vm->main_stack_cap = vm->stack_cap;
-  if (cfg->tier == AN_TIER_FULL)
+  if (cfg->tier == AN_TIER_FULL && AN_MAX_ACTORS > 1u)
   {
     vm->actor_stacks = (an_obj *)os_malloc ((size_t)(AN_MAX_ACTORS - 1u)
                                             * AN_ACTOR_STACK * sizeof (an_obj));
