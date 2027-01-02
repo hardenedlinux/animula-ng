@@ -1832,9 +1832,9 @@ void an_gc_set_hard_rt (an_vm *vm, bool enable, uint32_t trigger_pct)
     vm->gc_hard_rt = true;
     if (pct > 40u)
     {
-      /* f_max = 50% contract: 16 words mark, 12 blocks sweep per alloc. */
+      /* f_max = 50% contract: 16 words mark, 8 blocks sweep per alloc. */
       vm->rt_mark_words = 16u;
-      vm->rt_sweep_blocks = 12u;
+      vm->rt_sweep_blocks = AN_GC_RT_SWEEP_BLOCKS;
     }
     else
     {
