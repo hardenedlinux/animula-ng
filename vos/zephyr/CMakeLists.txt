@@ -77,4 +77,6 @@ if(CONFIG_ANIMULA_NG)
     target_compile_definitions(animula_ng PUBLIC
       AN_MAX_FUNCS=${CONFIG_ANIMULA_MAX_FUNCS}u)
   endif()
+
+  target_link_libraries(animula_ng PUBLIC kernel)
 endif()
