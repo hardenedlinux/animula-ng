@@ -37,8 +37,10 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
+#include <zephyr/usb/usb_device.h>
 
 #define MAPLE_FW_VERSION "0.6.1"
 #define MAPLE_VM_STACK_SLOTS 128u
@@ -54,8 +56,29 @@
 
 static const struct gpio_dt_spec g_led
   = GPIO_DT_SPEC_GET_OR (DT_ALIAS (led0), gpios, {0});
+static const struct gpio_dt_spec g_usb_disc
+  = GPIO_DT_SPEC_GET_OR (DT_ALIAS (usb_disc), gpios, {0});
 static const struct device *const g_uart
   = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
+
+static int maple_usb_boot_init (void)
+{
+  int err;
+
+  if (g_usb_disc.port && gpio_is_ready_dt (&g_usb_disc))
+  {
+    (void)gpio_pin_configure_dt (&g_usb_disc, GPIO_OUTPUT_INACTIVE);
+    k_msleep (50);
+  }
+  err = usb_enable (NULL);
+  if (err != 0)
+    return err;
+  if (g_usb_disc.port && gpio_is_ready_dt (&g_usb_disc))
+    (void)gpio_pin_set_dt (&g_usb_disc, 1);
+  return 0;
+}
+
+SYS_INIT (maple_usb_boot_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
 static an_vm g_vm;
 static alonzo_frame_rx g_rx;
