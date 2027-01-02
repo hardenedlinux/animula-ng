@@ -592,7 +592,10 @@ typedef struct
   uint32_t edge;
 } an_irq_ev_t;
 
-K_MSGQ_DEFINE (an_irq_msgq, sizeof (an_irq_ev_t), 32, 4);
+#ifndef CONFIG_ANIMULA_IRQ_Q_CAP
+#define CONFIG_ANIMULA_IRQ_Q_CAP 32
+#endif
+K_MSGQ_DEFINE (an_irq_msgq, sizeof (an_irq_ev_t), CONFIG_ANIMULA_IRQ_Q_CAP, 4);
 
 static struct gpio_callback an_gpio_cbs[ARRAY_SIZE (zephyr_gpio_tab)];
 static uint32_t an_gpio_cb_pid[ARRAY_SIZE (zephyr_gpio_tab)];
@@ -1337,7 +1340,10 @@ int32_t os_wifi_status (void)
 /* --------------------------------------------------------------------------
  * Multiplexed app-data link channel (e.g. Alonzo FT_PUBSUB 0x20).
  * -------------------------------------------------------------------------- */
-#define AN_ZEP_LINK_Q_CAP 8u
+#ifndef CONFIG_ANIMULA_LINK_Q_CAP
+#define CONFIG_ANIMULA_LINK_Q_CAP 8
+#endif
+#define AN_ZEP_LINK_Q_CAP CONFIG_ANIMULA_LINK_Q_CAP
 typedef struct
 {
   uint16_t len;

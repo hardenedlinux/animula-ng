@@ -37,6 +37,18 @@ config ANIMULA_RX_RING_BYTES
 	range 64 4096
 	depends on ANIMULA_NG
 
+config ANIMULA_IRQ_Q_CAP
+	int "GPIO IRQ event queue depth"
+	default 32
+	range 4 64
+	depends on ANIMULA_NG
+
+config ANIMULA_LINK_Q_CAP
+	int "Multiplexed link RX queue depth (FT_PUBSUB)"
+	default 8
+	range 1 16
+	depends on ANIMULA_NG
+
 config ANIMULA_CONSOLE_ON_USART1
 	bool "Route VM os_read/os_write to zephyr,console (USART1)"
 	default n
