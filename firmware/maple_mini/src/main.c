@@ -17,11 +17,12 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 /*
- * Lean USB-CDC-only Animula-NG firmware for Maple Mini (STM32F103CBT6,
- * 128 KiB Flash / 20 KiB SRAM). No BLE, no filesystem, no USB MSC.
+ * Lean USART1-TTY Animula-NG firmware for Maple Mini (STM32F103CBT6,
+ * 128 KiB Flash / 20 KiB SRAM). No USB stack, no BLE, no filesystem.
  *
- * Speaks the same 0xA1 0x5A framed protocol as Alonzo so `animula-cli`
- * (`repl`, `run-ram`, `eval`, `cmd`) works out of the box over /dev/ttyACM0.
+ * Speaks the same 0xA1 0x5A framed protocol as Alonzo over USART1
+ * (PA9=TX / PA10=RX, 115200 8N1) so `animula-cli -p /dev/ttyUSB0 repl`
+ * works out of the box, while leaving ~10+ KiB RAM for the VM pool + OBG-NG.
  */
 #include "ble_frame.h"
 #include "core/an.h"
@@ -36,16 +37,12 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/uart.h>
-#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/reboot.h>
-#include <zephyr/usb/usbd.h>
 
 #define MAPLE_FW_VERSION "0.6.1"
-#define MAPLE_USB_VID 0x2FE3u
-#define MAPLE_USB_PID 0x0102u
-#define MAPLE_VM_STACK_SLOTS 64u
-#define MAPLE_VM_DEPTH_LIMIT 32u
+#define MAPLE_VM_STACK_SLOTS 128u
+#define MAPLE_VM_DEPTH_LIMIT 48u
 #define MAPLE_LINE_MAX 128u
 
 #define XFER_OK 0u
@@ -55,18 +52,8 @@
 #define XFER_ERR_CRC 5u
 #define XFER_ERR_STATE 6u
 
-USBD_DEVICE_DEFINE (maple_usbd, DEVICE_DT_GET (DT_NODELABEL (zephyr_udc0)),
-                    MAPLE_USB_VID, MAPLE_USB_PID);
-USBD_DESC_LANG_DEFINE (maple_lang);
-USBD_DESC_MANUFACTURER_DEFINE (maple_mfr, "HardenedVault");
-USBD_DESC_PRODUCT_DEFINE (maple_product, "Animula Maple Mini");
-USBD_DESC_CONFIG_DEFINE (maple_fs_cfg_desc, "FS Configuration");
-USBD_CONFIGURATION_DEFINE (maple_fs_config, 0, 125, &maple_fs_cfg_desc);
-
 static const struct gpio_dt_spec g_led
   = GPIO_DT_SPEC_GET_OR (DT_ALIAS (led0), gpios, {0});
-static const struct gpio_dt_spec g_usb_disc
-  = GPIO_DT_SPEC_GET_OR (DT_ALIAS (usb_disc), gpios, {0});
 static const struct device *const g_uart
   = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
 
@@ -88,50 +75,6 @@ typedef struct
 } maple_xfer_t;
 
 static maple_xfer_t g_xfer;
-
-static int maple_usb_boot_init (void)
-{
-  int err;
-
-  if (g_usb_disc.port && gpio_is_ready_dt (&g_usb_disc))
-  {
-    (void)gpio_pin_configure_dt (&g_usb_disc, GPIO_OUTPUT_INACTIVE);
-    k_msleep (50);
-  }
-
-  err = usbd_add_descriptor (&maple_usbd, &maple_lang);
-  if (err != 0)
-    return err;
-  err = usbd_add_descriptor (&maple_usbd, &maple_mfr);
-  if (err != 0)
-    return err;
-  err = usbd_add_descriptor (&maple_usbd, &maple_product);
-  if (err != 0)
-    return err;
-  err = usbd_add_configuration (&maple_usbd, USBD_SPEED_FS, &maple_fs_config);
-  if (err != 0)
-    return err;
-  err = usbd_register_class (&maple_usbd, "cdc_acm_0", USBD_SPEED_FS, 1);
-  if (err != 0)
-    return err;
-  err = usbd_device_set_code_triple (&maple_usbd, USBD_SPEED_FS,
-                                     USB_BCC_MISCELLANEOUS, 0x02, 0x01);
-  if (err != 0)
-    return err;
-  err = usbd_init (&maple_usbd);
-  if (err != 0)
-    return err;
-  err = usbd_enable (&maple_usbd);
-  if (err != 0)
-    return err;
-
-  if (g_usb_disc.port && gpio_is_ready_dt (&g_usb_disc))
-    (void)gpio_pin_set_dt (&g_usb_disc, 1);
-
-  return 0;
-}
-
-SYS_INIT (maple_usb_boot_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
 static void usb_write_raw (const uint8_t *buf, size_t len)
 {
@@ -208,7 +151,8 @@ static bool status_is_ok (an_status st)
 static an_status run_lef_ram (const uint8_t *buf, uint32_t len,
                               uint32_t *gc_out, char *err_out, size_t err_cap)
 {
-  static const uint32_t heap_sizes[] = {3072u, 2048u, 1536u, 1024u};
+  static const uint32_t heap_sizes[]
+    = {8192u, 6144u, 4096u, 3072u, 2048u, 1024u};
   an_prog prog;
   an_config cfg;
   char err[AN_ERRMSG];

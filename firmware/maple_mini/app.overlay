@@ -2,16 +2,7 @@
 /*
  * Copyright (C) 2027
  *     "Mu Lei" known as "NalaGinrut" <roy@hardenedlinux.org>
+ *
+ * Console stays on USART1 (PA9=TX / PA10=RX, silkscreen 26/25) as defined
+ * in animula_maple_mini.dts to save ~7.5 KiB RAM and ~20 KiB Flash over USB CDC.
  */
-
-/ {
-	chosen {
-		zephyr,console = &cdc_acm_uart0;
-	};
-};
-
-&zephyr_udc0 {
-	cdc_acm_uart0: cdc_acm_uart0 {
-		compatible = "zephyr,cdc-acm-uart";
-	};
-};
