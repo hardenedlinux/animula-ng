@@ -903,6 +903,7 @@ static an_status build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
     return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op); \
     }
 #define CASE(x) case x:
+#define NEXT goto fetch
 #else
 #define DISPATCH_BEGIN                                       \
   if (op >= (uint8_t)OP__COUNT)                              \
@@ -910,8 +911,33 @@ static an_status build_bytes (an_vm *vm, uint8_t t, uint32_t off, uint32_t len)
   goto *jump_table[op];
 #define DISPATCH_END
 #define CASE(x) L_##x:
-#endif
+#if defined(AN_TRACE)
 #define NEXT goto fetch
+#else
+/* Token-threaded dispatch: each opcode tail has its own indirect jump site
+ * for BTB prediction on x86-64/ARM64 while keeping vm->pc/vm->sp/vm->budget
+ * strictly in an_vm for auditability and debugging. */
+#define NEXT                                                       \
+  do                                                               \
+  {                                                                \
+    if (__builtin_expect (!vm->unlimited, 0))                      \
+    {                                                              \
+      if (vm->budget == 0u)                                        \
+        return vm_fail (vm, AN_E_BUDGET, "instruction budget", 0); \
+      vm->budget--;                                                \
+    }                                                              \
+    if (__builtin_expect (vm->pc >= ir_len, 0))                    \
+      goto fetch_slow;                                             \
+    w = ir[vm->pc];                                                \
+    op = AN_IR_OP (w);                                             \
+    a = AN_IR_A (w);                                               \
+    b = AN_IR_B (w);                                               \
+    if (__builtin_expect (op >= (uint8_t)OP__COUNT, 0))            \
+      return vm_fail (vm, AN_E_INTERNAL, "bad IR opcode", op);     \
+    goto *jump_table[op];                                          \
+  } while (0)
+#endif
+#endif
 #define CHECK(expr)  \
   do                 \
   {                  \
@@ -1004,7 +1030,9 @@ static an_status run (an_vm *vm)
   };
 #endif
 
+#if defined(AN_DISPATCH_SWITCH) || defined(AN_TRACE)
 fetch:
+#endif
   if (!vm->unlimited)
   {
     if (vm->budget == 0u)
@@ -1013,6 +1041,9 @@ fetch:
   }
   if (vm->pc >= ir_len)
   {
+#if !defined(AN_DISPATCH_SWITCH) && !defined(AN_TRACE)
+  fetch_slow:
+#endif
     if (vm->pc == AN_PC_RESUME)
     {
       CHECK (resume (vm));
@@ -1309,6 +1340,157 @@ do_tcall:
       NEXT;
     }
 #endif
+    case 2: /* + (safe int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        int32_t res;
+        if (!__builtin_add_overflow (an_int_val (vm->stack[vm->sp - 2u]),
+                                     an_int_val (vm->stack[vm->sp - 1u]), &res))
+        {
+          vm->stack[vm->sp - 2u] = an_int (res);
+          vm->sp--;
+          vm->pc++;
+          NEXT;
+        }
+      }
+      break;
+    case 3: /* - (safe int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        int32_t res;
+        if (!__builtin_sub_overflow (an_int_val (vm->stack[vm->sp - 2u]),
+                                     an_int_val (vm->stack[vm->sp - 1u]), &res))
+        {
+          vm->stack[vm->sp - 2u] = an_int (res);
+          vm->sp--;
+          vm->pc++;
+          NEXT;
+        }
+      }
+      break;
+    case 4: /* * (safe int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        int32_t res;
+        if (!__builtin_mul_overflow (an_int_val (vm->stack[vm->sp - 2u]),
+                                     an_int_val (vm->stack[vm->sp - 1u]), &res))
+        {
+          vm->stack[vm->sp - 2u] = an_int (res);
+          vm->sp--;
+          vm->pc++;
+          NEXT;
+        }
+      }
+      break;
+    case 8: /* not */
+      if (vm->sp >= 1u)
+      {
+        vm->stack[vm->sp - 1u] = an_bool (an_is_false (vm->stack[vm->sp - 1u]));
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 9: /* = (int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        vm->stack[vm->sp - 2u]
+          = an_bool (an_int_val (vm->stack[vm->sp - 2u])
+                     == an_int_val (vm->stack[vm->sp - 1u]));
+        vm->sp--;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 10: /* < (int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        vm->stack[vm->sp - 2u]
+          = an_bool (an_int_val (vm->stack[vm->sp - 2u])
+                     < an_int_val (vm->stack[vm->sp - 1u]));
+        vm->sp--;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 11: /* > (int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        vm->stack[vm->sp - 2u]
+          = an_bool (an_int_val (vm->stack[vm->sp - 2u])
+                     > an_int_val (vm->stack[vm->sp - 1u]));
+        vm->sp--;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 12: /* <= (int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        vm->stack[vm->sp - 2u]
+          = an_bool (an_int_val (vm->stack[vm->sp - 2u])
+                     <= an_int_val (vm->stack[vm->sp - 1u]));
+        vm->sp--;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 13: /* >= (int32 fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_INT
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        vm->stack[vm->sp - 2u]
+          = an_bool (an_int_val (vm->stack[vm->sp - 2u])
+                     >= an_int_val (vm->stack[vm->sp - 1u]));
+        vm->sp--;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 32: /* car (pair fast path) */
+      if (vm->sp >= 1u && vm->stack[vm->sp - 1u].t == AN_T_PAIR)
+      {
+        an_obj res = an_car (vm, vm->stack[vm->sp - 1u]);
+        an_gc_root_barrier (vm, res);
+        vm->stack[vm->sp - 1u] = res;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 33: /* cdr (pair fast path) */
+      if (vm->sp >= 1u && vm->stack[vm->sp - 1u].t == AN_T_PAIR)
+      {
+        an_obj res = an_cdr (vm, vm->stack[vm->sp - 1u]);
+        an_gc_root_barrier (vm, res);
+        vm->stack[vm->sp - 1u] = res;
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 40: /* null? */
+      if (vm->sp >= 1u)
+      {
+        vm->stack[vm->sp - 1u]
+          = an_bool (vm->stack[vm->sp - 1u].t == AN_T_NULL);
+        vm->pc++;
+        NEXT;
+      }
+      break;
+    case 41: /* pair? */
+      if (vm->sp >= 1u)
+      {
+        vm->stack[vm->sp - 1u]
+          = an_bool (vm->stack[vm->sp - 1u].t == AN_T_PAIR);
+        vm->pc++;
+        NEXT;
+      }
+      break;
     case 46:
       CHECK (pop (vm, &o));
       CHECK (do_raise (vm, o));
