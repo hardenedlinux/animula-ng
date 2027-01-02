@@ -450,6 +450,9 @@ typedef struct an_prog
 
   uint32_t *ir;
   uint32_t ir_len;
+#if !defined(AN_KERNEL)
+  uint16_t *ir_off; /* program-relative byte offset per IR insn (0xFFFF=init) */
+#endif
   uint32_t *pool;
   uint32_t pool_len;
   an_fn *fns;

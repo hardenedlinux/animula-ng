@@ -1743,6 +1743,10 @@ void an_unload (an_prog *p)
     os_free (p->body);
   if (p->ir)
     os_free (p->ir);
+#if !defined(AN_KERNEL)
+  if (p->ir_off)
+    os_free (p->ir_off);
+#endif
   if (p->pool)
     os_free (p->pool);
   if (p->fns)
@@ -2250,6 +2254,23 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
   /* 6. emit */
   if (st == AN_OK)
     st = emit (&v);
+
+#if !defined(AN_KERNEL)
+  if (st == AN_OK && p->ir_len > 0u)
+  {
+    p->ir_off = (uint16_t *)os_malloc ((size_t)p->ir_len * sizeof (uint16_t));
+    if (p->ir_off)
+    {
+      uint32_t k;
+      for (k = 0u; k < p->ir_len; k++)
+      {
+        uint32_t rel
+          = (v.off[k] >= p->prog_off) ? (v.off[k] - p->prog_off) : 0xFFFFu;
+        p->ir_off[k] = (rel < 0xFFFFu) ? (uint16_t)rel : 0xFFFFu;
+      }
+    }
+  }
+#endif
 
   free_ctx (&v);
   if (st != AN_OK)

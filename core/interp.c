@@ -2625,18 +2625,32 @@ const char *an_op_name (uint8_t op)
   return (op < (uint8_t)OP__COUNT) ? names[op] : "?";
 }
 
+static uint32_t ir_to_dbg_pc (const an_prog *p, uint32_t ir_pc)
+{
+#if !defined(AN_KERNEL)
+  if (p && p->ir_off && ir_pc < p->ir_len && p->ir_off[ir_pc] != 0xFFFFu)
+    return (uint32_t)p->ir_off[ir_pc];
+#else
+  (void)p;
+#endif
+  return ir_pc;
+}
+
 uint32_t an_vm_backtrace (const an_vm *vm, uint32_t *pcs_out, uint32_t cap)
 {
   uint32_t n = 0u, f;
   if (!vm || !pcs_out || cap == 0u)
     return 0u;
-  pcs_out[n++] = vm->pc;
+  pcs_out[n++] = ir_to_dbg_pc (vm->prog, vm->pc);
   f = vm->fp;
   while (n < cap && f != AN_NOFP && is_frame (vm, f))
   {
     an_obj a = vm->stack[f];
     if (a.v != AN_PC_RESUME && a.v != 0u)
-      pcs_out[n++] = a.v;
+    {
+      uint32_t call_ir = (a.v > 0u) ? (a.v - 1u) : a.v;
+      pcs_out[n++] = ir_to_dbg_pc (vm->prog, call_ir);
+    }
     if (a.x >= f)
       break;
     f = a.x;
