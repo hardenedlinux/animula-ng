@@ -1084,9 +1084,12 @@ static an_status parse_meta (an_prog *p, const uint8_t *buf, uint32_t start,
                              uint32_t end, uint32_t learn_max, char *err,
                              uint32_t errlen)
 {
-  /* the node array is too big for a kernel stack frame: allocate it */
-  an_csexp *sp = (an_csexp *)os_malloc (sizeof (an_csexp));
+  an_csexp *sp;
   an_status st;
+  if (start >= end)
+    return AN_OK;
+  /* the node array is too big for a kernel stack frame: allocate it */
+  sp = (an_csexp *)os_malloc (sizeof (an_csexp));
   if (sp == NULL)
     return AN_E_NOMEM;
   an_memset (sp, 0, sizeof (an_csexp));
