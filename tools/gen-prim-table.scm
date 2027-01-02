@@ -1,4 +1,19 @@
-;;; SPDX-License-Identifier: GPL-2.0-or-later
+;; SPDX-License-Identifier: GPL-2.0-or-later
+;; Copyright (C) 2026
+;;     "Mu Lei" known as "NalaGinrut" <roy@hardenedlinux.org>
+;;
+;; Animula-NG is free software: you can redistribute it and/or modify
+;; it under the terms of the GNU General Public License as published
+;; by the Free Software Foundation, either version 2 of the License,
+;; or (at your option) any later version.
+;;
+;; Animula-NG is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU General Public License for more details.
+;;
+;; You should have received a copy of the GNU General Public License
+;; along with this program.  If not, see <http://www.gnu.org/licenses/>.
 ;;; Generate primitive tables from spec/isa-spec.scm.
 ;;;
 ;;;   guile tools/gen-prim-table.scm spec/isa-spec.scm c     > core/prim_table.h
@@ -68,6 +83,23 @@
                              (if (allowed? (field 'kernel cl 'reject)) 2 0)))))
      entries)
     (display "/* SPDX-License-Identifier: GPL-2.0-or-later */\n")
+    (display "/*\n")
+    (display " * Copyright (C) 2026-2027\n")
+    (display " *     \"Mu Lei\" known as \"NalaGinrut\" <roy@hardenedlinux.org>\n")
+    (display " *\n")
+    (display " * Animula-NG is free software: you can redistribute it and/or modify\n")
+    (display " * it under the terms of the GNU General Public License as published\n")
+    (display " * by the Free Software Foundation, either version 2 of the License,\n")
+    (display " * or (at your option) any later version.\n")
+    (display " *\n")
+    (display " * Animula-NG is distributed in the hope that it will be useful,\n")
+    (display " * but WITHOUT ANY WARRANTY; without even the implied warranty of\n")
+    (display " * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the\n")
+    (display " * GNU General Public License for more details.\n")
+    (display " *\n")
+    (display " * You should have received a copy of the GNU General Public License\n")
+    (display " * along with this program.  If not, see <http://www.gnu.org/licenses/>.\n")
+    (display " */\n")
     (display "/* Generated from spec/isa-spec.scm by tools/gen-prim-table.scm.\n")
     (display " * Do not edit by hand. */\n")
     (display "#ifndef ANIMULA_PRIM_TABLE_H\n#define ANIMULA_PRIM_TABLE_H\n\n")
