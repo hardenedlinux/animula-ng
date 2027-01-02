@@ -414,6 +414,55 @@
                    (else (loop (cdr xs) best))))
                  (_ (loop (cdr xs) best))))))))
 
+(define (dbg-resolve-sym dbg name)
+  (if (not dbg)
+      '()
+      (let* ((files (car dbg))
+             (fns (cadr dbg))
+             (to-entry
+              (lambda (fn)
+                (match fn
+                  ((s e fn-name fidx line)
+                   (list fn-name
+                         (if (< fidx (vector-length files))
+                             (vector-ref files fidx)
+                             "?")
+                         line s e))
+                  (_ #f))))
+             (entries (filter-map to-entry fns))
+             (exact (filter (lambda (e) (string=? (car e) name)) entries)))
+        (if (pair? exact)
+            exact
+            (filter (lambda (e) (string-contains (car e) name)) entries)))))
+
+(define (print-where dbg raw-arg)
+  (let ((arg (string-trim-spaces raw-arg)))
+    (cond
+     ((string=? arg "")
+      (display "usage: :where <sym|pc>\n"))
+     ((not dbg)
+      (display "(no debug info attached; use :dbg <file.lef.dbg>)\n"))
+     (else
+      (let ((pc (parse-pc-arg arg)))
+        (if (and pc (exact-integer? pc) (>= pc 0))
+            (let ((info (dbg-resolve-pc dbg pc)))
+              (if info
+                  (match info
+                    ((name file line s e)
+                     (format #t "~a  at ~a:~a  (pc 0x~x in [0x~x, 0x~x))~%"
+                             name file line pc s e)))
+                  (format #t "<unknown> (pc 0x~x)~%" pc)))
+            (let ((hits (dbg-resolve-sym dbg arg)))
+              (if (null? hits)
+                  (format #t "<unknown symbol> ~a~%" arg)
+                  (for-each
+                   (lambda (info)
+                     (match info
+                       ((name file line s e)
+                        (format #t "~a  at ~a:~a  ([0x~x, 0x~x))~%"
+                                name file line s e))))
+                   hits)))))))))
+
 (define (print-symbolized-bt dbg pcs)
   (if (null? pcs)
       (display "(no backtrace recorded)\n")
@@ -1497,17 +1546,11 @@
                        ((string=? trimmed ":bt")
                         (print-symbolized-bt (%current-dbg) (%last-bt))
                         (dispatch rest))
-                       ((string-prefix? ":where " trimmed)
-                        (let ((pc (parse-pc-arg (substring trimmed 7))))
-                          (if (and pc (exact-integer? pc) (>= pc 0))
-                              (let ((info (dbg-resolve-pc (%current-dbg) pc)))
-                                (if info
-                                    (match info
-                                      ((name file line s e)
-                                       (format #t "~a  at ~a:~a  (pc 0x~x in [0x~x, 0x~x))~%"
-                                               name file line pc s e)))
-                                    (format #t "<unknown> (pc 0x~x)~%" pc)))
-                              (display "usage: :where <pc>\n")))
+                       ((or (string=? trimmed ":where") (string-prefix? ":where " trimmed))
+                        (let ((arg (if (string=? trimmed ":where")
+                                       ""
+                                       (substring trimmed 7))))
+                          (print-where (%current-dbg) arg))
                         (dispatch rest))
                        ((string=? trimmed ":syms")
                         (let ((dbg (%current-dbg)))
@@ -1759,7 +1802,19 @@
                (dbg-resolve-pc dbg 20))
     (assert-eq "dbg-bt-format-hex"
                "Backtrace:\n  #0  boom  at demo.scm:3  (pc 0x14)\n  #1  <main>  at demo.scm:1  (pc 0x4f)\n"
-               bt-out))
+               bt-out)
+    (assert-eq "dbg-resolve-sym-hit"
+               '(("boom" "demo.scm" 3 0 35))
+               (dbg-resolve-sym dbg "boom"))
+    (assert-eq "dbg-resolve-sym-miss"
+               '()
+               (dbg-resolve-sym dbg "nope"))
+    (assert-eq "dbg-where-sym"
+               "boom  at demo.scm:3  ([0x0, 0x23))\n"
+               (with-output-to-string (lambda () (print-where dbg "boom"))))
+    (assert-eq "dbg-where-pc"
+               "boom  at demo.scm:3  (pc 0x14 in [0x0, 0x23))\n"
+               (with-output-to-string (lambda () (print-where dbg "0x14")))))
   (when (ble-lib-available?)
     (ensure-ble-procs))
   (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
