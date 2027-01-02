@@ -426,6 +426,11 @@ void an_gc (an_vm *vm)
     drain (vm);
   }
 #if !defined(AN_KERNEL)
+  if (vm->main_done)
+  {
+    mark_obj (vm, vm->main_result);
+    drain (vm);
+  }
   {
     uint32_t a, m;
     for (a = 0u; a < AN_MAX_ACTORS; a++)

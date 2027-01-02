@@ -713,6 +713,8 @@ static AN_OBG_HOT void shade_roots (an_vm *vm)
     }
   }
 #if !defined(AN_KERNEL)
+  if (vm->main_done)
+    shade_objs (vm, &vm->main_result, 1u);
   {
     uint32_t a;
     for (a = 0u; a < AN_MAX_ACTORS; a++)

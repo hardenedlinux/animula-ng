@@ -211,6 +211,7 @@ laco-helpers:
 # ---------------------------------------------------------------- tests
 test: all sign-tool
 	tests/run-corpus.sh $(BUILD)/animula-vm full
+	test "$$($(BUILD)/animula-vm --heap=16384 --print-result tests/corpus/actor-main-result-gc.lef)" = "#x2a2a2a2a"
 	tests/run-kernel.sh $(BUILD)/animula-vm
 	$(MAKE) SUFFIX=-sig ENABLE_SIG=1
 	tests/run-sig.sh build/linux-sig/animula-vm $(SIGN_BIN)
@@ -221,6 +222,7 @@ test: all sign-tool
 	build/boom-um/test-boom
 	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/animula-vm build/linux-obg/test-gc build/linux-obg/test-gc-hunt
 	$(call CORPUS,build/linux-obg/animula-vm)
+	test "$$(build/linux-obg/animula-vm --heap=16384 --print-result tests/corpus/actor-main-result-gc.lef)" = "#x2a2a2a2a"
 	tests/run-kernel.sh build/linux-obg/animula-vm
 	build/linux-obg/test-gc
 	build/linux-obg/test-gc-hunt
