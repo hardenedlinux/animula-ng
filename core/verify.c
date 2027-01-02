@@ -1518,6 +1518,39 @@ static an_status verify_fn (vctx *v, uint16_t fi)
 /* IR emission                                                        */
 /* ---------------------------------------------------------------- */
 
+static uint32_t count_pool_words (const vctx *v)
+{
+  uint32_t i, pool = 0u;
+  /*@ loop variant v->n - i; */
+  for (i = 0u; i < v->n; i++)
+  {
+    dins d;
+    if (v->depth[i] == UNVISITED || !decode_at (v, i, &d) || d.kind != K_OBJ)
+      continue;
+    switch (d.sub)
+    {
+    case AN_T_SYMBOL:
+    case AN_T_INT:
+    case AN_T_STRING:
+    case AN_T_KEYWORD:
+    case AN_T_REAL:
+    case AN_T_RAT_POS:
+    case AN_T_RAT_NEG:
+    case AN_T_CPX:
+      pool += 1u;
+      break;
+    case AN_T_CPX_INEXACT:
+    case AN_T_BV:
+    case AN_T_MBV:
+      pool += 2u;
+      break;
+    default:
+      break;
+    }
+  }
+  return pool;
+}
+
 static an_status emit (vctx *v)
 {
   an_prog *p = v->p;
@@ -2122,31 +2155,25 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
       ;
     size_t sz4 = ver_alloc_bytes (n, 4u, cap);
     size_t sz2 = ver_alloc_bytes (n, 2u, cap);
-    size_t sz8 = ver_alloc_bytes (n, 8u, cap);
     v.off = (uint32_t *)os_malloc (sz4);
     v.depth = (uint16_t *)os_malloc (sz2);
     v.pend = (uint16_t *)os_malloc (sz2);
     v.owner = (uint16_t *)os_malloc (sz2);
     v.work = (uint32_t *)os_malloc (sz4);
-    p->ir = (uint32_t *)os_malloc (sz4);
-    p->pool = (uint32_t *)os_malloc (sz8);
     p->fns = (an_fn *)os_malloc (sizeof (an_fn) * AN_MAX_FUNCS);
-    if (!v.off || !v.depth || !v.pend || !v.owner || !v.work || !p->ir
-        || !p->pool || !p->fns)
+    if (!v.off || !v.depth || !v.pend || !v.owner || !v.work || !p->fns)
     {
       free_ctx (&v);
       an_unload (p);
       return AN_E_NOMEM;
     }
     p->ir_len = n;
-    p->pool_len = n * 2u;
+    p->pool_len = 0u;
     an_memset (v.off, 0, sz4);
     an_memset (v.depth, 0xFF, sz2);
     an_memset (v.pend, 0, sz2);
     an_memset (v.owner, 0, sz2);
     an_memset (v.work, 0, sz4);
-    an_memset (p->ir, 0, sz4);
-    an_memset (p->pool, 0, sz8);
     an_memset (p->fns, 0, sizeof (an_fn) * AN_MAX_FUNCS);
   }
   {
@@ -2260,9 +2287,36 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
     if (idx != p->fn_init)
       st = verify_fn (&v, idx);
 
-  /* 6. emit */
+  /* 6. emit: release verification worklist first and size pool exactly */
+  if (v.work)
+  {
+    os_free (v.work);
+    v.work = NULL;
+  }
   if (st == AN_OK)
-    st = emit (&v);
+  {
+    uint32_t cap = 0u
+#ifdef EVA_LEN
+                   + (uint32_t)EVA_LEN
+#endif
+      ;
+    uint32_t pwords = count_pool_words (&v);
+    size_t ir_sz = ver_alloc_bytes (n, 4u, cap);
+    size_t pool_sz
+      = (pwords > 0u) ? ver_alloc_bytes (pwords, 4u, cap * 2u) : 0u;
+    p->ir = (uint32_t *)os_malloc (ir_sz);
+    p->pool = (pool_sz > 0u) ? (uint32_t *)os_malloc (pool_sz) : NULL;
+    if (!p->ir || (pool_sz > 0u && !p->pool))
+      st = AN_E_NOMEM;
+    else
+    {
+      p->pool_len = pwords;
+      an_memset (p->ir, 0, ir_sz);
+      if (p->pool)
+        an_memset (p->pool, 0, pool_sz);
+      st = emit (&v);
+    }
+  }
 
 #if !defined(AN_KERNEL)
   if (st == AN_OK && p->ir_len > 0u)
