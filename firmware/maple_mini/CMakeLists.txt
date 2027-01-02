@@ -21,4 +21,4 @@ target_include_directories(app PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../../vos
   ${CMAKE_CURRENT_SOURCE_DIR}/../alonzo/src
 )
-target_link_libraries(app PRIVATE animula_ng)
+target_link_libraries(app PRIVATE animula_ng kernel)
