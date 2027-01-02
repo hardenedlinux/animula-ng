@@ -619,6 +619,113 @@ static void test_ports (void)
             "read-u8 EOF");
   CHECK_EQ (an_port_close (&vm, bv_in) == AN_OK, "close-port");
 
+  /* Exercise R7RS port primitives 236..263 through an_prim_call */
+  {
+    an_obj args[3] = {an_null (), an_null (), an_null ()};
+    an_obj out, p_str_out, p_str_in, p_bv_out, p_bv_in, eof_obj, s2, bv2;
+
+    CHECK_EQ (an_prim_call (&vm, 236, args, &eof_obj) == AN_OK
+                && eof_obj.t == AN_T_EOF,
+              "prim 236 eof-object");
+    args[0] = eof_obj;
+    CHECK_EQ (an_prim_call (&vm, 237, args, &out) == AN_OK && out.v == 1u,
+              "prim 237 eof-object? true");
+    args[0] = an_int (0);
+    CHECK_EQ (an_prim_call (&vm, 237, args, &out) == AN_OK && out.v == 0u,
+              "prim 237 eof-object? false");
+
+    CHECK_EQ (an_prim_call (&vm, 245, args, &out) == AN_OK
+                && out.t == AN_T_PORT,
+              "prim 245 current-input-port");
+    CHECK_EQ (an_prim_call (&vm, 246, args, &out) == AN_OK
+                && out.t == AN_T_PORT,
+              "prim 246 current-output-port");
+    CHECK_EQ (an_prim_call (&vm, 247, args, &out) == AN_OK
+                && out.t == AN_T_PORT,
+              "prim 247 current-error-port");
+
+    /* String output/input port roundtrip via prims */
+    CHECK_EQ (an_prim_call (&vm, 249, args, &p_str_out) == AN_OK,
+              "prim 249 open-output-string");
+    args[0] = p_str_out;
+    CHECK_EQ (an_prim_call (&vm, 238, args, &out) == AN_OK && out.v == 1u,
+              "prim 238 port?");
+    CHECK_EQ (an_prim_call (&vm, 239, args, &out) == AN_OK && out.v == 0u,
+              "prim 239 input-port? false");
+    CHECK_EQ (an_prim_call (&vm, 240, args, &out) == AN_OK && out.v == 1u,
+              "prim 240 output-port? true");
+    CHECK_EQ (an_prim_call (&vm, 241, args, &out) == AN_OK && out.v == 1u,
+              "prim 241 textual-port? true");
+    CHECK_EQ (an_prim_call (&vm, 242, args, &out) == AN_OK && out.v == 0u,
+              "prim 242 binary-port? false");
+    CHECK_EQ (an_prim_call (&vm, 244, args, &out) == AN_OK && out.v == 1u,
+              "prim 244 output-port-open? true");
+
+    args[0] = an_mk (AN_T_CHAR, 0, 'Z');
+    args[1] = p_str_out;
+    CHECK_EQ (an_prim_call (&vm, 258, args, &out) == AN_OK,
+              "prim 258 %port-write-char");
+    args[0] = str; /* "A\u4E2D\U0001F600" */
+    args[1] = p_str_out;
+    CHECK_EQ (an_prim_call (&vm, 259, args, &out) == AN_OK,
+              "prim 259 %port-write-string");
+    args[0] = p_str_out;
+    CHECK_EQ (an_prim_call (&vm, 250, args, &s2) == AN_OK
+                && an_seq_len (&vm, s2) == 9u,
+              "prim 250 get-output-string");
+
+    args[0] = s2;
+    CHECK_EQ (an_prim_call (&vm, 248, args, &p_str_in) == AN_OK,
+              "prim 248 open-input-string");
+    args[0] = p_str_in;
+    CHECK_EQ (an_prim_call (&vm, 243, args, &out) == AN_OK && out.v == 1u,
+              "prim 243 input-port-open? true");
+    CHECK_EQ (an_prim_call (&vm, 257, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 'Z',
+              "prim 257 %port-peek-char");
+    CHECK_EQ (an_prim_call (&vm, 256, args, &out) == AN_OK && out.t == AN_T_CHAR
+                && out.v == 'Z',
+              "prim 256 %port-read-char");
+    /* Close via prim 255 and check shared alias reports closed */
+    CHECK_EQ (an_prim_call (&vm, 255, args, &out) == AN_OK,
+              "prim 255 close-port");
+    CHECK_EQ (an_prim_call (&vm, 243, args, &out) == AN_OK && out.v == 0u,
+              "prim 243 input-port-open? false after close");
+
+    /* Bytevector output/input port roundtrip via prims */
+    CHECK_EQ (an_prim_call (&vm, 252, args, &p_bv_out) == AN_OK,
+              "prim 252 open-output-bytevector");
+    args[0] = p_bv_out;
+    CHECK_EQ (an_prim_call (&vm, 242, args, &out) == AN_OK && out.v == 1u,
+              "prim 242 binary-port? true");
+    args[0] = an_int (0x55);
+    args[1] = p_bv_out;
+    CHECK_EQ (an_prim_call (&vm, 262, args, &out) == AN_OK,
+              "prim 262 %port-write-u8");
+    args[0] = bv; /* CA FE */
+    args[1] = p_bv_out;
+    CHECK_EQ (an_prim_call (&vm, 263, args, &out) == AN_OK,
+              "prim 263 %port-write-bytevector");
+    args[0] = p_bv_out;
+    CHECK_EQ (an_prim_call (&vm, 253, args, &bv2) == AN_OK
+                && an_seq_len (&vm, bv2) == 3u,
+              "prim 253 get-output-bytevector");
+    args[0] = bv2;
+    CHECK_EQ (an_prim_call (&vm, 251, args, &p_bv_in) == AN_OK,
+              "prim 251 open-input-bytevector");
+    args[0] = p_bv_in;
+    CHECK_EQ (an_prim_call (&vm, 261, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 0x55,
+              "prim 261 %port-peek-u8");
+    CHECK_EQ (an_prim_call (&vm, 260, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 0x55,
+              "prim 260 %port-read-u8");
+    CHECK_EQ (an_prim_call (&vm, 255, args, &out) == AN_OK,
+              "prim 255 close-port bv");
+    CHECK_EQ (an_prim_call (&vm, 243, args, &out) == AN_OK && out.v == 0u,
+              "prim 243 bv input-port-open? false after close");
+  }
+
   /* Trigger GC cycles with live default ports */
   for (uint32_t i = 0u; i < 4000u; i++)
   {

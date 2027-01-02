@@ -3,11 +3,12 @@
  * Unified R7RS port implementation (AN_T_PORT, AN_T_EOF).
  * Enabled when AN_FEAT_PORTS == 1.
  *
- * Each AN_T_PORT points to a 4-slot AN_HK_VECTOR (8 words):
+ * Each AN_T_PORT points to a 5-slot AN_HK_VECTOR (10 words):
  *   slot 0 (word 0): backing buffer (AN_T_MSTRING / AN_T_MBV / '())
  *   slot 1 (word 2): pos (byte offset) or OS file descriptor (AN_PK_FILE)
  *   slot 2 (word 4): valid byte length (for output buffers)
  *   slot 3 (word 6): single-byte pushback slot (-1 = empty, 0..255 = byte)
+ *   slot 4 (word 8): mutable flags (shared open/closed state across aliases)
  */
 #include "an_internal.h"
 #if AN_FEAT_PORTS
@@ -17,6 +18,7 @@
 #define PORT_SLOT_POS 2u
 #define PORT_SLOT_LEN 4u
 #define PORT_SLOT_PEEK 6u
+#define PORT_SLOT_FLAGS 8u
 
 static an_status port_alloc (an_vm *vm, uint8_t flags, uint16_t kind,
                              an_obj buf, int32_t pos, int32_t len, an_obj *out)
@@ -24,7 +26,7 @@ static an_status port_alloc (an_vm *vm, uint8_t flags, uint16_t kind,
   uint32_t ref;
   if (!an_push_root (vm, buf))
     return AN_E_INTERNAL;
-  ref = an_alloc (vm, AN_HK_VECTOR, 8u);
+  ref = an_alloc (vm, AN_HK_VECTOR, 10u);
   an_pop_roots (vm, 1u);
   if (ref == 0u)
     return AN_E_HEAP;
@@ -32,9 +34,19 @@ static an_status port_alloc (an_vm *vm, uint8_t flags, uint16_t kind,
   an_heap_set (vm, ref, PORT_SLOT_POS, an_int (pos));
   an_heap_set (vm, ref, PORT_SLOT_LEN, an_int (len));
   an_heap_set (vm, ref, PORT_SLOT_PEEK, an_int (-1));
+  an_heap_set (vm, ref, PORT_SLOT_FLAGS, an_int ((int32_t)flags));
   *out = an_mk (AN_T_PORT, kind, ref);
   out->f = flags;
   return AN_OK;
+}
+
+bool an_port_is_open (const an_vm *vm, an_obj port)
+{
+  if (port.t != AN_T_PORT)
+    return false;
+  return ((uint32_t)an_int_val (an_heap_get (vm, port.v, PORT_SLOT_FLAGS))
+          & AN_PORT_OPEN)
+         != 0u;
 }
 
 an_status an_port_init_defaults (an_vm *vm)
@@ -148,12 +160,19 @@ an_status an_port_open_file (an_vm *vm, const char *path, uint32_t mode,
 
 an_status an_port_close (an_vm *vm, an_obj port)
 {
+  uint32_t flags;
   if (port.t != AN_T_PORT)
     return AN_E_TYPE;
-  if ((port.f & AN_PORT_OPEN) != 0u && port.x == AN_PK_FILE)
+  flags = (uint32_t)an_int_val (an_heap_get (vm, port.v, PORT_SLOT_FLAGS));
+  if ((flags & AN_PORT_OPEN) != 0u)
   {
-    int32_t fd = an_int_val (an_heap_get (vm, port.v, PORT_SLOT_POS));
-    (void)os_file_close (fd);
+    if (port.x == AN_PK_FILE)
+    {
+      int32_t fd = an_int_val (an_heap_get (vm, port.v, PORT_SLOT_POS));
+      (void)os_file_close (fd);
+    }
+    flags &= ~(uint32_t)AN_PORT_OPEN;
+    an_heap_set (vm, port.v, PORT_SLOT_FLAGS, an_int ((int32_t)flags));
   }
   return AN_OK;
 }
@@ -165,7 +184,7 @@ static an_status port_raw_read_byte (an_vm *vm, an_obj port, uint8_t *b_out,
   *eof_out = false;
   if (port.t != AN_T_PORT || (port.f & AN_PORT_IN) == 0u)
     return AN_E_TYPE;
-  if ((port.f & AN_PORT_OPEN) == 0u)
+  if (!an_port_is_open (vm, port))
     return AN_E_RANGE;
   peek = an_int_val (an_heap_get (vm, port.v, PORT_SLOT_PEEK));
   if (peek >= 0)
@@ -252,7 +271,7 @@ an_status an_port_write_bytes (an_vm *vm, an_obj port, const uint8_t *data,
   an_status st;
   if (port.t != AN_T_PORT || (port.f & AN_PORT_OUT) == 0u)
     return AN_E_TYPE;
-  if ((port.f & AN_PORT_OPEN) == 0u)
+  if (!an_port_is_open (vm, port))
     return AN_E_RANGE;
   if (len == 0u)
     return AN_OK;

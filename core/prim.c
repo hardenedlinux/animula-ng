@@ -1863,6 +1863,37 @@ bool an_prim_implemented (uint16_t pn)
   case 54: /* dynamic-wind */
     return true;
 #endif
+#if AN_FEAT_PORTS
+  case 236: /* eof-object */
+  case 237: /* eof-object? */
+  case 238: /* port? */
+  case 239: /* input-port? */
+  case 240: /* output-port? */
+  case 241: /* textual-port? */
+  case 242: /* binary-port? */
+  case 243: /* input-port-open? */
+  case 244: /* output-port-open? */
+  case 245: /* current-input-port */
+  case 246: /* current-output-port */
+  case 247: /* current-error-port */
+  case 248: /* open-input-string */
+  case 249: /* open-output-string */
+  case 250: /* get-output-string */
+  case 251: /* open-input-bytevector */
+  case 252: /* open-output-bytevector */
+  case 253: /* get-output-bytevector */
+  case 254: /* %open-file-port */
+  case 255: /* close-port */
+  case 256: /* %port-read-char */
+  case 257: /* %port-peek-char */
+  case 258: /* %port-write-char */
+  case 259: /* %port-write-string */
+  case 260: /* %port-read-u8 */
+  case 261: /* %port-peek-u8 */
+  case 262: /* %port-write-u8 */
+  case 263: /* %port-write-bytevector */
+    return true;
+#endif
   default:
     return false;
   }
@@ -2723,6 +2754,134 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   }
   case 235: /* sock-connect-tls (host port ca-pem) */
     return prim_sock_connect_tls (vm, a, b, c, out);
+#if AN_FEAT_PORTS
+  case 236: /* eof-object */
+    *out = an_eof ();
+    return AN_OK;
+  case 237: /* eof-object? */
+    *out = an_bool (a.t == AN_T_EOF);
+    return AN_OK;
+  case 238: /* port? */
+    *out = an_bool (a.t == AN_T_PORT);
+    return AN_OK;
+  case 239: /* input-port? */
+    *out = an_bool (a.t == AN_T_PORT && (a.f & AN_PORT_IN) != 0u);
+    return AN_OK;
+  case 240: /* output-port? */
+    *out = an_bool (a.t == AN_T_PORT && (a.f & AN_PORT_OUT) != 0u);
+    return AN_OK;
+  case 241: /* textual-port? */
+    *out = an_bool (a.t == AN_T_PORT && (a.f & AN_PORT_BINARY) == 0u);
+    return AN_OK;
+  case 242: /* binary-port? */
+    *out = an_bool (a.t == AN_T_PORT && (a.f & AN_PORT_BINARY) != 0u);
+    return AN_OK;
+  case 243: /* input-port-open? */
+    if (a.t != AN_T_PORT || (a.f & AN_PORT_IN) == 0u)
+      return AN_E_TYPE;
+    *out = an_bool (an_port_is_open (vm, a));
+    return AN_OK;
+  case 244: /* output-port-open? */
+    if (a.t != AN_T_PORT || (a.f & AN_PORT_OUT) == 0u)
+      return AN_E_TYPE;
+    *out = an_bool (an_port_is_open (vm, a));
+    return AN_OK;
+  case 245: /* current-input-port */
+    *out = vm->cur_in;
+    return AN_OK;
+  case 246: /* current-output-port */
+    *out = vm->cur_out;
+    return AN_OK;
+  case 247: /* current-error-port */
+    *out = vm->cur_err;
+    return AN_OK;
+  case 248: /* open-input-string */
+    return an_port_open_string_in (vm, a, out);
+  case 249: /* open-output-string */
+    return an_port_open_string_out (vm, out);
+  case 250: /* get-output-string */
+    return an_port_get_output_string (vm, a, out);
+  case 251: /* open-input-bytevector */
+    return an_port_open_bv_in (vm, a, out);
+  case 252: /* open-output-bytevector */
+    return an_port_open_bv_out (vm, out);
+  case 253: /* get-output-bytevector */
+    return an_port_get_output_bv (vm, a, out);
+  case 254: /* %open-file-port (path mode binary?) */
+  {
+    char path[256];
+    uint32_t len, i;
+    int32_t mode;
+    if (!is_str (a) || b.t != AN_T_INT || c.t != AN_T_BOOL)
+      return AN_E_TYPE;
+    mode = an_int_val (b);
+    if (mode < 0 || mode > 2)
+      return AN_E_RANGE;
+    len = an_seq_len (vm, a);
+    if (len == 0u || len >= sizeof (path))
+      return AN_E_RANGE;
+    for (i = 0u; i < len; i++)
+      path[i] = (char)an_seq_byte (vm, a, i);
+    path[len] = '\0';
+    st = an_port_open_file (vm, path, (uint32_t)mode, c.v != 0u, out);
+    if (st == AN_E_RANGE)
+    {
+      *out = an_false ();
+      return AN_OK;
+    }
+    return st;
+  }
+  case 255: /* close-port */
+    st = an_port_close (vm, a);
+    *out = an_unspec ();
+    return st;
+  case 256: /* %port-read-char */
+    return an_port_read_char (vm, a, out);
+  case 257: /* %port-peek-char */
+    return an_port_peek_char (vm, a, out);
+  case 258: /* %port-write-char (char port) */
+    if (a.t != AN_T_CHAR)
+      return AN_E_TYPE;
+    st = an_port_write_char (vm, b, a.v);
+    *out = an_unspec ();
+    return st;
+  case 259: /* %port-write-string (str port) */
+  case 263: /* %port-write-bytevector (bv port) */
+  {
+    uint8_t buf[256];
+    uint32_t len, off = 0u;
+    if (pn == 259 ? !is_str (a) : !is_bv (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    while (off < len)
+    {
+      uint32_t chunk = len - off;
+      uint32_t i;
+      if (chunk > (uint32_t)sizeof (buf))
+        chunk = (uint32_t)sizeof (buf);
+      for (i = 0u; i < chunk; i++)
+        buf[i] = an_seq_byte (vm, a, off + i);
+      st = an_port_write_bytes (vm, b, buf, chunk);
+      if (st != AN_OK)
+        return st;
+      off += chunk;
+    }
+    *out = an_unspec ();
+    return AN_OK;
+  }
+  case 260: /* %port-read-u8 */
+    return an_port_read_u8 (vm, a, out);
+  case 261: /* %port-peek-u8 */
+    return an_port_peek_u8 (vm, a, out);
+  case 262: /* %port-write-u8 (u8 port) */
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    if (an_int_val (a) < 0 || an_int_val (a) > 255)
+      return AN_E_RANGE;
+    st = an_port_write_u8 (vm, b, (uint8_t)an_int_val (a));
+    *out = an_unspec ();
+    return st;
+#endif
   case 30: /* get-board-id */
   {
     const char *id = os_board_id ();

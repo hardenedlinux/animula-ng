@@ -4,7 +4,7 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 236u
+#define AN_PRIM_COUNT 264u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
 #define AN_HCAT_COUNT 3u
@@ -254,6 +254,34 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 233 link-send! */
   1, /* 234 link-recv */
   1, /* 235 sock-connect-tls */
+  1, /* 236 eof-object */
+  1, /* 237 eof-object? */
+  1, /* 238 port? */
+  1, /* 239 input-port? */
+  1, /* 240 output-port? */
+  1, /* 241 textual-port? */
+  1, /* 242 binary-port? */
+  1, /* 243 input-port-open? */
+  1, /* 244 output-port-open? */
+  1, /* 245 current-input-port */
+  1, /* 246 current-output-port */
+  1, /* 247 current-error-port */
+  1, /* 248 open-input-string */
+  1, /* 249 open-output-string */
+  1, /* 250 get-output-string */
+  1, /* 251 open-input-bytevector */
+  1, /* 252 open-output-bytevector */
+  1, /* 253 get-output-bytevector */
+  1, /* 254 %open-file-port */
+  1, /* 255 close-port */
+  1, /* 256 %port-read-char */
+  1, /* 257 %port-peek-char */
+  1, /* 258 %port-write-char */
+  1, /* 259 %port-write-string */
+  1, /* 260 %port-read-u8 */
+  1, /* 261 %port-peek-u8 */
+  1, /* 262 %port-write-u8 */
+  1, /* 263 %port-write-bytevector */
 };
 
 /* 0: not a categorized helper; otherwise 1 + category bit index */
@@ -267,7 +295,8 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   1, 2, 2, 2, 2, 2, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
@@ -286,7 +315,8 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   2, 2, 2, 2, 3, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 0, 2, 1, 0, 2, 2, 1, 2, 2,
-  1, 1, 2, 2, 2, 3, 2, 1, 3, 1, 2, 3, 1, 0, 3, 0, 0, 1, 1, 3,
+  1, 1, 2, 2, 2, 3, 2, 1, 3, 1, 2, 3, 1, 0, 3, 0, 0, 1, 1, 3, 0, 1, 1, 1,
+  1, 1, 1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 1, 3, 1, 1, 1, 2, 2, 1, 1, 2, 2,
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -526,6 +556,34 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "link-send!",
   "link-recv",
   "sock-connect-tls",
+  "eof-object",
+  "eof-object?",
+  "port?",
+  "input-port?",
+  "output-port?",
+  "textual-port?",
+  "binary-port?",
+  "input-port-open?",
+  "output-port-open?",
+  "current-input-port",
+  "current-output-port",
+  "current-error-port",
+  "open-input-string",
+  "open-output-string",
+  "get-output-string",
+  "open-input-bytevector",
+  "open-output-bytevector",
+  "get-output-bytevector",
+  "%open-file-port",
+  "close-port",
+  "%port-read-char",
+  "%port-peek-char",
+  "%port-write-char",
+  "%port-write-string",
+  "%port-read-u8",
+  "%port-peek-u8",
+  "%port-write-u8",
+  "%port-write-bytevector",
 };
 
 #endif

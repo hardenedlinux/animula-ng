@@ -59,6 +59,7 @@ an_status an_port_get_output_bv (an_vm *vm, an_obj port, an_obj *out);
 an_status an_port_open_file (an_vm *vm, const char *path, uint32_t mode,
                              bool binary, an_obj *out);
 an_status an_port_close (an_vm *vm, an_obj port);
+bool an_port_is_open (const an_vm *vm, an_obj port);
 an_status an_port_read_u8 (an_vm *vm, an_obj port, an_obj *out);
 an_status an_port_peek_u8 (an_vm *vm, an_obj port, an_obj *out);
 an_status an_port_write_u8 (an_vm *vm, an_obj port, uint8_t b);
