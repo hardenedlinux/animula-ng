@@ -1,0 +1,20 @@
+# Copyright (c) 2027 HardenedLinux Animula
+# Author: Nala Ginrut <roy@hardenedlinux.org>
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+identifier: animula_maple_mini
+name: Animula Maple Mini (STM32F103CB)
+type: mcu
+arch: arm
+toolchain:
+  - zephyr
+  - gnuarmemb
+ram: 20
+flash: 128
+supported:
+  - gpio
+  - i2c
+  - spi
+  - usb_device
+  - watchdog

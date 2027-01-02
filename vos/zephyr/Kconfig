@@ -14,7 +14,7 @@ config ANIMULA_NG
 config ANIMULA_POOL_KB
 	int "Static VM pool size (KiB)"
 	default 64
-	range 16 512
+	range 4 512
 	depends on ANIMULA_NG
 	help
 	  Size of the single static memory region reserved for program loading,

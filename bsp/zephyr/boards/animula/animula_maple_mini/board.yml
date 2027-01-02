@@ -1,0 +1,11 @@
+# Copyright (c) 2027 HardenedLinux Animula
+# Author: Nala Ginrut <roy@hardenedlinux.org>
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+board:
+  name: animula_maple_mini
+  full_name: Animula Maple Mini
+  vendor: animula
+  socs:
+    - name: stm32f103xb

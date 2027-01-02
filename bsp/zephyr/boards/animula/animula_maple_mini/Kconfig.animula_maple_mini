@@ -1,0 +1,7 @@
+# Copyright (c) 2027 HardenedLinux Animula
+# Author: Nala Ginrut <roy@hardenedlinux.org>
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+config BOARD_ANIMULA_MAPLE_MINI
+	select SOC_STM32F103XB

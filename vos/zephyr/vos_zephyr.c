@@ -407,7 +407,7 @@ int32_t os_gpio_get (uint32_t pin)
 #if defined(CONFIG_I2C)
 static const struct device *const zephyr_i2c_tab[] = {
   NULL,
-  NULL,
+  DEVICE_DT_GET_OR_NULL (DT_NODELABEL (i2c1)),
   DEVICE_DT_GET_OR_NULL (DT_NODELABEL (i2c2)),
   DEVICE_DT_GET_OR_NULL (DT_NODELABEL (i2c3)),
 };

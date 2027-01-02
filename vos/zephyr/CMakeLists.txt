@@ -15,8 +15,14 @@ if(CONFIG_ANIMULA_NG)
     add_dependencies(animula_ng zephyr_generated_headers)
   endif()
 
+  if(CONFIG_SIZE_OPTIMIZATIONS)
+    set(ANIMULA_OPT_FLAG -Os)
+  else()
+    set(ANIMULA_OPT_FLAG -O2)
+  endif()
+
   zephyr_library_compile_options(
-    -O2
+    ${ANIMULA_OPT_FLAG}
     -fno-strict-overflow
     -fno-strict-aliasing
     -Wframe-larger-than=1024
