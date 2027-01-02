@@ -1866,8 +1866,8 @@ static void run_gc_step_rt_ring_8act_case (link_state_t *ls,
   const uint32_t ring_only = 555u;    /* 555 + 256 root pairs = 811 (33%) */
   const uint32_t n_allocs = 20000u;
   an_obj *main_stk = (an_obj *)os_malloc (256u * sizeof (an_obj));
-  an_obj *act_stk
-    = (an_obj *)os_malloc ((AN_MAX_ACTORS * AN_ACTOR_STACK) * sizeof (an_obj));
+  an_obj *act_stk = (an_obj *)os_malloc (((AN_MAX_ACTORS - 1u) * AN_ACTOR_STACK)
+                                         * sizeof (an_obj));
   uint32_t head = 0u, tail = 0u, i, a, m;
   uint32_t max_idle = 0u, max_start = 0u, max_rscan = 0u, max_mark = 0u;
   uint32_t max_final = 0u, max_sweep = 0u, max_cyc = 0u, max_idx = 0u;
@@ -1917,7 +1917,7 @@ static void run_gc_step_rt_ring_8act_case (link_state_t *ls,
   {
     an_actor *ac = &ctx->vm.actors[a];
     ac->state = (a == 0u) ? AN_ACTOR_RUNNING : AN_ACTOR_READY;
-    ac->stack = (a == 0u) ? main_stk : &act_stk[a * AN_ACTOR_STACK];
+    ac->stack = (a == 0u) ? main_stk : &act_stk[(a - 1u) * AN_ACTOR_STACK];
     ac->stack_cap = (a == 0u) ? 256u : AN_ACTOR_STACK;
     ac->sp = (a == 0u) ? 256u : AN_ACTOR_STACK;
     ac->clo = main_stk[a].v;
@@ -2080,7 +2080,8 @@ static void run_gc_step_rt_ring_8act_case (link_state_t *ls,
   k_yield ();
 }
 
-static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
+static void run_gc_step_barrier_cost_case (link_state_t *ls,
+                                           gc_bench_ctx_t *ctx, uint32_t hz)
 {
   /* Compiled: (define (loop n acc) (if (= n 0) acc (loop (- n 1) (+ acc n))))
    *           (loop 10000 0) -> 50005000 */
@@ -2094,8 +2095,6 @@ static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
     0xa5u, 0x00u, 0xa0u, 0x0eu, 0xe2u, 0x0au, 0x00u, 0x00u, 0x00u, 0x00u, 0xe2u,
     0x00u, 0x00u, 0x00u, 0x27u, 0x10u, 0xe2u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
     0xa5u, 0x00u, 0xffu};
-  an_prog prog;
-  an_vm vm;
   an_config cfg;
   char err[AN_ERRMSG];
   uint32_t idle_cyc = 0u, mark_cyc = 0u;
@@ -2103,8 +2102,9 @@ static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
   an_status st;
 
   err[0] = '\0';
-  st = an_load (prog_lef, (uint32_t)sizeof (prog_lef), AN_TIER_FULL, &prog, err,
-                sizeof (err));
+  memset (&ctx->prog, 0, sizeof (ctx->prog));
+  st = an_load (prog_lef, (uint32_t)sizeof (prog_lef), AN_TIER_FULL, &ctx->prog,
+                err, sizeof (err));
   if (st != AN_OK)
   {
     link_printf (ls, "  (barrier-cost (err . load-%d))\n", (int)st);
@@ -2116,36 +2116,36 @@ static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
   cfg.depth_limit = 64u;
   cfg.budget = 0u;
   cfg.tier = AN_TIER_FULL;
-  st = an_vm_init (&vm, &prog, &cfg);
+  st = an_vm_init (&ctx->vm, &ctx->prog, &cfg);
   if (st != AN_OK)
   {
-    an_unload (&prog);
+    an_unload (&ctx->prog);
     link_write_str (ls, "  (barrier-cost (err . init))\n");
     return;
   }
-  st = an_vm_boot (&vm);
+  st = an_vm_boot (&ctx->vm);
   if (st == AN_OK)
   {
     unsigned int key;
     uint32_t t0;
-    vm.gc_phase = 0u; /* IDLE */
+    ctx->vm.gc_phase = 0u; /* IDLE */
     key = irq_lock ();
     t0 = bench_cyc_now ();
-    st = an_vm_event (&vm, NULL, 0u, NULL);
+    st = an_vm_event (&ctx->vm, NULL, 0u, NULL);
     idle_cyc = bench_cyc_now () - t0;
     irq_unlock (key);
-    r_idle = vm.result.v;
+    r_idle = ctx->vm.result.v;
 
-    vm.gc_phase = 1u; /* MARK (barrier slow path taken on every push/write) */
-    vm.gc_major = true;
-    vm.root_phase = 6u;
+    ctx->vm.gc_phase = 1u; /* MARK (barrier slow path on every push/write) */
+    ctx->vm.gc_major = true;
+    ctx->vm.root_phase = 6u;
     key = irq_lock ();
     t0 = bench_cyc_now ();
-    st = an_vm_event (&vm, NULL, 0u, NULL);
+    st = an_vm_event (&ctx->vm, NULL, 0u, NULL);
     mark_cyc = bench_cyc_now () - t0;
     irq_unlock (key);
-    r_mark = vm.result.v;
-    vm.gc_phase = 0u;
+    r_mark = ctx->vm.result.v;
+    ctx->vm.gc_phase = 0u;
   }
 #if defined(AN_GC_OBG_NO_ROOT_BARRIER)
   link_printf (
@@ -2164,8 +2164,8 @@ static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
     (unsigned int)idle_cyc, (unsigned int)gc_bench_cyc_to_us (idle_cyc, hz),
     (unsigned int)mark_cyc, (unsigned int)gc_bench_cyc_to_us (mark_cyc, hz));
 #endif
-  an_vm_fini (&vm);
-  an_unload (&prog);
+  an_vm_fini (&ctx->vm);
+  an_unload (&ctx->prog);
   k_yield ();
 }
 
@@ -2192,7 +2192,7 @@ static void handle_cmd_gc_step_bench (link_state_t *ls)
     run_gc_step_vec_case (ls, ctx, hz, lens[i]);
   run_gc_step_rt_ring_case (ls, ctx, hz);
   run_gc_step_rt_ring_8act_case (ls, ctx, hz);
-  run_gc_step_barrier_cost_case (ls, hz);
+  run_gc_step_barrier_cost_case (ls, ctx, hz);
   run_gc_step_roots_case (ls, ctx, hz);
   link_write_str (ls, ")\n");
   os_free (ctx);
