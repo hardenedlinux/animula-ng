@@ -104,9 +104,17 @@ static void print_build_info (void)
     "+-------------------------+--------------------------------------+\n");
 #if defined(AN_KERNEL)
   print_info_row ("Default tier", "kernel (no-float)");
+#elif defined(AN_PROFILE_RT)
+  print_info_row ("Default tier", "rt (hard real-time, no bignum)");
+#elif defined(AN_PROFILE_MCU)
+  print_info_row ("Default tier", "mcu");
 #else
   print_info_row ("Default tier", "full");
 #endif
+  snprintf (buf, sizeof (buf), "bn=%d flt=%d cpx=%d u8=%d prt=%d lm=%d",
+            AN_FEAT_BIGNUM, AN_FEAT_FLOAT, AN_FEAT_COMPLEX, AN_FEAT_UTF8,
+            AN_FEAT_PORTS, AN_FEAT_LIBM);
+  print_info_row ("Features", buf);
 #if defined(AN_SIG)
   print_info_row ("Signatures (SPHINCS+)", "enabled (SPHINCS+-BLAKE2s-128s)");
 #else

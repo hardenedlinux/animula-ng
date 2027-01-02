@@ -23,6 +23,144 @@
 #define AN_VERSION "0.0.1"
 
 #if defined(AN_KERNEL)
+#ifndef AN_PROFILE_KERNEL
+#define AN_PROFILE_KERNEL 1
+#endif
+#endif
+
+/* Orthogonal compile-time feature flags.  Profiles provide defaults; any
+ * AN_FEAT_* flag may be overridden individually on the compiler command line.
+ *   AN_PROFILE_KERNEL : Linux kernel module (minimal, no float/IO/bignum)
+ *   AN_PROFILE_RT     : Hard real-time MCU (<= 10us GC, no bignum/float)
+ *   AN_PROFILE_MCU    : General MCU (bignum, float, UTF-8, ports, read)
+ *   AN_PROFILE_FULL   : Hosted Linux / high-RAM (default) */
+#if defined(AN_PROFILE_KERNEL)
+#ifndef AN_FEAT_BIGNUM
+#define AN_FEAT_BIGNUM 0
+#endif
+#ifndef AN_FEAT_FLOAT
+#define AN_FEAT_FLOAT 0
+#endif
+#ifndef AN_FEAT_COMPLEX
+#define AN_FEAT_COMPLEX 0
+#endif
+#ifndef AN_FEAT_UTF8
+#define AN_FEAT_UTF8 0
+#endif
+#ifndef AN_FEAT_PORTS
+#define AN_FEAT_PORTS 0
+#endif
+#ifndef AN_FEAT_READ
+#define AN_FEAT_READ 0
+#endif
+#ifndef AN_FEAT_TIME
+#define AN_FEAT_TIME 0
+#endif
+#ifndef AN_FEAT_PROCESS_CONTEXT
+#define AN_FEAT_PROCESS_CONTEXT 0
+#endif
+#ifndef AN_FEAT_EVAL_REPL
+#define AN_FEAT_EVAL_REPL 0
+#endif
+#ifndef AN_FEAT_LIBM
+#define AN_FEAT_LIBM 0
+#endif
+#elif defined(AN_PROFILE_RT)
+#ifndef AN_FEAT_BIGNUM
+#define AN_FEAT_BIGNUM 0
+#endif
+#ifndef AN_FEAT_FLOAT
+#define AN_FEAT_FLOAT 0
+#endif
+#ifndef AN_FEAT_COMPLEX
+#define AN_FEAT_COMPLEX 0
+#endif
+#ifndef AN_FEAT_UTF8
+#define AN_FEAT_UTF8 1
+#endif
+#ifndef AN_FEAT_PORTS
+#define AN_FEAT_PORTS 0
+#endif
+#ifndef AN_FEAT_READ
+#define AN_FEAT_READ 0
+#endif
+#ifndef AN_FEAT_TIME
+#define AN_FEAT_TIME 1
+#endif
+#ifndef AN_FEAT_PROCESS_CONTEXT
+#define AN_FEAT_PROCESS_CONTEXT 0
+#endif
+#ifndef AN_FEAT_EVAL_REPL
+#define AN_FEAT_EVAL_REPL 0
+#endif
+#ifndef AN_FEAT_LIBM
+#define AN_FEAT_LIBM 0
+#endif
+#elif defined(AN_PROFILE_MCU)
+#ifndef AN_FEAT_BIGNUM
+#define AN_FEAT_BIGNUM 1
+#endif
+#ifndef AN_FEAT_FLOAT
+#define AN_FEAT_FLOAT 1
+#endif
+#ifndef AN_FEAT_COMPLEX
+#define AN_FEAT_COMPLEX 0
+#endif
+#ifndef AN_FEAT_UTF8
+#define AN_FEAT_UTF8 1
+#endif
+#ifndef AN_FEAT_PORTS
+#define AN_FEAT_PORTS 1
+#endif
+#ifndef AN_FEAT_READ
+#define AN_FEAT_READ 1
+#endif
+#ifndef AN_FEAT_TIME
+#define AN_FEAT_TIME 1
+#endif
+#ifndef AN_FEAT_PROCESS_CONTEXT
+#define AN_FEAT_PROCESS_CONTEXT 0
+#endif
+#ifndef AN_FEAT_EVAL_REPL
+#define AN_FEAT_EVAL_REPL 0
+#endif
+#ifndef AN_FEAT_LIBM
+#define AN_FEAT_LIBM 0
+#endif
+#else /* AN_PROFILE_FULL (default) */
+#ifndef AN_FEAT_BIGNUM
+#define AN_FEAT_BIGNUM 1
+#endif
+#ifndef AN_FEAT_FLOAT
+#define AN_FEAT_FLOAT 1
+#endif
+#ifndef AN_FEAT_COMPLEX
+#define AN_FEAT_COMPLEX 1
+#endif
+#ifndef AN_FEAT_UTF8
+#define AN_FEAT_UTF8 1
+#endif
+#ifndef AN_FEAT_PORTS
+#define AN_FEAT_PORTS 1
+#endif
+#ifndef AN_FEAT_READ
+#define AN_FEAT_READ 1
+#endif
+#ifndef AN_FEAT_TIME
+#define AN_FEAT_TIME 1
+#endif
+#ifndef AN_FEAT_PROCESS_CONTEXT
+#define AN_FEAT_PROCESS_CONTEXT 1
+#endif
+#ifndef AN_FEAT_EVAL_REPL
+#define AN_FEAT_EVAL_REPL 0
+#endif
+#ifndef AN_FEAT_LIBM
+#define AN_FEAT_LIBM 1
+#endif
+#endif
+
+#if !AN_FEAT_FLOAT && !defined(AN_NO_FLOAT)
 #define AN_NO_FLOAT 1
 #endif
 
@@ -113,7 +251,9 @@ typedef enum an_status
 typedef enum an_tier
 {
   AN_TIER_FULL = 0,
-  AN_TIER_KERNEL = 1
+  AN_TIER_KERNEL = 1,
+  AN_TIER_RT = 2,
+  AN_TIER_MCU = 3
 } an_tier;
 
 /* ------------------------------------------------------------------ */

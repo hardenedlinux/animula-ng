@@ -54,4 +54,32 @@ config ANIMULA_GC_OBG
 	  Opt into core/heap_obg.c (-DAN_GC_OBG). Leave disabled to use the
 	  stable classic mark-sweep collector (core/heap.c).
 
+config ANIMULA_PROFILE_RT
+	bool "Hard real-time profile (disables bignum, float, and ports)"
+	default n
+	depends on ANIMULA_NG
+	help
+	  Enable AN_PROFILE_RT so integer overflow fails deterministically
+	  with AN_E_OVERFLOW and no bignum heap allocations occur.
+
+config ANIMULA_FEAT_BIGNUM
+	bool "Enable exact bignum overflow promotion"
+	default y
+	depends on ANIMULA_NG && !ANIMULA_PROFILE_RT
+
+config ANIMULA_FEAT_UTF8
+	bool "Enable compact UTF-8 character/string operations"
+	default y
+	depends on ANIMULA_NG
+
+config ANIMULA_FEAT_PORTS
+	bool "Enable unified R7RS AN_T_PORT support"
+	default y
+	depends on ANIMULA_NG && !ANIMULA_PROFILE_RT
+
+config ANIMULA_FEAT_LIBM
+	bool "Use platform libm for transcendental math (mutually exclusive)"
+	default n
+	depends on ANIMULA_NG && !ANIMULA_PROFILE_RT
+
 endmenu

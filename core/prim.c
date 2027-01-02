@@ -94,13 +94,19 @@ bool an_is_number (an_obj o)
 
 static bool bn_allowed (const an_vm *vm)
 {
-  if (vm->prog == NULL || vm->prog->tier == AN_TIER_KERNEL)
+#if !AN_FEAT_BIGNUM
+  (void)vm;
+  return false;
+#else
+  if (vm->prog == NULL || vm->prog->tier == AN_TIER_KERNEL
+      || vm->prog->tier == AN_TIER_RT)
     return false;
 #if defined(AN_GC_OBG)
   if (vm->gc_hard_rt)
     return false;
 #endif
   return true;
+#endif
 }
 
 static bool bn_is_int_or_bn (an_obj o)

@@ -266,6 +266,7 @@ static void put_seq (const an_vm *vm, an_obj o)
     os_write (buf, k);
 }
 
+#if AN_FEAT_BIGNUM
 static AN_NOINLINE void put_bignum (const an_vm *vm, an_obj o)
 {
   uint32_t tmp[AN_BIGNUM_MAX_LIMBS];
@@ -315,6 +316,7 @@ static AN_NOINLINE void put_bignum (const an_vm *vm, an_obj o)
     os_write (b, 9);
   }
 }
+#endif /* AN_FEAT_BIGNUM */
 
 static void put_atom (const an_vm *vm, an_obj o)
 {
@@ -323,9 +325,11 @@ static void put_atom (const an_vm *vm, an_obj o)
   case AN_T_INT:
     put_i64 (an_int_val (o));
     break;
+#if AN_FEAT_BIGNUM
   case AN_T_BIGNUM:
     put_bignum (vm, o);
     break;
+#endif
   case AN_T_STRING:
   case AN_T_MSTRING:
   case AN_T_SYMBOL:

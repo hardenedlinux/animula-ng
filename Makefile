@@ -45,12 +45,22 @@ endif
 # Disable with ENABLE_MODEL=0 for minimal MCU builds.
 ENABLE_MODEL ?= 1
 
+PROFILE ?=
+PROFILE_DEF :=
+ifeq ($(PROFILE),rt)
+PROFILE_DEF := -DAN_PROFILE_RT
+else ifeq ($(PROFILE),mcu)
+PROFILE_DEF := -DAN_PROFILE_MCU
+else ifeq ($(PROFILE),full)
+PROFILE_DEF := -DAN_PROFILE_FULL
+endif
+
 # Same semantic switches as the kernel, on every layer.
 SEMFLAGS := -fno-strict-overflow -fno-strict-aliasing
 WARN     := -Wall -Wextra -Werror -Wconversion -Wsign-conversion \
             -Wshadow -Wstrict-prototypes -Wmissing-prototypes
 CFLAGS   ?= -O2 -g
-CFLAGS   += -std=gnu11 $(SEMFLAGS) $(WARN) $(DISPATCH)
+CFLAGS   += -std=gnu11 $(SEMFLAGS) $(WARN) $(DISPATCH) $(PROFILE_DEF)
 
 CORE_SRC := core/heap.c core/verify.c core/interp.c core/prim.c core/print.c \
             core/learn.c core/csexp.c core/event.c
