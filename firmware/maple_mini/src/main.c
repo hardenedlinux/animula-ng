@@ -392,7 +392,7 @@ static void handle_frame (const alonzo_frame *f)
     g_xfer.active = true;
     g_xfer.total_size = info.total_size;
     g_xfer.received = 0u;
-    g_xfer.crc32 = 0u;
+    g_xfer.crc32 = 0xFFFFFFFFu;
     send_ack (f->seq, XFER_OK);
     break;
   }
@@ -433,7 +433,7 @@ static void handle_frame (const alonzo_frame *f)
       break;
     }
     if (!alonzo_parse_xfer_end (f, &info)
-        || g_xfer.received != g_xfer.total_size || info.crc32 != g_xfer.crc32)
+        || g_xfer.received != g_xfer.total_size || info.crc32 != ~g_xfer.crc32)
     {
       xfer_abort ();
       send_ack (f->seq, XFER_ERR_CRC);
