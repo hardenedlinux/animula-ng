@@ -181,7 +181,7 @@ static void link_write_str (const char *s)
 
 static void link_printf (const char *fmt, ...)
 {
-  char buf[128];
+  char buf[240];
   va_list ap;
   int n;
   va_start (ap, fmt);
