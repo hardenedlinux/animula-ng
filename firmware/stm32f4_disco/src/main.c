@@ -215,7 +215,23 @@ static an_status run_lef_ram (const uint8_t *buf, uint32_t len,
     err_out[0] = '\0';
   st = an_load (buf, len, AN_TIER_FULL, &prog, err_out, (uint32_t)err_cap);
   if (st != AN_OK)
+  {
+    if (st == AN_E_VERIFY && len >= 22u && err_out && err_cap > 0u)
+    {
+      uint32_t ms = ((uint32_t)buf[6] << 24) | ((uint32_t)buf[7] << 16)
+                    | ((uint32_t)buf[8] << 8) | (uint32_t)buf[9];
+      uint32_t gs = ((uint32_t)buf[10] << 24) | ((uint32_t)buf[11] << 16)
+                    | ((uint32_t)buf[12] << 8) | (uint32_t)buf[13];
+      uint32_t goff = 22u + ms;
+      uint32_t poff = 22u + ms + gs;
+      uint8_t gb = (goff < len) ? buf[goff] : 0xFFu;
+      uint8_t pb = (poff < len) ? buf[poff] : 0xFFu;
+      link_printf ("(verify-diag sz=%u ms=%u gs=%u g0=0x%02x p0=0x%02x)\n",
+                   (unsigned int)len, (unsigned int)ms, (unsigned int)gs,
+                   (unsigned int)gb, (unsigned int)pb);
+    }
     return st;
+  }
 
   cfg.stack_slots = DISCO_VM_STACK_SLOTS;
   cfg.scratch_bytes = 0u;
@@ -476,7 +492,7 @@ static void handle_frame (const alonzo_frame *f)
 
 int main (void)
 {
-  uint8_t rx_buf[64];
+  uint8_t rx_buf[256];
 
   if (g_led_green.port && gpio_is_ready_dt (&g_led_green))
     (void)gpio_pin_configure_dt (&g_led_green, GPIO_OUTPUT_ACTIVE);
@@ -501,10 +517,6 @@ int main (void)
         if (rc == ALONZO_FRAME_READY)
           handle_frame (&g_rx.frame);
       }
-    }
-    else
-    {
-      k_msleep (2);
     }
   }
   return 0;
