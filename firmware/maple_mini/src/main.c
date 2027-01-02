@@ -44,8 +44,8 @@
 #define MAPLE_FW_VERSION "0.6.1"
 #define MAPLE_USB_VID 0x2FE3u
 #define MAPLE_USB_PID 0x0102u
-#define MAPLE_VM_STACK_SLOTS 128u
-#define MAPLE_VM_DEPTH_LIMIT 48u
+#define MAPLE_VM_STACK_SLOTS 64u
+#define MAPLE_VM_DEPTH_LIMIT 32u
 #define MAPLE_LINE_MAX 128u
 
 #define XFER_OK 0u
@@ -208,7 +208,7 @@ static bool status_is_ok (an_status st)
 static an_status run_lef_ram (const uint8_t *buf, uint32_t len,
                               uint32_t *gc_out, char *err_out, size_t err_cap)
 {
-  static const uint32_t heap_sizes[] = {6144u, 4096u, 3072u, 2048u};
+  static const uint32_t heap_sizes[] = {3072u, 2048u, 1536u, 1024u};
   an_prog prog;
   an_config cfg;
   char err[AN_ERRMSG];
