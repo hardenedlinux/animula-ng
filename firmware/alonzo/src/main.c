@@ -704,6 +704,19 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
     (void)an_display (&g_vm, g_vm.result);
     os_write (nl, sizeof (nl) - 1u);
   }
+  else if (!status_is_ok (st) && ls != NULL)
+  {
+    uint32_t bt[16];
+    uint32_t nbt = an_vm_backtrace (&g_vm, bt, 16u);
+    if (nbt > 0u)
+    {
+      uint32_t bi;
+      link_write_str (ls, "(backtrace");
+      for (bi = 0u; bi < nbt; bi++)
+        link_printf (ls, " %u", (unsigned int)bt[bi]);
+      link_write_str (ls, ")\n");
+    }
+  }
 
   if (capture)
     vos_zephyr_set_tx_stream_hook (NULL, NULL);

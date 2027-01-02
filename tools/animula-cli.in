@@ -363,6 +363,95 @@
        ((= (bytevector-u8-ref bv i) target) i)
        (else (loop (+ i 1)))))))
 
+;; ------------------------------------------------------------------
+;; External .lef.dbg online debugger state and symbolizer
+;; ------------------------------------------------------------------
+
+(define %current-dbg (make-parameter #f))
+(define %last-bt (make-parameter '()))
+
+(define (load-dbg-file path)
+  (let ((sexp (call-with-input-file path read)))
+    (match sexp
+      (('lef-dbg ('version 1) ('files files ...) ('fns fns ...))
+       (list (list->vector files) fns))
+      (_
+       (error "invalid .lef.dbg format" path)))))
+
+(define (try-attach-dbg-for-lef! lef-path)
+  (let ((dbg-path (string-append lef-path ".dbg")))
+    (if (file-exists? dbg-path)
+        (catch #t
+          (lambda ()
+            (%current-dbg (load-dbg-file dbg-path))
+            #t)
+          (lambda (_k . _a) #f))
+        #f)))
+
+(define (dbg-resolve-pc dbg pc)
+  (and dbg
+       (let ((files (car dbg))
+             (fns (cadr dbg)))
+         (let loop ((xs fns) (best #f))
+           (if (null? xs)
+               best
+               (match (car xs)
+                 ((s e name fidx line)
+                  (cond
+                   ((and (<= s pc) (< pc e))
+                    (list name (if (< fidx (vector-length files))
+                                   (vector-ref files fidx)
+                                   "?")
+                          line s e))
+                   ((and (not best) (<= s pc) (<= pc e))
+                    (loop (cdr xs)
+                          (list name (if (< fidx (vector-length files))
+                                         (vector-ref files fidx)
+                                         "?")
+                                line s e)))
+                   (else (loop (cdr xs) best))))
+                 (_ (loop (cdr xs) best))))))))
+
+(define (print-symbolized-bt dbg pcs)
+  (if (null? pcs)
+      (display "(no backtrace recorded)\n")
+      (begin
+        (display "Backtrace:\n")
+        (let loop ((xs pcs) (i 0))
+          (unless (null? xs)
+            (let* ((pc (car xs))
+                   (info (dbg-resolve-pc dbg pc)))
+              (if info
+                  (match info
+                    ((name file line _s _e)
+                     (format #t "  #~a  ~a  at ~a:~a  (pc 0x~x)~%"
+                             i name file line pc)))
+                  (format #t "  #~a  <unknown>  (pc 0x~x)~%" i pc)))
+            (loop (cdr xs) (+ i 1)))))))
+
+(define (parse-backtrace-line line)
+  (let ((t (string-trim-spaces line)))
+    (and (string-prefix? "(backtrace " t)
+         (string-suffix? ")" t)
+         (let* ((inner (substring t 11 (- (string-length t) 1)))
+                (parts (filter (lambda (s) (> (string-length s) 0))
+                               (string-split inner #\space)))
+                (nums (filter-map (lambda (s)
+                                    (let ((n (string->number s)))
+                                      (and n (exact-integer? n) (>= n 0) n)))
+                                  parts)))
+           (and (pair? nums) nums)))))
+
+(define (parse-pc-arg s)
+  (let ((t (string-trim-spaces s)))
+    (cond
+     ((string-prefix? "0x" t)
+      (string->number (substring t 2) 16))
+     ((string-prefix? "0X" t)
+      (string->number (substring t 2) 16))
+     (else
+      (string->number t 10)))))
+
 (define (run-done-line? line)
   (let ((t (string-trim-spaces line)))
     (or (string-prefix? "(ok (status . " t)
@@ -374,7 +463,13 @@
       (let ((nl (bv-index-u8 buf #x0A start)))
         (if nl
             (let ((line (utf8->string (bv-slice buf start nl))))
-              (pretty-print-line line)
+              (cond
+               ((parse-backtrace-line line)
+                => (lambda (pcs)
+                     (%last-bt pcs)
+                     (print-symbolized-bt (%current-dbg) pcs)))
+               (else
+                (pretty-print-line line)))
               (force-output)
               (loop (+ nl 1) (or done (run-done-line? line))))
             (begin
@@ -995,10 +1090,11 @@
         (newline p)))
     (let ((rc (status:exit-val
                (if (string=? (basename laco-bin) "pre-inst-env")
-                   (system* laco-bin "laco" "-o" lef-path scm-path)
-                   (system* laco-bin "-o" lef-path scm-path)))))
+                   (system* laco-bin "laco" "-g" "-o" lef-path scm-path)
+                   (system* laco-bin "-g" "-o" lef-path scm-path)))))
       (unless (and rc (= rc 0))
         (error "laco compilation failed" rc))
+      (try-attach-dbg-for-lef! lef-path)
       (read-file-bv lef-path))))
 
 (define (compile-scheme-expr expr laco-bin)
@@ -1008,9 +1104,11 @@
       (lambda () (compile-scheme-in-dir expr laco-bin td))
       (lambda ()
         (let ((scm-path (string-append td "/eval.scm"))
-              (lef-path (string-append td "/eval.lef")))
+              (lef-path (string-append td "/eval.lef"))
+              (dbg-path (string-append td "/eval.lef.dbg")))
           (when (file-exists? scm-path) (delete-file scm-path))
           (when (file-exists? lef-path) (delete-file lef-path))
+          (when (file-exists? dbg-path) (delete-file dbg-path))
           (when (file-exists? td) (rmdir td)))))))
 
 (define (hex-char? c)
@@ -1338,7 +1436,7 @@
       (ble-print-info l))
     (format #t "animula-cli REPL (~a). Scheme exprs auto-compile with laco & run in RAM (import/define persist in session).~%"
             (link-kind l))
-    (display "Listener: ,info / (info) / ,ls / ,led ... | Host: :defs, :clear, :upload, :run-ram, :stage, :flash, :quit\n")
+    (display "Listener: ,info / (info) / ,ls / ,led ... | Host: :defs, :clear, :upload, :run-ram, :stage, :flash, :dbg, :bt, :where, :syms, :quit\n")
     (dynamic-wind
       (lambda () #f)
       (lambda ()
@@ -1385,11 +1483,54 @@
                                           (bytevector-length data) target)))))
                           (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
                         (dispatch rest))
+                       ((string-prefix? ":dbg " trimmed)
+                        (catch #t
+                          (lambda ()
+                            (let ((p (string-trim-spaces (substring trimmed 5))))
+                              (%current-dbg (load-dbg-file p))
+                              (format #t "attached debug info: ~a (~a fns)~%"
+                                      p (length (cadr (%current-dbg))))))
+                          (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
+                        (dispatch rest))
+                       ((string=? trimmed ":bt")
+                        (print-symbolized-bt (%current-dbg) (%last-bt))
+                        (dispatch rest))
+                       ((string-prefix? ":where " trimmed)
+                        (let ((pc (parse-pc-arg (substring trimmed 7))))
+                          (if (and pc (exact-integer? pc) (>= pc 0))
+                              (let ((info (dbg-resolve-pc (%current-dbg) pc)))
+                                (if info
+                                    (match info
+                                      ((name file line s e)
+                                       (format #t "~a  at ~a:~a  (pc 0x~x in [0x~x, 0x~x))~%"
+                                               name file line pc s e)))
+                                    (format #t "<unknown> (pc 0x~x)~%" pc)))
+                              (display "usage: :where <pc>\n")))
+                        (dispatch rest))
+                       ((string=? trimmed ":syms")
+                        (let ((dbg (%current-dbg)))
+                          (if (not dbg)
+                              (display "(no debug info attached; use :dbg <file.lef.dbg>)\n")
+                              (let ((files (car dbg)))
+                                (for-each
+                                 (lambda (fn)
+                                   (match fn
+                                     ((s e name fidx line)
+                                      (format #t "  [0x~x, 0x~x)  ~a  (~a:~a)~%"
+                                              s e name
+                                              (if (< fidx (vector-length files))
+                                                  (vector-ref files fidx)
+                                                  "?")
+                                              line))
+                                     (_ #f)))
+                                 (cadr dbg)))))
+                        (dispatch rest))
                        ((string-prefix? ":run-ram " trimmed)
                         (catch #t
                           (lambda ()
                             (let* ((file (string-trim-spaces (substring trimmed 9)))
                                    (data (read-file-bv file)))
+                              (try-attach-dbg-for-lef! file)
                               (do-transfer! l KIND-LEF-RAM data "")
                               (link-drain-run! l 180.0)))
                           (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
@@ -1399,6 +1540,7 @@
                              (catch #t
                                (lambda ()
                                  (let ((data (read-file-bv file)))
+                                   (try-attach-dbg-for-lef! file)
                                    (do-transfer! l KIND-LEF-RAM data "")
                                    (link-drain-run! l 180.0)))
                                (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
@@ -1715,6 +1857,7 @@
                (bytevector-length data) name)))
     (("run-ram" file)
      (let ((data (read-file-bv file)))
+       (try-attach-dbg-for-lef! file)
        (do-transfer! l KIND-LEF-RAM data "")
        (link-drain-run! l 180.0)))
     (("eval" expr)

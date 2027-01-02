@@ -490,8 +490,20 @@ int main (int argc, char **argv)
     print_result (&vm, vm.result);
   fflush (stdout);
   if (st != AN_OK)
+  {
+    uint32_t bt[16];
+    uint32_t nbt = an_vm_backtrace (&vm, bt, 16u);
+    uint32_t bi;
     fprintf (stderr, "animula: %s: runtime error (%s): %s\n", path,
              an_status_name (st), vm.errmsg);
+    if (nbt > 0u)
+    {
+      fprintf (stderr, "backtrace:");
+      for (bi = 0u; bi < nbt; bi++)
+        fprintf (stderr, " %u", (unsigned int)bt[bi]);
+      fputc ('\n', stderr);
+    }
+  }
   an_vm_fini (&vm);
   free (model_mem);
   free (tensor_arena);

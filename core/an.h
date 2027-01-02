@@ -785,6 +785,7 @@ an_status an_vm_attach_model (an_vm *vm, const an_model_info *model,
                               uint8_t *arena, uint32_t arena_bytes);
 an_status an_vm_boot (an_vm *vm); /* run global init once */
 an_status an_vm_run (an_vm *vm);  /* global init, then main */
+uint32_t an_vm_backtrace (const an_vm *vm, uint32_t *pcs_out, uint32_t cap);
 
 /* disassembly / IR dump for tools (no allocation) */
 const char *an_op_name (uint8_t op);
