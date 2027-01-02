@@ -545,7 +545,19 @@
   (prim 286 arithmetic-shift       (arity 2) (full check) (kernel check))
   (prim 287 %make-read-error       (arity 2) (full check) (kernel reject))
   (prim 288 symbol->string         (arity 1) (full check) (kernel check))
-  (prim 289 string->symbol         (arity 1) (full check) (kernel check)))
+  (prim 289 string->symbol         (arity 1) (full check) (kernel check))
+  (prim 290 random-bytes           (arity 1) (full check) (kernel reject)
+        (note "(random-bytes n): return a bytevector of n random bytes (0..512) or #f"))
+  (prim 291 random-integer         (arity 1) (full check) (kernel reject)
+        (note "(random-integer n): return a uniform random integer in [0, n) for n > 0"))
+  (prim 292 nvs-get                (arity 1) (full check) (kernel reject)
+        (note "(nvs-get key): read up to 512 bytes from persistent NVS key; returns bytevector or #f"))
+  (prim 293 nvs-set!               (arity 2) (full check) (kernel reject)
+        (note "(nvs-set! key data): write up to 512 bytes from string or bytevector to NVS key; returns #t or #f"))
+  (prim 294 nvs-delete!            (arity 1) (full check) (kernel reject)
+        (note "(nvs-delete! key): delete persistent NVS key; returns #t or #f"))
+  (prim 295 uptime-ms              (arity 0) (full allow) (kernel reject)
+        (note "(uptime-ms): return monotonic uptime in milliseconds (non-negative int32)")))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).

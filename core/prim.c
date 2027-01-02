@@ -2149,6 +2149,12 @@ bool an_prim_implemented (uint16_t pn)
   case 233: /* link-send! */
   case 234: /* link-recv */
   case 235: /* sock-connect-tls */
+  case 290: /* random-bytes */
+  case 291: /* random-integer */
+  case 292: /* nvs-get */
+  case 293: /* nvs-set! */
+  case 294: /* nvs-delete! */
+  case 295: /* uptime-ms */
     return true;
 #endif
 #if !defined(AN_NO_FLOAT)
@@ -2234,6 +2240,146 @@ static an_obj type_pred (an_obj o, uint8_t t)
 #if !defined(AN_KERNEL)
 /* Allocate the optional CA PEM buffer from the OS pool so even if GCC inlines
  * this helper into an_prim_call, MCU thread stacks stay small. */
+#if !defined(AN_KERNEL)
+static AN_NOINLINE an_status prim_random_bytes (an_vm *vm, an_obj a,
+                                                an_obj *out)
+{
+  uint8_t buf[512];
+  int32_t n, rc;
+  uint32_t i;
+  an_status st;
+  if (a.t != AN_T_INT)
+    return AN_E_TYPE;
+  n = an_int_val (a);
+  if (n < 0 || n > (int32_t)sizeof (buf))
+    return AN_E_RANGE;
+  rc = os_random (buf, (size_t)n);
+  if (rc == AN_VOS_ENOTSUP)
+    return AN_E_UNSUPPORTED;
+  if (rc != AN_VOS_OK)
+  {
+    *out = an_false ();
+    return AN_OK;
+  }
+  st = an_charge (vm, (uint32_t)n);
+  if (st == AN_OK)
+    st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+  if (st != AN_OK)
+    return st;
+  for (i = 0u; i < (uint32_t)n; i++)
+    an_heap_set_byte (vm, out->v, i, buf[i]);
+  return AN_OK;
+}
+
+static AN_NOINLINE an_status prim_random_integer (an_vm *vm, an_obj a,
+                                                  an_obj *out)
+{
+  uint32_t bound, lim, r;
+  uint8_t raw[4];
+  int32_t rc;
+  (void)vm;
+  if (a.t != AN_T_INT)
+    return AN_E_TYPE;
+  if (an_int_val (a) <= 0)
+    return AN_E_RANGE;
+  bound = (uint32_t)an_int_val (a);
+  lim = (0xFFFFFFFFu - (0xFFFFFFFFu % bound));
+  for (;;)
+  {
+    rc = os_random (raw, sizeof (raw));
+    if (rc == AN_VOS_ENOTSUP)
+      return AN_E_UNSUPPORTED;
+    if (rc != AN_VOS_OK)
+      return AN_E_INTERNAL;
+    r = ((uint32_t)raw[0] << 24u) | ((uint32_t)raw[1] << 16u)
+        | ((uint32_t)raw[2] << 8u) | (uint32_t)raw[3];
+    if (r < lim || bound == 1u)
+    {
+      *out = an_int ((int32_t)(r % bound));
+      return AN_OK;
+    }
+  }
+}
+
+static AN_NOINLINE an_status prim_nvs_get (an_vm *vm, an_obj a, an_obj *out)
+{
+  char key[33];
+  uint8_t buf[512];
+  uint32_t klen, i;
+  int32_t n;
+  an_status st;
+  if (!is_str (a))
+    return AN_E_TYPE;
+  klen = an_seq_len (vm, a);
+  if (klen == 0u || klen > 32u)
+    return AN_E_RANGE;
+  for (i = 0u; i < klen; i++)
+    key[i] = (char)an_seq_byte (vm, a, i);
+  key[klen] = '\0';
+  n = os_nvs_get (key, buf, sizeof (buf));
+  if (n == AN_VOS_ENOTSUP)
+    return AN_E_UNSUPPORTED;
+  if (n < 0)
+  {
+    *out = an_false ();
+    return AN_OK;
+  }
+  st = an_charge (vm, (uint32_t)n);
+  if (st == AN_OK)
+    st = an_new_bytes (vm, AN_T_MBV, (uint32_t)n, out);
+  if (st != AN_OK)
+    return st;
+  for (i = 0u; i < (uint32_t)n; i++)
+    an_heap_set_byte (vm, out->v, i, buf[i]);
+  return AN_OK;
+}
+
+static AN_NOINLINE an_status prim_nvs_set (an_vm *vm, an_obj a, an_obj b,
+                                           an_obj *out)
+{
+  char key[33];
+  uint8_t buf[512];
+  uint32_t klen, dlen, i;
+  int32_t rc;
+  if (!is_str (a) || (!is_str (b) && !is_bv (b)))
+    return AN_E_TYPE;
+  klen = an_seq_len (vm, a);
+  dlen = an_seq_len (vm, b);
+  if (klen == 0u || klen > 32u || dlen > (uint32_t)sizeof (buf))
+    return AN_E_RANGE;
+  for (i = 0u; i < klen; i++)
+    key[i] = (char)an_seq_byte (vm, a, i);
+  key[klen] = '\0';
+  for (i = 0u; i < dlen; i++)
+    buf[i] = an_seq_byte (vm, b, i);
+  rc = os_nvs_set (key, buf, (size_t)dlen);
+  if (rc == AN_VOS_ENOTSUP)
+    return AN_E_UNSUPPORTED;
+  *out = an_bool (rc == AN_VOS_OK);
+  return AN_OK;
+}
+
+static AN_NOINLINE an_status prim_nvs_del (an_vm *vm, an_obj a, an_obj *out)
+{
+  char key[33];
+  uint32_t klen, i;
+  int32_t rc;
+  if (!is_str (a))
+    return AN_E_TYPE;
+  klen = an_seq_len (vm, a);
+  if (klen == 0u || klen > 32u)
+    return AN_E_RANGE;
+  for (i = 0u; i < klen; i++)
+    key[i] = (char)an_seq_byte (vm, a, i);
+  key[klen] = '\0';
+  rc = os_nvs_del (key);
+  if (rc == AN_VOS_ENOTSUP)
+    return AN_E_UNSUPPORTED;
+  *out = an_bool (rc == AN_VOS_OK);
+  return AN_OK;
+}
+#endif
+
 static an_status prim_sock_connect_tls (an_vm *vm, an_obj a, an_obj b, an_obj c,
                                         an_obj *out)
 {
@@ -4437,6 +4583,21 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     *out = sym;
     return AN_OK;
   }
+#if !defined(AN_KERNEL)
+  case 290: /* random-bytes */
+    return prim_random_bytes (vm, a, out);
+  case 291: /* random-integer */
+    return prim_random_integer (vm, a, out);
+  case 292: /* nvs-get */
+    return prim_nvs_get (vm, a, out);
+  case 293: /* nvs-set! */
+    return prim_nvs_set (vm, a, b, out);
+  case 294: /* nvs-delete! */
+    return prim_nvs_del (vm, a, out);
+  case 295: /* uptime-ms */
+    *out = an_int ((int32_t)((os_time_ns () / 1000000ULL) & 0x7FFFFFFFULL));
+    return AN_OK;
+#endif
   default:
     if (pn >= AN_HELPER_BASE && pn < AN_HELPER_BASE + 64u)
       return an_helper_call (vm, pn, args, out);

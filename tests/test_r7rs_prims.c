@@ -941,6 +941,115 @@ static void test_time_math_complex_bitwise_readerr (void)
   an_vm_fini (&vm);
 }
 
+static void test_vos_random_nvs_uptime (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj globals[4];
+  an_obj args[3] = {an_null (), an_null (), an_null ()};
+  an_obj out, key, val, got, b1, b2;
+  uint32_t i;
+  const char *kstr = "test.vos.key";
+  const char *vstr = "hello-nvs";
+
+  init_vm (&vm, &prog, globals, 4u);
+
+  /* random-bytes (290) */
+  args[0] = an_int (16);
+  CHECK_EQ (an_prim_call (&vm, 290, args, &b1) == AN_OK && b1.t == AN_T_MBV
+              && an_seq_len (&vm, b1) == 16u,
+            "random-bytes 16");
+  CHECK_EQ (an_prim_call (&vm, 290, args, &b2) == AN_OK && b2.t == AN_T_MBV
+              && an_seq_len (&vm, b2) == 16u,
+            "random-bytes 16 second");
+  {
+    bool diff = false;
+    for (i = 0u; i < 16u; i++)
+      if (an_seq_byte (&vm, b1, i) != an_seq_byte (&vm, b2, i))
+        diff = true;
+    CHECK_EQ (diff, "random-bytes outputs differ");
+  }
+  args[0] = an_int (0);
+  CHECK_EQ (an_prim_call (&vm, 290, args, &out) == AN_OK && out.t == AN_T_MBV
+              && an_seq_len (&vm, out) == 0u,
+            "random-bytes 0");
+  args[0] = an_int (513);
+  CHECK_EQ (an_prim_call (&vm, 290, args, &out) == AN_E_RANGE,
+            "random-bytes 513 range error");
+
+  /* random-integer (291) */
+  args[0] = an_int (100);
+  for (i = 0u; i < 16u; i++)
+  {
+    CHECK_EQ (an_prim_call (&vm, 291, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) >= 0 && an_int_val (out) < 100,
+              "random-integer in [0, 100)");
+  }
+  args[0] = an_int (1);
+  CHECK_EQ (an_prim_call (&vm, 291, args, &out) == AN_OK && out.t == AN_T_INT
+              && an_int_val (out) == 0,
+            "random-integer 1 == 0");
+  args[0] = an_int (0);
+  CHECK_EQ (an_prim_call (&vm, 291, args, &out) == AN_E_RANGE,
+            "random-integer 0 range error");
+
+  /* nvs-set! (293), nvs-get (292), nvs-delete! (294) */
+  CHECK_EQ (an_new_bytes (&vm, AN_T_MSTRING, (uint32_t)strlen (kstr), &key)
+              == AN_OK,
+            "alloc nvs key");
+  for (i = 0u; i < strlen (kstr); i++)
+    an_heap_set_byte (&vm, key.v, i, (uint8_t)kstr[i]);
+  CHECK_EQ (an_new_bytes (&vm, AN_T_MSTRING, (uint32_t)strlen (vstr), &val)
+              == AN_OK,
+            "alloc nvs val");
+  for (i = 0u; i < strlen (vstr); i++)
+    an_heap_set_byte (&vm, val.v, i, (uint8_t)vstr[i]);
+
+  args[0] = key;
+  (void)an_prim_call (&vm, 294, args, &out);
+  CHECK_EQ (an_prim_call (&vm, 292, args, &out) == AN_OK && out.t == AN_T_BOOL
+              && out.v == 0u,
+            "nvs-get missing -> #f");
+  args[0] = key;
+  args[1] = val;
+  CHECK_EQ (an_prim_call (&vm, 293, args, &out) == AN_OK && out.t == AN_T_BOOL
+              && out.v == 1u,
+            "nvs-set! -> #t");
+  args[0] = key;
+  CHECK_EQ (an_prim_call (&vm, 292, args, &got) == AN_OK && got.t == AN_T_MBV
+              && an_seq_len (&vm, got) == (uint32_t)strlen (vstr),
+            "nvs-get length");
+  {
+    bool eq = true;
+    for (i = 0u; i < strlen (vstr); i++)
+      if (an_seq_byte (&vm, got, i) != (uint8_t)vstr[i])
+        eq = false;
+    CHECK_EQ (eq, "nvs-get payload matches");
+  }
+  CHECK_EQ (an_prim_call (&vm, 294, args, &out) == AN_OK && out.t == AN_T_BOOL
+              && out.v == 1u,
+            "nvs-delete! -> #t");
+  CHECK_EQ (an_prim_call (&vm, 292, args, &out) == AN_OK && out.t == AN_T_BOOL
+              && out.v == 0u,
+            "nvs-get after delete -> #f");
+
+  /* uptime-ms (295) */
+  {
+    int32_t t1, t2;
+    CHECK_EQ (an_prim_call (&vm, 295, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) >= 0,
+              "uptime-ms t1");
+    t1 = an_int_val (out);
+    CHECK_EQ (an_prim_call (&vm, 295, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) >= 0,
+              "uptime-ms t2");
+    t2 = an_int_val (out);
+    CHECK_EQ (t2 >= t1, "uptime-ms monotonic");
+  }
+
+  an_vm_fini (&vm);
+}
+
 int main (void)
 {
   test_numeric_prims ();
@@ -948,6 +1057,7 @@ int main (void)
   test_dynamic_wind_and_raise_cont ();
   test_ports ();
   test_time_math_complex_bitwise_readerr ();
+  test_vos_random_nvs_uptime ();
   printf ("[r7rs-prims] checks=%u fail=%u\n", g_checks, g_fail);
   return g_fail == 0u ? 0 : 1;
 }

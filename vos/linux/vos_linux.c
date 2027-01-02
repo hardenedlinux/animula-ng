@@ -4,6 +4,7 @@
 #include "../vos.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -843,5 +845,154 @@ int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms)
   linux_link_head = (linux_link_head + 1u) % AN_LINUX_LINK_Q_CAP;
   linux_link_count--;
   return (int32_t)n;
+}
+
+static bool an_nvs_key_valid (const char *key)
+{
+  size_t i, n;
+  if (!key || key[0] == '\0')
+    return false;
+  n = strlen (key);
+  if (n > 32u)
+    return false;
+  for (i = 0u; i < n; i++)
+  {
+    unsigned char ch = (unsigned char)key[i];
+    bool ok
+      = ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+         || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-');
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
+static int32_t an_nvs_path (const char *key, char *out, size_t cap)
+{
+  static const char dir[] = "/tmp/animula-nvs";
+  int n;
+  if (!an_nvs_key_valid (key))
+    return AN_VOS_EINVAL;
+  (void)mkdir (dir, 0700);
+  n = snprintf (out, cap, "%s/%s", dir, key);
+  if (n <= 0 || (size_t)n >= cap)
+    return AN_VOS_EINVAL;
+  return AN_VOS_OK;
+}
+
+int32_t os_random (uint8_t *buf, size_t len)
+{
+  int fd;
+  size_t got = 0u;
+  if (len == 0u)
+    return AN_VOS_OK;
+  if (!buf)
+    return AN_VOS_EINVAL;
+  fd = open ("/dev/urandom", O_RDONLY);
+  if (fd < 0)
+    return AN_VOS_EIO;
+  while (got < len)
+  {
+    ssize_t n = read (fd, buf + got, len - got);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+        continue;
+      (void)close (fd);
+      return AN_VOS_EIO;
+    }
+    if (n == 0)
+    {
+      (void)close (fd);
+      return AN_VOS_EIO;
+    }
+    got += (size_t)n;
+  }
+  (void)close (fd);
+  return AN_VOS_OK;
+}
+
+int32_t os_nvs_get (const char *key, uint8_t *buf, size_t cap)
+{
+  char path[96];
+  int fd;
+  size_t got = 0u;
+  int32_t rc;
+  if (!buf || cap == 0u)
+    return AN_VOS_EINVAL;
+  rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  fd = open (path, O_RDONLY);
+  if (fd < 0)
+    return (errno == ENOENT) ? AN_VOS_ENOENT : AN_VOS_EIO;
+  while (got < cap)
+  {
+    ssize_t n = read (fd, buf + got, cap - got);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+        continue;
+      (void)close (fd);
+      return AN_VOS_EIO;
+    }
+    if (n == 0)
+      break;
+    got += (size_t)n;
+  }
+  if (got == cap)
+  {
+    uint8_t extra;
+    ssize_t n = read (fd, &extra, 1u);
+    if (n > 0)
+    {
+      (void)close (fd);
+      return AN_VOS_ENOMEM;
+    }
+  }
+  (void)close (fd);
+  return (int32_t)got;
+}
+
+int32_t os_nvs_set (const char *key, const uint8_t *buf, size_t len)
+{
+  char path[96];
+  int fd;
+  size_t put = 0u;
+  int32_t rc;
+  if (len > 0u && !buf)
+    return AN_VOS_EINVAL;
+  rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  fd = open (path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0)
+    return AN_VOS_EIO;
+  while (put < len)
+  {
+    ssize_t n = write (fd, buf + put, len - put);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+        continue;
+      (void)close (fd);
+      return AN_VOS_EIO;
+    }
+    put += (size_t)n;
+  }
+  if (close (fd) != 0)
+    return AN_VOS_EIO;
+  return AN_VOS_OK;
+}
+
+int32_t os_nvs_del (const char *key)
+{
+  char path[96];
+  int32_t rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  if (unlink (path) != 0)
+    return (errno == ENOENT) ? AN_VOS_ENOENT : AN_VOS_EIO;
+  return AN_VOS_OK;
 }
 #endif

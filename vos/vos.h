@@ -146,6 +146,12 @@ int32_t os_wifi_status (void);
 #define AN_LINK_MAX_PAYLOAD 240u
 int32_t os_link_send (const uint8_t *buf, size_t len);
 int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms);
+
+/* Random bytes and key-value persistent storage (NVS). */
+int32_t os_random (uint8_t *buf, size_t len);
+int32_t os_nvs_get (const char *key, uint8_t *buf, size_t cap);
+int32_t os_nvs_set (const char *key, const uint8_t *buf, size_t len);
+int32_t os_nvs_del (const char *key);
 #endif
 
 #endif /* ANIMULA_VOS_H */

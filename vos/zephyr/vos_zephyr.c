@@ -41,6 +41,12 @@
 #if defined(CONFIG_WATCHDOG)
 #include <zephyr/drivers/watchdog.h>
 #endif
+#if defined(CONFIG_ENTROPY_GENERATOR)
+#include <zephyr/random/random.h>
+#endif
+#if defined(CONFIG_HWINFO)
+#include <zephyr/drivers/hwinfo.h>
+#endif
 #if defined(CONFIG_WIFI)
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/wifi_mgmt.h>
@@ -1354,3 +1360,181 @@ int32_t os_link_recv (uint8_t *buf, size_t cap, uint32_t timeout_ms)
     memcpy (buf, msg.data, msg.len);
   return (int32_t)msg.len;
 }
+
+/* --------------------------------------------------------------------------
+ * Random bytes (CSPRNG when available, SplitMix64 seeded from hwinfo/cycle).
+ * -------------------------------------------------------------------------- */
+#if !defined(CONFIG_ENTROPY_GENERATOR)
+static uint64_t an_rng_state;
+static bool an_rng_seeded;
+
+static uint64_t an_splitmix64 (uint64_t *x)
+{
+  uint64_t z = (*x += 0x9E3779B97F4A7C15ULL);
+  z = (z ^ (z >> 30u)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27u)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31u);
+}
+
+static void an_rng_seed_once (void)
+{
+  uint64_t seed = ((uint64_t)k_cycle_get_32 () << 32u)
+                  ^ (uint64_t)k_uptime_ticks () ^ 0xA5A5A5A55A5A5A5AULL;
+#if defined(CONFIG_HWINFO)
+  uint8_t id[16];
+  ssize_t n = hwinfo_get_device_id (id, sizeof (id));
+  if (n > 0)
+  {
+    ssize_t i;
+    for (i = 0; i < n; i++)
+      seed = (seed * 131ULL) ^ (uint64_t)id[i];
+  }
+#endif
+  an_rng_state = seed;
+  an_rng_seeded = true;
+}
+#endif
+
+int32_t os_random (uint8_t *buf, size_t len)
+{
+  if (len == 0u)
+    return AN_VOS_OK;
+  if (!buf)
+    return AN_VOS_EINVAL;
+#if defined(CONFIG_ENTROPY_GENERATOR)
+  return (sys_csrand_get (buf, len) == 0) ? AN_VOS_OK : AN_VOS_EIO;
+#else
+  size_t i = 0u;
+  if (!an_rng_seeded)
+    an_rng_seed_once ();
+  while (i < len)
+  {
+    uint64_t r;
+    size_t j;
+    an_rng_state ^= (uint64_t)k_cycle_get_32 ();
+    r = an_splitmix64 (&an_rng_state);
+    for (j = 0u; j < 8u && i < len; j++, i++)
+      buf[i] = (uint8_t)((r >> (j * 8u)) & 0xFFu);
+  }
+  return AN_VOS_OK;
+#endif
+}
+
+/* --------------------------------------------------------------------------
+ * Key-value persistent storage (NVS over /SD:/.nvs/<key> via FatFs).
+ * -------------------------------------------------------------------------- */
+#if defined(CONFIG_FILE_SYSTEM)
+static bool an_nvs_key_valid (const char *key)
+{
+  size_t i, n;
+  if (!key || key[0] == '\0')
+    return false;
+  n = strlen (key);
+  if (n > 32u)
+    return false;
+  for (i = 0u; i < n; i++)
+  {
+    unsigned char ch = (unsigned char)key[i];
+    bool ok
+      = ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+         || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-');
+    if (!ok)
+      return false;
+  }
+  return true;
+}
+
+static int32_t an_nvs_path (const char *key, char *out, size_t cap)
+{
+  static const char prefix[] = "/SD:/.nvs/";
+  size_t plen = sizeof (prefix) - 1u;
+  size_t klen;
+  if (!an_nvs_key_valid (key))
+    return AN_VOS_EINVAL;
+  klen = strlen (key);
+  if (plen + klen + 1u > cap)
+    return AN_VOS_EINVAL;
+  (void)fs_mkdir ("/SD:/.nvs");
+  memcpy (out, prefix, plen);
+  memcpy (out + plen, key, klen + 1u);
+  return AN_VOS_OK;
+}
+
+int32_t os_nvs_get (const char *key, uint8_t *buf, size_t cap)
+{
+  char path[64];
+  struct fs_file_t f;
+  ssize_t n;
+  int32_t rc;
+  if (!buf || cap == 0u)
+    return AN_VOS_EINVAL;
+  rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  fs_file_t_init (&f);
+  if (fs_open (&f, path, FS_O_READ) != 0)
+    return AN_VOS_ENOENT;
+  n = fs_read (&f, buf, cap);
+  if (n >= 0 && (size_t)n == cap)
+  {
+    uint8_t extra;
+    if (fs_read (&f, &extra, 1u) > 0)
+    {
+      (void)fs_close (&f);
+      return AN_VOS_ENOMEM;
+    }
+  }
+  (void)fs_close (&f);
+  return (n < 0) ? AN_VOS_EIO : (int32_t)n;
+}
+
+int32_t os_nvs_set (const char *key, const uint8_t *buf, size_t len)
+{
+  char path[64];
+  struct fs_file_t f;
+  ssize_t n;
+  int32_t rc;
+  if (len > 0u && !buf)
+    return AN_VOS_EINVAL;
+  rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  fs_file_t_init (&f);
+  if (fs_open (&f, path, FS_O_CREATE | FS_O_WRITE | FS_O_TRUNC) != 0)
+    return AN_VOS_EIO;
+  n = (len > 0u) ? fs_write (&f, buf, len) : 0;
+  (void)fs_close (&f);
+  return (n == (ssize_t)len) ? AN_VOS_OK : AN_VOS_EIO;
+}
+
+int32_t os_nvs_del (const char *key)
+{
+  char path[64];
+  int32_t rc = an_nvs_path (key, path, sizeof (path));
+  if (rc != AN_VOS_OK)
+    return rc;
+  return (fs_unlink (path) == 0) ? AN_VOS_OK : AN_VOS_ENOENT;
+}
+#else
+int32_t os_nvs_get (const char *key, uint8_t *buf, size_t cap)
+{
+  (void)key;
+  (void)buf;
+  (void)cap;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_nvs_set (const char *key, const uint8_t *buf, size_t len)
+{
+  (void)key;
+  (void)buf;
+  (void)len;
+  return AN_VOS_ENOTSUP;
+}
+
+int32_t os_nvs_del (const char *key)
+{
+  (void)key;
+  return AN_VOS_ENOTSUP;
+}
+#endif
