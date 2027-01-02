@@ -740,12 +740,188 @@ static void test_ports (void)
 #endif
 }
 
+static double fabs_d (double x)
+{
+  return x < 0.0 ? -x : x;
+}
+
+static void test_time_math_complex_bitwise_readerr (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj globals[4];
+  an_obj args[4] = {an_null (), an_null (), an_null (), an_null ()};
+  an_obj out;
+  init_vm (&vm, &prog, globals, 4u);
+
+#if AN_FEAT_TIME
+  CHECK_EQ (an_prim_call (&vm, 265, args, &out) == AN_OK && out.t == AN_T_INT
+              && an_int_val (out) == 1000000,
+            "jiffies-per-second == 1000000");
+  CHECK_EQ (an_prim_call (&vm, 264, args, &out) == AN_OK
+              && (out.t == AN_T_INT || out.t == AN_T_BIGNUM),
+            "current-jiffy returns exact int");
+  CHECK_EQ (an_prim_call (&vm, 266, args, &out) == AN_OK
+              && (out.t == AN_T_REAL || out.t == AN_T_INT),
+            "current-second returns number");
+#endif
+
+#if !defined(AN_NO_FLOAT)
+  {
+    const double pi = 3.14159265358979323846;
+    args[0] = an_real (0.0);
+    CHECK_EQ (an_prim_call (&vm, 267, args, &out) == AN_OK && out.t == AN_T_REAL
+                && fabs_d (an_real_val (out) - 0.0) < 1e-4,
+              "sin(0) == 0");
+    CHECK_EQ (an_prim_call (&vm, 268, args, &out) == AN_OK && out.t == AN_T_REAL
+                && fabs_d (an_real_val (out) - 1.0) < 1e-4,
+              "cos(0) == 1");
+    args[0] = an_real (pi / 6.0);
+    CHECK_EQ (an_prim_call (&vm, 267, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 0.5) < 1e-4,
+              "sin(pi/6) == 0.5");
+    args[0] = an_real (pi / 4.0);
+    CHECK_EQ (an_prim_call (&vm, 269, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 1.0) < 1e-4,
+              "tan(pi/4) == 1");
+    args[0] = an_real (0.5);
+    CHECK_EQ (an_prim_call (&vm, 270, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - pi / 6.0) < 1e-4,
+              "asin(0.5) == pi/6");
+    args[0] = an_real (0.5);
+    CHECK_EQ (an_prim_call (&vm, 271, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - pi / 3.0) < 1e-4,
+              "acos(0.5) == pi/3");
+    args[0] = an_real (1.0);
+    CHECK_EQ (an_prim_call (&vm, 272, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - pi / 4.0) < 1e-4,
+              "atan(1) == pi/4");
+    args[0] = an_real (1.0);
+    args[1] = an_real (-1.0);
+    CHECK_EQ (an_prim_call (&vm, 273, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 3.0 * pi / 4.0) < 1e-4,
+              "atan2(1, -1) == 3pi/4");
+    args[0] = an_real (1.0);
+    CHECK_EQ (an_prim_call (&vm, 274, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 2.718281828) < 1e-4,
+              "exp(1) == e");
+    args[0] = an_real (2.718281828);
+    CHECK_EQ (an_prim_call (&vm, 275, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 1.0) < 1e-4,
+              "log(e) == 1");
+  }
+
+#if AN_FEAT_COMPLEX
+  {
+    an_obj z, zi;
+    args[0] = an_int (3);
+    args[1] = an_int (4);
+    CHECK_EQ (an_prim_call (&vm, 276, args, &z) == AN_OK && z.t == AN_T_CPX,
+              "make-rectangular exact 3+4i");
+    args[0] = z;
+    CHECK_EQ (an_prim_call (&vm, 278, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 3,
+              "real-part(3+4i) == 3");
+    CHECK_EQ (an_prim_call (&vm, 279, args, &out) == AN_OK && out.t == AN_T_INT
+                && an_int_val (out) == 4,
+              "imag-part(3+4i) == 4");
+    CHECK_EQ (an_prim_call (&vm, 280, args, &out) == AN_OK && out.t == AN_T_REAL
+                && fabs_d (an_real_val (out) - 5.0) < 1e-4,
+              "magnitude(3+4i) == 5");
+    CHECK_EQ (an_prim_call (&vm, 281, args, &out) == AN_OK && out.t == AN_T_REAL
+                && fabs_d (an_real_val (out) - 0.927295) < 1e-4,
+              "angle(3+4i) ~= 0.9273");
+    args[0] = an_real (1.5);
+    args[1] = an_real (-2.5);
+    CHECK_EQ (an_prim_call (&vm, 276, args, &zi) == AN_OK
+                && zi.t == AN_T_CPX_INEXACT,
+              "make-rectangular inexact");
+    args[0] = zi;
+    CHECK_EQ (an_prim_call (&vm, 278, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 1.5) < 1e-4,
+              "real-part inexact");
+    CHECK_EQ (an_prim_call (&vm, 279, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) + 2.5) < 1e-4,
+              "imag-part inexact");
+    args[0] = an_real (2.0);
+    args[1] = an_real (3.14159265358979323846 / 2.0);
+    CHECK_EQ (an_prim_call (&vm, 277, args, &zi) == AN_OK
+                && zi.t == AN_T_CPX_INEXACT,
+              "make-polar(2, pi/2)");
+    args[0] = zi;
+    CHECK_EQ (an_prim_call (&vm, 278, args, &out) == AN_OK
+                && fabs_d (an_real_val (out)) < 1e-4,
+              "real-part polar ~= 0");
+    CHECK_EQ (an_prim_call (&vm, 279, args, &out) == AN_OK
+                && fabs_d (an_real_val (out) - 2.0) < 1e-4,
+              "imag-part polar ~= 2");
+  }
+#endif
+#endif
+
+  /* Bitwise (282..286) */
+  args[0] = an_int (0x55);
+  args[1] = an_int (0x0F);
+  CHECK_EQ (an_prim_call (&vm, 282, args, &out) == AN_OK
+              && an_int_val (out) == 0x05,
+            "bitwise-and");
+  CHECK_EQ (an_prim_call (&vm, 283, args, &out) == AN_OK
+              && an_int_val (out) == 0x5F,
+            "bitwise-ior");
+  CHECK_EQ (an_prim_call (&vm, 284, args, &out) == AN_OK
+              && an_int_val (out) == 0x5A,
+            "bitwise-xor");
+  args[0] = an_int (0);
+  CHECK_EQ (an_prim_call (&vm, 285, args, &out) == AN_OK
+              && an_int_val (out) == -1,
+            "bitwise-not 0 == -1");
+  args[0] = an_int (1);
+  args[1] = an_int (10);
+  CHECK_EQ (an_prim_call (&vm, 286, args, &out) == AN_OK
+              && an_int_val (out) == 1024,
+            "arithmetic-shift 1 10");
+  args[0] = an_int (-16);
+  args[1] = an_int (-2);
+  CHECK_EQ (an_prim_call (&vm, 286, args, &out) == AN_OK
+              && an_int_val (out) == -4,
+            "arithmetic-shift -16 -2");
+  args[0] = an_int (-5);
+  args[1] = an_int (-40);
+  CHECK_EQ (an_prim_call (&vm, 286, args, &out) == AN_OK
+              && an_int_val (out) == -1,
+            "arithmetic-shift -5 -40");
+
+  /* %make-read-error (287) */
+  {
+    an_obj msg, err;
+    args[0] = an_int (4);
+    args[1] = an_mk (AN_T_CHAR, 0, '!');
+    CHECK_EQ (an_prim_call (&vm, 108, args, &msg) == AN_OK,
+              "alloc read error msg");
+    args[0] = msg;
+    args[1] = an_null ();
+    CHECK_EQ (an_prim_call (&vm, 287, args, &err) == AN_OK
+                && err.t == AN_T_ERROR && err.f == AN_ERR_READ,
+              "prim 287 %make-read-error");
+    args[0] = err;
+    CHECK_EQ (an_prim_call (&vm, 49, args, &out) == AN_OK && out.v == 1u,
+              "error-object? on read error");
+    CHECK_EQ (an_prim_call (&vm, 52, args, &out) == AN_OK && out.v == 1u,
+              "read-error? on read error");
+    CHECK_EQ (an_prim_call (&vm, 53, args, &out) == AN_OK && out.v == 0u,
+              "file-error? false on read error");
+  }
+
+  an_vm_fini (&vm);
+}
+
 int main (void)
 {
   test_numeric_prims ();
   test_error_and_string_prims ();
   test_dynamic_wind_and_raise_cont ();
   test_ports ();
+  test_time_math_complex_bitwise_readerr ();
   printf ("[r7rs-prims] checks=%u fail=%u\n", g_checks, g_fail);
   return g_fail == 0u ? 0 : 1;
 }

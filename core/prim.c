@@ -13,6 +13,9 @@
 #include "an_internal.h"
 #include "prim_table.h"
 #include "utf8.h"
+#if !defined(AN_NO_FLOAT) && AN_FEAT_LIBM
+#include <math.h>
+#endif
 
 #ifndef AN_READ_LINE_MAX
 #define AN_READ_LINE_MAX 256u
@@ -571,6 +574,296 @@ static double num_to_double (const num *x)
     return x->r;
   return (double)x->n / (double)x->d;
 }
+
+#if AN_FEAT_LIBM
+static double an_math_sin (double x)
+{
+  return sin (x);
+}
+static double an_math_cos (double x)
+{
+  return cos (x);
+}
+static double an_math_tan (double x)
+{
+  return tan (x);
+}
+static double an_math_asin (double x)
+{
+  return asin (x);
+}
+static double an_math_acos (double x)
+{
+  return acos (x);
+}
+static double an_math_atan (double x)
+{
+  return atan (x);
+}
+static double an_math_atan2 (double y, double x)
+{
+  return atan2 (y, x);
+}
+static double an_math_exp (double x)
+{
+  return exp (x);
+}
+static double an_math_log (double x)
+{
+  return log (x);
+}
+static double an_math_sqrt (double x)
+{
+  return sqrt (x);
+}
+#else /* AN_FEAT_LIBM == 0: compact bounded built-in math (no -lm) */
+#define AN_PI 3.14159265358979323846
+#define AN_HALF_PI 1.57079632679489661923
+#define AN_TWO_PI 6.28318530717958647692
+#define AN_LN2 0.69314718055994530942
+
+static double an_math_sqrt (double x)
+{
+  double g;
+  int i;
+  if (x != x || x < 0.0)
+    return 0.0 / 0.0;
+  if (x == 0.0)
+    return 0.0;
+  if (x > 1e300)
+    return x;
+  g = (x >= 1.0) ? x * 0.5 : 1.0;
+  for (i = 0; i < 40; i++)
+  {
+    double next = 0.5 * (g + x / g);
+    if (next == g)
+      break;
+    g = next;
+  }
+  return g;
+}
+
+static double an_math_reduce_pi (double x)
+{
+  double k;
+  if (x != x || x > 1e9 || x < -1e9)
+    return x;
+  k = (double)(int64_t)(x / AN_TWO_PI + (x >= 0.0 ? 0.5 : -0.5));
+  return x - k * AN_TWO_PI;
+}
+
+static double an_math_sin (double x)
+{
+  double t, s;
+  int i;
+  if (x != x)
+    return x;
+  x = an_math_reduce_pi (x);
+  t = x;
+  s = x;
+  for (i = 1; i <= 12; i++)
+  {
+    t *= -x * x / (double)((2 * i) * (2 * i + 1));
+    s += t;
+  }
+  return s;
+}
+
+static double an_math_cos (double x)
+{
+  return an_math_sin (x + AN_HALF_PI);
+}
+
+static double an_math_tan (double x)
+{
+  double c = an_math_cos (x);
+  if (c == 0.0)
+    return (an_math_sin (x) >= 0.0) ? (1.0 / 0.0) : (-1.0 / 0.0);
+  return an_math_sin (x) / c;
+}
+
+static double an_math_atan (double x)
+{
+  bool neg = false, inv = false;
+  double u, t, s;
+  int i;
+  if (x != x)
+    return x;
+  if (x < 0.0)
+  {
+    neg = true;
+    x = -x;
+  }
+  if (x > 1.0)
+  {
+    inv = true;
+    x = 1.0 / x;
+  }
+  /* Reduce further using atan(x) = pi/6 + atan((sqrt(3)*x - 1)/(sqrt(3) + x))
+   */
+  if (x > 0.2679491924311227)
+  {
+    static const double s3 = 1.7320508075688772935;
+    static const double pi6 = 0.52359877559829887308;
+    double y = (s3 * x - 1.0) / (s3 + x);
+    u = y * y;
+    t = y;
+    s = y;
+    for (i = 1; i <= 10; i++)
+    {
+      t *= -u;
+      s += t / (double)(2 * i + 1);
+    }
+    s += pi6;
+  }
+  else
+  {
+    u = x * x;
+    t = x;
+    s = x;
+    for (i = 1; i <= 10; i++)
+    {
+      t *= -u;
+      s += t / (double)(2 * i + 1);
+    }
+  }
+  if (inv)
+    s = AN_HALF_PI - s;
+  return neg ? -s : s;
+}
+
+static double an_math_atan2 (double y, double x)
+{
+  if (x != x || y != y)
+    return 0.0 / 0.0;
+  if (x > 0.0)
+    return an_math_atan (y / x);
+  if (x < 0.0)
+    return (y >= 0.0) ? (an_math_atan (y / x) + AN_PI)
+                      : (an_math_atan (y / x) - AN_PI);
+  if (y > 0.0)
+    return AN_HALF_PI;
+  if (y < 0.0)
+    return -AN_HALF_PI;
+  return 0.0;
+}
+
+static double an_math_asin (double x)
+{
+  if (x != x || x < -1.0 || x > 1.0)
+    return 0.0 / 0.0;
+  if (x == 1.0)
+    return AN_HALF_PI;
+  if (x == -1.0)
+    return -AN_HALF_PI;
+  return an_math_atan2 (x, an_math_sqrt (1.0 - x * x));
+}
+
+static double an_math_acos (double x)
+{
+  return AN_HALF_PI - an_math_asin (x);
+}
+
+static double an_math_exp (double x)
+{
+  int k = 0, i;
+  double r, t, s;
+  if (x != x)
+    return x;
+  if (x > 88.0)
+    return 1.0 / 0.0;
+  if (x < -88.0)
+    return 0.0;
+  k = (int)(x / AN_LN2 + (x >= 0.0 ? 0.5 : -0.5));
+  r = x - (double)k * AN_LN2;
+  t = 1.0;
+  s = 1.0;
+  for (i = 1; i <= 16; i++)
+  {
+    t *= r / (double)i;
+    s += t;
+  }
+  while (k > 0)
+  {
+    s *= 2.0;
+    k--;
+  }
+  while (k < 0)
+  {
+    s *= 0.5;
+    k++;
+  }
+  return s;
+}
+
+static double an_math_log (double x)
+{
+  int k = 0, i;
+  double y, y2, t, s;
+  if (x != x || x < 0.0)
+    return 0.0 / 0.0;
+  if (x == 0.0)
+    return -1.0 / 0.0;
+  while (x >= 2.0)
+  {
+    x *= 0.5;
+    k++;
+  }
+  while (x < 0.5)
+  {
+    x *= 2.0;
+    k--;
+  }
+  y = (x - 1.0) / (x + 1.0);
+  y2 = y * y;
+  t = y;
+  s = y;
+  for (i = 1; i <= 14; i++)
+  {
+    t *= y2;
+    s += t / (double)(2 * i + 1);
+  }
+  return 2.0 * s + (double)k * AN_LN2;
+}
+#endif /* AN_FEAT_LIBM */
+
+#if AN_FEAT_COMPLEX
+static bool to_real_val (const an_vm *vm, an_obj o, double *out)
+{
+  num n;
+  if (o.t == AN_T_BIGNUM)
+  {
+    *out = bn_to_double (vm, o);
+    return true;
+  }
+  if (!to_num (o, &n))
+    return false;
+  *out = num_to_double (&n);
+  return true;
+}
+
+static bool cpx_parts (const an_vm *vm, an_obj o, double *re, double *im)
+{
+  if (o.t == AN_T_CPX)
+  {
+    *re = (double)(int16_t)(uint16_t)(o.v >> 16);
+    *im = (double)(int16_t)(uint16_t)(o.v & 0xFFFFu);
+    return true;
+  }
+  if (o.t == AN_T_CPX_INEXACT)
+  {
+    *re = an_real_val (an_mk (AN_T_REAL, 0, an_heap_word (vm, o.v, 0)));
+    *im = an_real_val (an_mk (AN_T_REAL, 0, an_heap_word (vm, o.v, 1)));
+    return true;
+  }
+  if (to_real_val (vm, o, re))
+  {
+    *im = 0.0;
+    return true;
+  }
+  return false;
+}
+#endif /* AN_FEAT_COMPLEX */
 #endif
 
 static int64_t gcd64 (int64_t a, int64_t b)
@@ -1786,6 +2079,11 @@ bool an_prim_implemented (uint16_t pn)
   case 202: /* exact */
   case 204: /* char->integer */
   case 205: /* integer->char */
+  case 282: /* bitwise-and */
+  case 283: /* bitwise-ior */
+  case 284: /* bitwise-xor */
+  case 285: /* bitwise-not */
+  case 286: /* arithmetic-shift */
     return true;
   case 199: /* %values */
     return true;
@@ -3739,6 +4037,276 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       return AN_E_RANGE;
     *out = an_mk (AN_T_CHAR, 0, (uint32_t)an_int_val (a));
     return AN_OK;
+#if AN_FEAT_TIME
+  case 264: /* current-jiffy */
+  {
+    uint64_t us = os_time_ns () / 1000u;
+    if (us <= (uint64_t)INT32_MAX)
+    {
+      *out = an_int ((int32_t)us);
+      return AN_OK;
+    }
+    if (bn_allowed (vm))
+    {
+      uint32_t limbs[2];
+      limbs[0] = (uint32_t)(us & 0xFFFFFFFFu);
+      limbs[1] = (uint32_t)(us >> 32);
+      return bn_make (vm, false, limbs, limbs[1] ? 2u : 1u, out);
+    }
+    *out = an_int ((int32_t)(us & 0x7FFFFFFFu));
+    return AN_OK;
+  }
+  case 265: /* jiffies-per-second */
+    *out = an_int (1000000);
+    return AN_OK;
+  case 266: /* current-second */
+  {
+    uint64_t ns = os_time_ns ();
+#if !defined(AN_NO_FLOAT)
+    *out = an_real ((double)ns / 1000000000.0);
+#else
+    *out = an_int ((int32_t)((ns / 1000000000u) & 0x7FFFFFFFu));
+#endif
+    return AN_OK;
+  }
+#endif
+#if !defined(AN_NO_FLOAT)
+  case 267: /* sin */
+  case 268: /* cos */
+  case 269: /* tan */
+  case 270: /* asin */
+  case 271: /* acos */
+  case 272: /* %atan1 */
+  case 274: /* exp */
+  case 275: /* %log1 */
+  {
+    double v;
+    if (a.t == AN_T_BIGNUM)
+      v = bn_to_double (vm, a);
+    else if (to_num (a, &x))
+      v = num_to_double (&x);
+    else
+      return AN_E_TYPE;
+    switch (pn)
+    {
+    case 267:
+      *out = an_real (an_math_sin (v));
+      break;
+    case 268:
+      *out = an_real (an_math_cos (v));
+      break;
+    case 269:
+      *out = an_real (an_math_tan (v));
+      break;
+    case 270:
+      *out = an_real (an_math_asin (v));
+      break;
+    case 271:
+      *out = an_real (an_math_acos (v));
+      break;
+    case 272:
+      *out = an_real (an_math_atan (v));
+      break;
+    case 274:
+      *out = an_real (an_math_exp (v));
+      break;
+    default:
+      *out = an_real (an_math_log (v));
+      break;
+    }
+    return AN_OK;
+  }
+  case 273: /* %atan2 (y x) */
+  {
+    double vy, vx;
+    if (a.t == AN_T_BIGNUM)
+      vy = bn_to_double (vm, a);
+    else if (to_num (a, &x))
+      vy = num_to_double (&x);
+    else
+      return AN_E_TYPE;
+    if (b.t == AN_T_BIGNUM)
+      vx = bn_to_double (vm, b);
+    else if (to_num (b, &x))
+      vx = num_to_double (&x);
+    else
+      return AN_E_TYPE;
+    *out = an_real (an_math_atan2 (vy, vx));
+    return AN_OK;
+  }
+#if AN_FEAT_COMPLEX
+  case 276: /* make-rectangular (re im) */
+  {
+    double re, im;
+    bool ex_a = (a.t == AN_T_INT || a.t == AN_T_RAT_POS || a.t == AN_T_RAT_NEG
+                 || a.t == AN_T_BIGNUM);
+    bool ex_b = (b.t == AN_T_INT || b.t == AN_T_RAT_POS || b.t == AN_T_RAT_NEG
+                 || b.t == AN_T_BIGNUM);
+    if (!to_real_val (vm, a, &re) || !to_real_val (vm, b, &im))
+      return AN_E_TYPE;
+    if (ex_b && b.t == AN_T_INT && an_int_val (b) == 0)
+    {
+      *out = a;
+      return AN_OK;
+    }
+    if (a.t == AN_T_INT && b.t == AN_T_INT && an_int_val (a) >= -32768
+        && an_int_val (a) <= 32767 && an_int_val (b) >= -32768
+        && an_int_val (b) <= 32767)
+    {
+      uint32_t hi = (uint32_t)(uint16_t)(int16_t)an_int_val (a);
+      uint32_t lo = (uint32_t)(uint16_t)(int16_t)an_int_val (b);
+      *out = an_mk (AN_T_CPX, 0, (hi << 16) | lo);
+      return AN_OK;
+    }
+    if (ex_a && ex_b && im == 0.0)
+    {
+      *out = a;
+      return AN_OK;
+    }
+    {
+      uint32_t ref = an_alloc (vm, AN_HK_FLOAT2, 2);
+      if (ref == 0u)
+        return AN_E_HEAP;
+      an_heap_set_word (vm, ref, 0, float_to_bits ((float)re));
+      an_heap_set_word (vm, ref, 1, float_to_bits ((float)im));
+      *out = an_mk (AN_T_CPX_INEXACT, 0, ref);
+      return AN_OK;
+    }
+  }
+  case 277: /* make-polar (r theta) */
+  {
+    double r, th, re, im;
+    uint32_t ref;
+    if (!to_real_val (vm, a, &r) || !to_real_val (vm, b, &th))
+      return AN_E_TYPE;
+    re = r * an_math_cos (th);
+    im = r * an_math_sin (th);
+    if (im == 0.0)
+    {
+      *out = an_real (re);
+      return AN_OK;
+    }
+    ref = an_alloc (vm, AN_HK_FLOAT2, 2);
+    if (ref == 0u)
+      return AN_E_HEAP;
+    an_heap_set_word (vm, ref, 0, float_to_bits ((float)re));
+    an_heap_set_word (vm, ref, 1, float_to_bits ((float)im));
+    *out = an_mk (AN_T_CPX_INEXACT, 0, ref);
+    return AN_OK;
+  }
+  case 278: /* real-part */
+    if (a.t == AN_T_CPX)
+    {
+      *out = an_int ((int16_t)(uint16_t)(a.v >> 16));
+      return AN_OK;
+    }
+    if (a.t == AN_T_CPX_INEXACT)
+    {
+      *out = an_mk (AN_T_REAL, 0, an_heap_word (vm, a.v, 0));
+      return AN_OK;
+    }
+    if (!an_is_number (a))
+      return AN_E_TYPE;
+    *out = a;
+    return AN_OK;
+  case 279: /* imag-part */
+    if (a.t == AN_T_CPX)
+    {
+      *out = an_int ((int16_t)(uint16_t)(a.v & 0xFFFFu));
+      return AN_OK;
+    }
+    if (a.t == AN_T_CPX_INEXACT)
+    {
+      *out = an_mk (AN_T_REAL, 0, an_heap_word (vm, a.v, 1));
+      return AN_OK;
+    }
+    if (!an_is_number (a))
+      return AN_E_TYPE;
+    *out = (a.t == AN_T_REAL) ? an_real (0.0) : an_int (0);
+    return AN_OK;
+  case 280: /* magnitude */
+  {
+    double re, im;
+    if (!cpx_parts (vm, a, &re, &im))
+      return AN_E_TYPE;
+    *out = an_real (an_math_sqrt (re * re + im * im));
+    return AN_OK;
+  }
+  case 281: /* angle */
+  {
+    double re, im;
+    if (!cpx_parts (vm, a, &re, &im))
+      return AN_E_TYPE;
+    *out = an_real (an_math_atan2 (im, re));
+    return AN_OK;
+  }
+#endif      /* AN_FEAT_COMPLEX */
+#endif      /* !AN_NO_FLOAT */
+  case 282: /* bitwise-and */
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    *out
+      = an_int ((int32_t)((uint32_t)an_int_val (a) & (uint32_t)an_int_val (b)));
+    return AN_OK;
+  case 283: /* bitwise-ior */
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    *out
+      = an_int ((int32_t)((uint32_t)an_int_val (a) | (uint32_t)an_int_val (b)));
+    return AN_OK;
+  case 284: /* bitwise-xor */
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    *out
+      = an_int ((int32_t)((uint32_t)an_int_val (a) ^ (uint32_t)an_int_val (b)));
+    return AN_OK;
+  case 285: /* bitwise-not */
+    if (a.t != AN_T_INT)
+      return AN_E_TYPE;
+    *out = an_int ((int32_t)(~(uint32_t)an_int_val (a)));
+    return AN_OK;
+  case 286: /* arithmetic-shift */
+  {
+    int32_t v, cnt;
+    if (a.t != AN_T_INT || b.t != AN_T_INT)
+      return AN_E_TYPE;
+    v = an_int_val (a);
+    cnt = an_int_val (b);
+    if (cnt == 0)
+    {
+      *out = a;
+    }
+    else if (cnt > 0)
+    {
+      *out = (cnt >= 32) ? an_int (0)
+                         : an_int ((int32_t)((uint32_t)v << (uint32_t)cnt));
+    }
+    else
+    {
+      uint32_t s = (uint32_t)(-(int64_t)cnt);
+      if (s >= 31u)
+        *out = an_int (v < 0 ? -1 : 0);
+      else if (v >= 0)
+        *out = an_int ((int32_t)((uint32_t)v >> s));
+      else
+        *out = an_int ((int32_t)(~((~(uint32_t)v) >> s)));
+    }
+    return AN_OK;
+  }
+  case 287: /* %make-read-error (message irritants) */
+  {
+    uint32_t ref;
+    if (!is_str (a) && a.t != AN_T_SYMBOL)
+      return AN_E_TYPE;
+    ref = an_alloc (vm, AN_HK_VECTOR, 4u);
+    if (ref == 0u)
+      return AN_E_HEAP;
+    an_heap_set (vm, ref, 0, a);
+    an_heap_set (vm, ref, 2, b);
+    *out = an_mk (AN_T_ERROR, 0, ref);
+    out->f = AN_ERR_READ;
+    return AN_OK;
+  }
   default:
     if (pn >= AN_HELPER_BASE && pn < AN_HELPER_BASE + 64u)
       return an_helper_call (vm, pn, args, out);

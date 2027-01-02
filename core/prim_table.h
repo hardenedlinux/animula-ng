@@ -4,7 +4,7 @@
 #ifndef ANIMULA_PRIM_TABLE_H
 #define ANIMULA_PRIM_TABLE_H
 
-#define AN_PRIM_COUNT 264u
+#define AN_PRIM_COUNT 288u
 #define AN_HELPER_BASE 128u
 #define AN_HELPER_ABI 2u
 #define AN_HCAT_COUNT 3u
@@ -282,6 +282,30 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 261 %port-peek-u8 */
   1, /* 262 %port-write-u8 */
   1, /* 263 %port-write-bytevector */
+  1, /* 264 current-jiffy */
+  1, /* 265 jiffies-per-second */
+  1, /* 266 current-second */
+  1, /* 267 sin */
+  1, /* 268 cos */
+  1, /* 269 tan */
+  1, /* 270 asin */
+  1, /* 271 acos */
+  1, /* 272 %atan1 */
+  1, /* 273 %atan2 */
+  1, /* 274 exp */
+  1, /* 275 %log1 */
+  1, /* 276 make-rectangular */
+  1, /* 277 make-polar */
+  1, /* 278 real-part */
+  1, /* 279 imag-part */
+  1, /* 280 magnitude */
+  1, /* 281 angle */
+  3, /* 282 bitwise-and */
+  3, /* 283 bitwise-ior */
+  3, /* 284 bitwise-xor */
+  3, /* 285 bitwise-not */
+  3, /* 286 arithmetic-shift */
+  1, /* 287 %make-read-error */
 };
 
 /* 0: not a categorized helper; otherwise 1 + category bit index */
@@ -297,6 +321,8 @@ static const uint8_t an_prim_hcat[AN_PRIM_COUNT] = {
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+
 };
 
 static const char *const an_hcat_name[AN_HCAT_COUNT] = {
@@ -317,6 +343,8 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   2, 2, 2, 2, 3, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 0, 2, 1, 0, 2, 2, 1, 2, 2,
   1, 1, 2, 2, 2, 3, 2, 1, 3, 1, 2, 3, 1, 0, 3, 0, 0, 1, 1, 3, 0, 1, 1, 1,
   1, 1, 1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 1, 3, 1, 1, 1, 2, 2, 1, 1, 2, 2,
+  0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 2, 1, 1, 1, 1, 2, 2, 2, 1, 2, 2,
+
 };
 
 static const char *const an_prim_name[AN_PRIM_COUNT] = {
@@ -584,6 +612,30 @@ static const char *const an_prim_name[AN_PRIM_COUNT] = {
   "%port-peek-u8",
   "%port-write-u8",
   "%port-write-bytevector",
+  "current-jiffy",
+  "jiffies-per-second",
+  "current-second",
+  "sin",
+  "cos",
+  "tan",
+  "asin",
+  "acos",
+  "%atan1",
+  "%atan2",
+  "exp",
+  "%log1",
+  "make-rectangular",
+  "make-polar",
+  "real-part",
+  "imag-part",
+  "magnitude",
+  "angle",
+  "bitwise-and",
+  "bitwise-ior",
+  "bitwise-xor",
+  "bitwise-not",
+  "arithmetic-shift",
+  "%make-read-error",
 };
 
 #endif
