@@ -83,8 +83,423 @@ double an_real_val (an_obj o)
 
 bool an_is_number (an_obj o)
 {
-  return o.t == AN_T_INT || o.t == AN_T_RAT_POS || o.t == AN_T_RAT_NEG
-         || o.t == AN_T_REAL || o.t == AN_T_CPX || o.t == AN_T_CPX_INEXACT;
+  return o.t == AN_T_INT || o.t == AN_T_BIGNUM || o.t == AN_T_RAT_POS
+         || o.t == AN_T_RAT_NEG || o.t == AN_T_REAL || o.t == AN_T_CPX
+         || o.t == AN_T_CPX_INEXACT;
+}
+
+/* ---------------------------------------------------------------- */
+/* Bignum engine (fixnum fast-path + overflow promotion, 64 limbs)   */
+/* ---------------------------------------------------------------- */
+
+static bool bn_allowed (const an_vm *vm)
+{
+  if (vm->prog == NULL || vm->prog->tier == AN_TIER_KERNEL)
+    return false;
+#if defined(AN_GC_OBG)
+  if (vm->gc_hard_rt)
+    return false;
+#endif
+  return true;
+}
+
+static bool bn_is_int_or_bn (an_obj o)
+{
+  return o.t == AN_T_INT || o.t == AN_T_BIGNUM;
+}
+
+static uint32_t bn_read_mag (const an_vm *vm, an_obj o, uint32_t *out,
+                             bool *neg_out)
+{
+  if (o.t == AN_T_INT)
+  {
+    int32_t v = an_int_val (o);
+    if (v == 0)
+    {
+      *neg_out = false;
+      return 0u;
+    }
+    if (v < 0)
+    {
+      *neg_out = true;
+      out[0] = (uint32_t)(-(int64_t)v);
+    }
+    else
+    {
+      *neg_out = false;
+      out[0] = (uint32_t)v;
+    }
+    return 1u;
+  }
+  if (o.t == AN_T_BIGNUM)
+  {
+    uint32_t n = an_heap_word (vm, o.v, 0u);
+    uint32_t i;
+    *neg_out = (o.f != 0u);
+    if (n > AN_BIGNUM_MAX_LIMBS)
+      n = AN_BIGNUM_MAX_LIMBS;
+    for (i = 0u; i < n; i++)
+      out[i] = an_heap_word (vm, o.v, 1u + i);
+    while (n > 0u && out[n - 1u] == 0u)
+      n--;
+    if (n == 0u)
+      *neg_out = false;
+    return n;
+  }
+  *neg_out = false;
+  return 0u;
+}
+
+static an_status bn_make (an_vm *vm, bool neg, const uint32_t *limbs,
+                          uint32_t n, an_obj *out)
+{
+  uint32_t ref, i;
+  while (n > 0u && limbs[n - 1u] == 0u)
+    n--;
+  if (n == 0u)
+  {
+    *out = an_int (0);
+    return AN_OK;
+  }
+  /* Canonical demotion back to AN_T_INT when fitting int32_t. */
+  if (n == 1u)
+  {
+    if (!neg && limbs[0] <= 0x7FFFFFFFu)
+    {
+      *out = an_int ((int32_t)limbs[0]);
+      return AN_OK;
+    }
+    if (neg && limbs[0] <= 0x80000000u)
+    {
+      *out = an_int ((int32_t)(-(int64_t)limbs[0]));
+      return AN_OK;
+    }
+  }
+  if (n > AN_BIGNUM_MAX_LIMBS || !bn_allowed (vm))
+    return AN_E_OVERFLOW;
+  ref = an_alloc (vm, AN_HK_BYTES, n + 1u);
+  if (ref == 0u)
+    return AN_E_HEAP;
+  an_heap_set_word (vm, ref, 0u, n);
+  for (i = 0u; i < n; i++)
+    an_heap_set_word (vm, ref, 1u + i, limbs[i]);
+  *out = an_mk (AN_T_BIGNUM, 0u, ref);
+  out->f = neg ? 1u : 0u;
+  return AN_OK;
+}
+
+static an_status bn_from_i64 (an_vm *vm, int64_t v, an_obj *out)
+{
+  uint32_t limbs[2];
+  bool neg = (v < 0);
+  uint64_t uv = neg ? (uint64_t)(-(v + 1)) + 1u : (uint64_t)v;
+  limbs[0] = (uint32_t)(uv & 0xFFFFFFFFu);
+  limbs[1] = (uint32_t)(uv >> 32);
+  return bn_make (vm, neg, limbs, limbs[1] != 0u ? 2u : 1u, out);
+}
+
+static int bn_cmp_mag_arr (const uint32_t *a, uint32_t na, const uint32_t *b,
+                           uint32_t nb)
+{
+  uint32_t i;
+  if (na != nb)
+    return (na < nb) ? -1 : 1;
+  for (i = na; i > 0u; i--)
+  {
+    if (a[i - 1u] != b[i - 1u])
+      return (a[i - 1u] < b[i - 1u]) ? -1 : 1;
+  }
+  return 0;
+}
+
+static int bn_cmp (const an_vm *vm, an_obj ao, an_obj bo)
+{
+  uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
+  bool na_neg = false, nb_neg = false;
+  uint32_t na = bn_read_mag (vm, ao, a, &na_neg);
+  uint32_t nb = bn_read_mag (vm, bo, b, &nb_neg);
+  int c;
+  if (na == 0u && nb == 0u)
+    return 0;
+  if (na_neg != nb_neg)
+    return na_neg ? -1 : 1;
+  c = bn_cmp_mag_arr (a, na, b, nb);
+  return na_neg ? -c : c;
+}
+
+static bool bn_eq (const an_vm *vm, an_obj ao, an_obj bo)
+{
+  if (ao.t != AN_T_BIGNUM || bo.t != AN_T_BIGNUM)
+    return false;
+  if (ao.v == bo.v && ao.f == bo.f)
+    return true;
+  if (ao.f != bo.f)
+    return false;
+  return bn_cmp (vm, ao, bo) == 0;
+}
+
+static bool bn_is_odd (const an_vm *vm, an_obj o)
+{
+  if (o.t == AN_T_INT)
+    return (an_int_val (o) & 1) != 0;
+  if (o.t == AN_T_BIGNUM)
+    return (an_heap_word (vm, o.v, 1u) & 1u) != 0u;
+  return false;
+}
+
+#if !defined(AN_NO_FLOAT)
+static double bn_to_double (const an_vm *vm, an_obj o)
+{
+  uint32_t n = an_heap_word (vm, o.v, 0u);
+  double r = 0.0;
+  uint32_t i;
+  if (n > AN_BIGNUM_MAX_LIMBS)
+    n = AN_BIGNUM_MAX_LIMBS;
+  for (i = n; i > 0u; i--)
+    r = r * 4294967296.0 + (double)an_heap_word (vm, o.v, i);
+  return (o.f != 0u) ? -r : r;
+}
+#endif
+
+static uint32_t bn_add_mag (const uint32_t *a, uint32_t na, const uint32_t *b,
+                            uint32_t nb, uint32_t *out)
+{
+  uint32_t n = (na > nb) ? na : nb;
+  uint64_t carry = 0u;
+  uint32_t i;
+  for (i = 0u; i < n; i++)
+  {
+    uint64_t s = carry + ((i < na) ? (uint64_t)a[i] : 0u)
+                 + ((i < nb) ? (uint64_t)b[i] : 0u);
+    out[i] = (uint32_t)(s & 0xFFFFFFFFu);
+    carry = s >> 32;
+  }
+  if (carry != 0u)
+    out[n++] = (uint32_t)carry;
+  return n;
+}
+
+static uint32_t bn_sub_mag (const uint32_t *a, uint32_t na, const uint32_t *b,
+                            uint32_t nb, uint32_t *out)
+{
+  /* Precondition: mag(a) >= mag(b). */
+  uint64_t borrow = 0u;
+  uint32_t i;
+  for (i = 0u; i < na; i++)
+  {
+    uint64_t av = (uint64_t)a[i];
+    uint64_t bv = ((i < nb) ? (uint64_t)b[i] : 0u) + borrow;
+    if (av < bv)
+    {
+      out[i] = (uint32_t)(av + ((uint64_t)1u << 32) - bv);
+      borrow = 1u;
+    }
+    else
+    {
+      out[i] = (uint32_t)(av - bv);
+      borrow = 0u;
+    }
+  }
+  while (na > 0u && out[na - 1u] == 0u)
+    na--;
+  return na;
+}
+
+static an_status bn_add_sub (an_vm *vm, an_obj ao, an_obj bo, bool sub,
+                             an_obj *out)
+{
+  uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
+  uint32_t res[AN_BIGNUM_MAX_LIMBS + 1u];
+  bool na_neg = false, nb_neg = false;
+  uint32_t na = bn_read_mag (vm, ao, a, &na_neg);
+  uint32_t nb = bn_read_mag (vm, bo, b, &nb_neg);
+  uint32_t nr;
+  bool rneg;
+  if (sub && nb > 0u)
+    nb_neg = !nb_neg;
+  if (na_neg == nb_neg)
+  {
+    nr = bn_add_mag (a, na, b, nb, res);
+    rneg = na_neg;
+  }
+  else
+  {
+    int c = bn_cmp_mag_arr (a, na, b, nb);
+    if (c == 0)
+    {
+      *out = an_int (0);
+      return AN_OK;
+    }
+    if (c > 0)
+    {
+      nr = bn_sub_mag (a, na, b, nb, res);
+      rneg = na_neg;
+    }
+    else
+    {
+      nr = bn_sub_mag (b, nb, a, na, res);
+      rneg = nb_neg;
+    }
+  }
+  return bn_make (vm, rneg, res, nr, out);
+}
+
+static an_status bn_mul (an_vm *vm, an_obj ao, an_obj bo, an_obj *out)
+{
+  uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
+  uint32_t res[AN_BIGNUM_MAX_LIMBS + 2u];
+  bool na_neg = false, nb_neg = false;
+  uint32_t na = bn_read_mag (vm, ao, a, &na_neg);
+  uint32_t nb = bn_read_mag (vm, bo, b, &nb_neg);
+  uint32_t i, j, nr;
+  if (na == 0u || nb == 0u)
+  {
+    *out = an_int (0);
+    return AN_OK;
+  }
+  if (na + nb > AN_BIGNUM_MAX_LIMBS + 1u)
+    return AN_E_OVERFLOW;
+  an_memset (res, 0, sizeof (res));
+  for (i = 0u; i < na; i++)
+  {
+    uint64_t carry = 0u;
+    uint64_t ai = (uint64_t)a[i];
+    for (j = 0u; j < nb; j++)
+    {
+      uint64_t cur = (uint64_t)res[i + j] + ai * (uint64_t)b[j] + carry;
+      res[i + j] = (uint32_t)(cur & 0xFFFFFFFFu);
+      carry = cur >> 32;
+    }
+    if (carry != 0u)
+    {
+      uint32_t k = i + nb;
+      while (carry != 0u)
+      {
+        uint64_t cur;
+        if (k >= AN_BIGNUM_MAX_LIMBS + 2u)
+          return AN_E_OVERFLOW;
+        cur = (uint64_t)res[k] + carry;
+        res[k] = (uint32_t)(cur & 0xFFFFFFFFu);
+        carry = cur >> 32;
+        k++;
+      }
+    }
+  }
+  nr = na + nb;
+  if (nr > AN_BIGNUM_MAX_LIMBS)
+    nr = AN_BIGNUM_MAX_LIMBS + 1u;
+  return bn_make (vm, na_neg != nb_neg, res, nr, out);
+}
+
+static an_status bn_divmod_mag (const uint32_t *a, uint32_t na,
+                                const uint32_t *b, uint32_t nb, uint32_t *q,
+                                uint32_t *nq_out, uint32_t *r, uint32_t *nr_out)
+{
+  /* Precondition: nb > 0. Binary long division (shift-subtract). */
+  uint32_t nr = 0u;
+  uint32_t i;
+  int32_t bit;
+  an_memset (q, 0, AN_BIGNUM_MAX_LIMBS * sizeof (uint32_t));
+  an_memset (r, 0, (AN_BIGNUM_MAX_LIMBS + 1u) * sizeof (uint32_t));
+  if (bn_cmp_mag_arr (a, na, b, nb) < 0)
+  {
+    for (i = 0u; i < na; i++)
+      r[i] = a[i];
+    *nq_out = 0u;
+    *nr_out = na;
+    return AN_OK;
+  }
+  for (bit = (int32_t)(na * 32u) - 1; bit >= 0; bit--)
+  {
+    uint32_t widx = (uint32_t)bit >> 5;
+    uint32_t bpos = (uint32_t)bit & 31u;
+    uint32_t carry = (a[widx] >> bpos) & 1u;
+    for (i = 0u; i < nr; i++)
+    {
+      uint32_t nc = r[i] >> 31;
+      r[i] = (r[i] << 1) | carry;
+      carry = nc;
+    }
+    if (carry != 0u)
+    {
+      if (nr >= AN_BIGNUM_MAX_LIMBS + 1u)
+        return AN_E_OVERFLOW;
+      r[nr++] = carry;
+    }
+    if (bn_cmp_mag_arr (r, nr, b, nb) >= 0)
+    {
+      nr = bn_sub_mag (r, nr, b, nb, r);
+      q[widx] |= (1u << bpos);
+    }
+  }
+  {
+    uint32_t nq = na;
+    while (nq > 0u && q[nq - 1u] == 0u)
+      nq--;
+    *nq_out = nq;
+    *nr_out = nr;
+  }
+  return AN_OK;
+}
+
+static an_status bn_div_op (an_vm *vm, int mode, an_obj ao, an_obj bo,
+                            an_obj *out)
+{
+  /* mode: 0=exact_div, 1=modulo, 2=remainder, 3=floor_quo, 4=trunc_quo */
+  uint32_t a[AN_BIGNUM_MAX_LIMBS], b[AN_BIGNUM_MAX_LIMBS];
+  uint32_t q[AN_BIGNUM_MAX_LIMBS], r[AN_BIGNUM_MAX_LIMBS + 1u];
+  bool na_neg = false, nb_neg = false;
+  uint32_t na = bn_read_mag (vm, ao, a, &na_neg);
+  uint32_t nb = bn_read_mag (vm, bo, b, &nb_neg);
+  uint32_t nq = 0u, nr = 0u;
+  an_status st;
+  if (nb == 0u)
+    return AN_E_DIVZERO;
+  st = bn_divmod_mag (a, na, b, nb, q, &nq, r, &nr);
+  if (st != AN_OK)
+    return st;
+  if (mode == 0)
+  {
+    if (nr != 0u)
+    {
+#if !defined(AN_NO_FLOAT)
+      if (vm->prog->tier != AN_TIER_KERNEL)
+      {
+        double da = (ao.t == AN_T_BIGNUM) ? bn_to_double (vm, ao)
+                                          : (double)an_int_val (ao);
+        double db = (bo.t == AN_T_BIGNUM) ? bn_to_double (vm, bo)
+                                          : (double)an_int_val (bo);
+        *out = an_real (da / db);
+        return AN_OK;
+      }
+#endif
+      return AN_E_OVERFLOW;
+    }
+    return bn_make (vm, na_neg != nb_neg, q, nq, out);
+  }
+  if (mode == 2) /* remainder: same sign as dividend */
+    return bn_make (vm, na_neg, r, nr, out);
+  if (mode == 4) /* truncate-quotient */
+    return bn_make (vm, na_neg != nb_neg, q, nq, out);
+  /* floor_quo (3) / modulo (1): if rem != 0 and signs differ, adjust by 1 */
+  if (nr != 0u && na_neg != nb_neg)
+  {
+    if (mode == 3)
+    {
+      uint32_t one = 1u;
+      nq = bn_add_mag (q, nq, &one, 1u, q);
+      return bn_make (vm, true, q, nq, out);
+    }
+    else
+    {
+      uint32_t mr[AN_BIGNUM_MAX_LIMBS + 1u];
+      uint32_t nmr = bn_sub_mag (b, nb, r, nr, mr);
+      return bn_make (vm, nb_neg, mr, nmr, out);
+    }
+  }
+  if (mode == 3)
+    return bn_make (vm, na_neg != nb_neg, q, nq, out);
+  return bn_make (vm, nb_neg, r, nr, out);
 }
 
 static bool to_num (an_obj o, num *x)
@@ -151,7 +566,7 @@ static int64_t gcd64 (int64_t a, int64_t b)
  *     builds).  There is no bignum yet.
  * `rat' (a rational took part) is kept for a future wider encoding.
  * `xo' (exact only): kernel tier, never produce inexact results. */
-static an_status make_exact (int64_t n, int64_t d, bool rat, bool xo,
+static an_status make_exact (an_vm *vm, int64_t n, int64_t d, bool rat, bool xo,
                              an_obj *out)
 {
   int64_t g, an;
@@ -175,6 +590,8 @@ static an_status make_exact (int64_t n, int64_t d, bool rat, bool xo,
     *out = an_int ((int32_t)n);
     return AN_OK;
   }
+  if (d == 1 && bn_allowed (vm))
+    return bn_from_i64 (vm, n, out);
   if (d != 1 && an <= 0xFFFF && d <= 0xFFFF)
   {
     *out = an_mk (n < 0 ? AN_T_RAT_NEG : AN_T_RAT_POS, 0,
@@ -193,7 +610,7 @@ static an_status make_exact (int64_t n, int64_t d, bool rat, bool xo,
 }
 
 #if !defined(AN_NO_FLOAT)
-static an_status from_num (const num *x, bool xo, an_obj *out)
+static an_status from_num (an_vm *vm, const num *x, bool xo, an_obj *out)
 {
 #if !defined(AN_NO_FLOAT)
   if (x->k == NK_REAL)
@@ -202,7 +619,7 @@ static an_status from_num (const num *x, bool xo, an_obj *out)
     return AN_OK;
   }
 #endif
-  return make_exact (x->n, x->d, x->k == NK_RAT, xo, out);
+  return make_exact (vm, x->n, x->d, x->k == NK_RAT, xo, out);
 }
 #endif
 
@@ -214,9 +631,62 @@ enum
   AR_DIV
 };
 
-static an_status arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
+static an_status arith (an_vm *vm, int op, an_obj a, an_obj b, bool xo,
+                        an_obj *out)
 {
   num x, y, z;
+  if (a.t == AN_T_BIGNUM || b.t == AN_T_BIGNUM)
+  {
+    if (bn_is_int_or_bn (a) && bn_is_int_or_bn (b))
+    {
+      if (op == AR_ADD)
+        return bn_add_sub (vm, a, b, false, out);
+      if (op == AR_SUB)
+        return bn_add_sub (vm, a, b, true, out);
+      if (op == AR_MUL)
+        return bn_mul (vm, a, b, out);
+      return bn_div_op (vm, 0, a, b, out);
+    }
+#if !defined(AN_NO_FLOAT)
+    if (!xo && an_is_number (a) && an_is_number (b) && a.t != AN_T_CPX
+        && a.t != AN_T_CPX_INEXACT && b.t != AN_T_CPX
+        && b.t != AN_T_CPX_INEXACT)
+    {
+      double p, q;
+      if (a.t == AN_T_BIGNUM)
+        p = bn_to_double (vm, a);
+      else
+      {
+        (void)to_num (a, &x);
+        p = num_to_double (&x);
+      }
+      if (b.t == AN_T_BIGNUM)
+        q = bn_to_double (vm, b);
+      else
+      {
+        (void)to_num (b, &y);
+        q = num_to_double (&y);
+      }
+      switch (op)
+      {
+      case AR_ADD:
+        *out = an_real (p + q);
+        break;
+      case AR_SUB:
+        *out = an_real (p - q);
+        break;
+      case AR_MUL:
+        *out = an_real (p * q);
+        break;
+      default:
+        *out = an_real (p / q);
+        break;
+      }
+      return AN_OK;
+    }
+#endif
+    return AN_E_TYPE;
+  }
   if (!to_num (a, &x) || !to_num (b, &y))
     return AN_E_TYPE;
   an_memset (&z, 0, sizeof (z));
@@ -240,7 +710,7 @@ static an_status arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
       z.r = p / q;
       break;
     }
-    return from_num (&z, xo, out);
+    return from_num (vm, &z, xo, out);
   }
 #endif
   /* exact: |n| < 2^31, d < 2^16, so every product fits in 63 bits */
@@ -249,24 +719,63 @@ static an_status arith (int op, an_obj a, an_obj b, bool xo, an_obj *out)
     switch (op)
     {
     case AR_ADD:
-      return make_exact (x.n * y.d + y.n * x.d, x.d * y.d, rat, xo, out);
+      return make_exact (vm, x.n * y.d + y.n * x.d, x.d * y.d, rat, xo, out);
     case AR_SUB:
-      return make_exact (x.n * y.d - y.n * x.d, x.d * y.d, rat, xo, out);
+      return make_exact (vm, x.n * y.d - y.n * x.d, x.d * y.d, rat, xo, out);
     case AR_MUL:
-      return make_exact (x.n * y.n, x.d * y.d, rat, xo, out);
+      return make_exact (vm, x.n * y.n, x.d * y.d, rat, xo, out);
     default:
       if (y.n == 0)
         return AN_E_DIVZERO;
-      return make_exact (x.n * y.d, x.d * y.n, rat, xo, out);
+      return make_exact (vm, x.n * y.d, x.d * y.n, rat, xo, out);
     }
   }
 }
 
 /* -1, 0, 1; NaN compares as "unordered" -> *unordered = true */
-static an_status compare (an_obj a, an_obj b, int *res, bool *unordered)
+static an_status compare (const an_vm *vm, an_obj a, an_obj b, int *res,
+                          bool *unordered)
 {
   num x, y;
   *unordered = false;
+  if (a.t == AN_T_BIGNUM || b.t == AN_T_BIGNUM)
+  {
+    if (bn_is_int_or_bn (a) && bn_is_int_or_bn (b))
+    {
+      *res = bn_cmp (vm, a, b);
+      return AN_OK;
+    }
+    if ((a.t == AN_T_BIGNUM && (b.t == AN_T_RAT_POS || b.t == AN_T_RAT_NEG))
+        || (b.t == AN_T_BIGNUM && (a.t == AN_T_RAT_POS || a.t == AN_T_RAT_NEG)))
+    {
+      /* Canonical bignum has |bn| > 2^31 > |rat| (<= 65535). */
+      if (a.t == AN_T_BIGNUM)
+        *res = (a.f != 0u) ? -1 : 1;
+      else
+        *res = (b.f != 0u) ? 1 : -1;
+      return AN_OK;
+    }
+#if !defined(AN_NO_FLOAT)
+    if (an_is_number (a) && an_is_number (b) && a.t != AN_T_CPX
+        && a.t != AN_T_CPX_INEXACT && b.t != AN_T_CPX
+        && b.t != AN_T_CPX_INEXACT)
+    {
+      double p = (a.t == AN_T_BIGNUM) ? bn_to_double (vm, a)
+                                      : (to_num (a, &x), num_to_double (&x));
+      double q = (b.t == AN_T_BIGNUM) ? bn_to_double (vm, b)
+                                      : (to_num (b, &y), num_to_double (&y));
+      if (p != p || q != q)
+      {
+        *unordered = true;
+        *res = 0;
+      }
+      else
+        *res = (p < q) ? -1 : (p > q) ? 1 : 0;
+      return AN_OK;
+    }
+#endif
+    return AN_E_TYPE;
+  }
   if (!to_num (a, &x) || !to_num (b, &y))
     return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
@@ -379,9 +888,14 @@ enum
   RD_ROUND
 };
 
-static an_status round_op (int mode, an_obj a, bool xo, an_obj *out)
+static an_status round_op (an_vm *vm, int mode, an_obj a, bool xo, an_obj *out)
 {
   num x;
+  if (a.t == AN_T_BIGNUM)
+  {
+    *out = a;
+    return AN_OK;
+  }
   if (!to_num (a, &x))
     return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
@@ -430,7 +944,7 @@ static an_status round_op (int mode, an_obj a, bool xo, an_obj *out)
       break;
     }
     }
-    return make_exact (q, 1, false, xo, out);
+    return make_exact (vm, q, 1, false, xo, out);
   }
 }
 
@@ -465,11 +979,25 @@ enum
   IQ_TRUNC_QUO
 };
 
-static an_status int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
+static an_status int_div (an_vm *vm, int op, an_obj a, an_obj b, bool xo,
+                          an_obj *out)
 {
   int64_t n, d, r;
   bool ia, ib;
-  an_status st = int_arg (a, &n, &ia);
+  an_status st;
+  if (a.t == AN_T_BIGNUM || b.t == AN_T_BIGNUM)
+  {
+    if (bn_is_int_or_bn (a) && bn_is_int_or_bn (b))
+    {
+      int mode = (op == IQ_MODULO)      ? 1
+                 : (op == IQ_REMAINDER) ? 2
+                 : (op == IQ_FLOOR_QUO) ? 3
+                                        : 4;
+      return bn_div_op (vm, mode, a, b, out);
+    }
+    return AN_E_TYPE;
+  }
+  st = int_arg (a, &n, &ia);
   if (st == AN_OK)
     st = int_arg (b, &d, &ib);
   if (st != AN_OK)
@@ -498,7 +1026,7 @@ static an_status int_div (int op, an_obj a, an_obj b, bool xo, an_obj *out)
     return AN_OK;
   }
 #endif
-  return make_exact (r, 1, false, xo, out);
+  return make_exact (vm, r, 1, false, xo, out);
 }
 
 /* ---------------------------------------------------------------- */
@@ -863,6 +1391,12 @@ bool an_equal (an_vm *vm, an_obj a, an_obj b, an_status *st)
           return false;
       continue;
     }
+    if (x.t == AN_T_BIGNUM && y.t == AN_T_BIGNUM)
+    {
+      if (!bn_eq (vm, x, y))
+        return false;
+      continue;
+    }
     if (!an_eqv (x, y))
       return false;
   }
@@ -1121,13 +1655,13 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   switch (pn)
   {
   case 2:
-    return arith (AR_ADD, a, b, xo, out);
+    return arith (vm, AR_ADD, a, b, xo, out);
   case 3:
-    return arith (AR_SUB, a, b, xo, out);
+    return arith (vm, AR_SUB, a, b, xo, out);
   case 4:
-    return arith (AR_MUL, a, b, xo, out);
+    return arith (vm, AR_MUL, a, b, xo, out);
   case 5:
-    return arith (AR_DIV, a, b, xo, out);
+    return arith (vm, AR_DIV, a, b, xo, out);
 #if !defined(AN_KERNEL)
   case 6:
     st = an_display (vm, a);
@@ -1142,7 +1676,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 11:
   case 12:
   case 13:
-    st = compare (a, b, &cmp, &unord);
+    st = compare (vm, a, b, &cmp, &unord);
     if (st != AN_OK)
       return st;
     if (unord)
@@ -1168,9 +1702,9 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       }
     return AN_OK;
   case 16:
-    return int_div (IQ_MODULO, a, b, xo, out);
+    return int_div (vm, IQ_MODULO, a, b, xo, out);
   case 17:
-    return int_div (IQ_REMAINDER, a, b, xo, out);
+    return int_div (vm, IQ_REMAINDER, a, b, xo, out);
   case 20:
   {
     uint32_t k;
@@ -1205,7 +1739,10 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return append2 (vm, a, b, out);
   case 23:
   case 24:
-    *out = an_bool (an_eqv (a, b));
+    if (a.t == AN_T_BIGNUM && b.t == AN_T_BIGNUM)
+      *out = an_bool (bn_eq (vm, a, b));
+    else
+      *out = an_bool (an_eqv (a, b));
     return AN_OK;
   case 25:
     *out = an_bool (an_equal (vm, a, b, &st));
@@ -2095,7 +2632,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   {
     int64_t iv;
     bool inex;
-    *out = an_bool (int_arg (a, &iv, &inex) == AN_OK);
+    *out = an_bool (a.t == AN_T_BIGNUM || int_arg (a, &iv, &inex) == AN_OK);
     return AN_OK;
   }
   case 65: /* real? */
@@ -2103,7 +2640,8 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
                     && a.t != AN_T_CPX_INEXACT);
     return AN_OK;
   case 66: /* rational? */
-    if (a.t == AN_T_INT || a.t == AN_T_RAT_POS || a.t == AN_T_RAT_NEG)
+    if (a.t == AN_T_INT || a.t == AN_T_BIGNUM || a.t == AN_T_RAT_POS
+        || a.t == AN_T_RAT_NEG)
       *out = an_true ();
 #if !defined(AN_NO_FLOAT)
     else if (a.t == AN_T_REAL)
@@ -2277,32 +2815,37 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return AN_OK;
   }
   case 80:
-    return round_op (RD_FLOOR, a, xo, out);
+    return round_op (vm, RD_FLOOR, a, xo, out);
   case 82:
-    return round_op (RD_CEIL, a, xo, out);
+    return round_op (vm, RD_CEIL, a, xo, out);
   case 83:
-    return round_op (RD_TRUNC, a, xo, out);
+    return round_op (vm, RD_TRUNC, a, xo, out);
   case 84:
-    return round_op (RD_ROUND, a, xo, out);
+    return round_op (vm, RD_ROUND, a, xo, out);
   case 86:
-    return int_div (IQ_FLOOR_QUO, a, b, xo, out);
+    return int_div (vm, IQ_FLOOR_QUO, a, b, xo, out);
   case 87:
-    return int_div (IQ_MODULO, a, b, xo, out);
+    return int_div (vm, IQ_MODULO, a, b, xo, out);
   case 89:
-    return int_div (IQ_TRUNC_QUO, a, b, xo, out);
+    return int_div (vm, IQ_TRUNC_QUO, a, b, xo, out);
   case 90:
-    return int_div (IQ_REMAINDER, a, b, xo, out);
+    return int_div (vm, IQ_REMAINDER, a, b, xo, out);
   case 91:
   case 92:
+    if (a.t == AN_T_BIGNUM)
+    {
+      *out = (pn == 91) ? a : an_int (1);
+      return AN_OK;
+    }
     if (!to_num (a, &x))
       return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
     if (x.k == NK_REAL)
       return AN_E_UNSUPPORTED;
 #endif
-    return make_exact (pn == 91 ? x.n : x.d, 1, false, xo, out);
+    return make_exact (vm, pn == 91 ? x.n : x.d, 1, false, xo, out);
   case 93:
-    *out = type_pred (a, AN_T_INT);
+    *out = an_bool (a.t == AN_T_INT || a.t == AN_T_BIGNUM);
     return AN_OK;
   case 94: /* finite? */
   case 95: /* infinite? */
@@ -2324,6 +2867,12 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 97:
   case 98:
   case 99:
+    if (a.t == AN_T_BIGNUM)
+    {
+      int s = (a.f != 0u) ? -1 : 1;
+      *out = an_bool (pn == 97 ? false : pn == 98 ? s > 0 : s < 0);
+      return AN_OK;
+    }
     if (!to_num (a, &x))
       return AN_E_TYPE;
     {
@@ -2336,6 +2885,11 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   {
     int64_t iv;
     bool inex;
+    if (a.t == AN_T_BIGNUM)
+    {
+      *out = an_bool (bn_is_odd (vm, a) == (pn == 100));
+      return AN_OK;
+    }
     st = int_arg (a, &iv, &inex);
     if (st != AN_OK)
       return st;
@@ -2343,7 +2897,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return AN_OK;
   }
   case 102:
-    return arith (AR_MUL, a, a, xo, out);
+    return arith (vm, AR_MUL, a, a, xo, out);
   case 105: /* expt: exact base, non-negative integer exponent */
   {
     int64_t e;
@@ -2353,24 +2907,37 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     st = int_arg (b, &e, &inex);
     if (st != AN_OK || inex || e < 0)
       return (st != AN_OK) ? st : AN_E_UNSUPPORTED;
+    if (!an_push_root (vm, acc) || !an_push_root (vm, base))
+      return AN_E_INTERNAL;
     /*@ loop variant guard; */
     while (e > 0 && guard > 0u)
     {
       guard--;
       if ((e & 1) != 0)
       {
-        st = arith (AR_MUL, acc, base, xo, &acc);
+        st = arith (vm, AR_MUL, acc, base, xo, &acc);
         if (st != AN_OK)
+        {
+          an_pop_roots (vm, 2u);
           return st;
+        }
+        an_gc_root_barrier (vm, acc);
+        vm->roots[vm->nroots - 2u] = acc;
       }
       e >>= 1;
       if (e > 0)
       {
-        st = arith (AR_MUL, base, base, xo, &base);
+        st = arith (vm, AR_MUL, base, base, xo, &base);
         if (st != AN_OK)
+        {
+          an_pop_roots (vm, 2u);
           return st;
+        }
+        an_gc_root_barrier (vm, base);
+        vm->roots[vm->nroots - 1u] = base;
       }
     }
+    an_pop_roots (vm, 2u);
     *out = acc;
     return AN_OK;
   }
@@ -2379,15 +2946,24 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   {
     double r, g;
     uint32_t i;
-    if (!to_num (a, &x))
-      return AN_E_TYPE;
-    if (x.k != NK_REAL && x.n >= 0)
+    if (a.t == AN_T_BIGNUM)
     {
-      int64_t sn = isqrt64 (x.n), sd = isqrt64 (x.d);
-      if (sn * sn == x.n && sd * sd == x.d)
-        return make_exact (sn, sd, x.k == NK_RAT, xo, out);
+      if (a.f != 0u)
+        return AN_E_UNSUPPORTED;
+      r = bn_to_double (vm, a);
     }
-    r = num_to_double (&x);
+    else
+    {
+      if (!to_num (a, &x))
+        return AN_E_TYPE;
+      if (x.k != NK_REAL && x.n >= 0)
+      {
+        int64_t sn = isqrt64 (x.n), sd = isqrt64 (x.d);
+        if (sn * sn == x.n && sd * sd == x.d)
+          return make_exact (vm, sn, sd, x.k == NK_RAT, xo, out);
+      }
+      r = num_to_double (&x);
+    }
     if (r < 0.0)
       return AN_E_UNSUPPORTED; /* no complex results */
     g = (r > 1.0) ? r / 2.0 : 1.0;
@@ -2483,6 +3059,11 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
       *out = an_mk (AN_T_VALUES, 0, a.v);
     return AN_OK;
   case 202: /* exact */
+    if (a.t == AN_T_BIGNUM)
+    {
+      *out = a;
+      return AN_OK;
+    }
     if (!to_num (a, &x))
       return AN_E_TYPE;
 #if !defined(AN_NO_FLOAT)
@@ -2500,6 +3081,11 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     return AN_OK;
 #if !defined(AN_NO_FLOAT)
   case 203: /* inexact */
+    if (a.t == AN_T_BIGNUM)
+    {
+      *out = an_real (bn_to_double (vm, a));
+      return AN_OK;
+    }
     if (!to_num (a, &x))
       return AN_E_TYPE;
     *out = an_real (num_to_double (&x));

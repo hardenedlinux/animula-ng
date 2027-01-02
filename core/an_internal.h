@@ -50,7 +50,7 @@ an_status an_display (an_vm *vm, an_obj o);
 #define AN_HEAP_TYPE_MASK                                               \
   ((1u << AN_T_PAIR) | (1u << AN_T_VECTOR) | (1u << AN_T_CLOSURE)       \
    | (1u << AN_T_CPX_INEXACT) | (1u << AN_T_MSTRING) | (1u << AN_T_MBV) \
-   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES))
+   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES) | (1u << AN_T_BIGNUM))
 
 #define AN_REF_TYPE_MASK64 \
   ((uint64_t)AN_HEAP_TYPE_MASK | ((uint64_t)1u << AN_T_FRAME2))

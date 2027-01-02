@@ -266,12 +266,65 @@ static void put_seq (const an_vm *vm, an_obj o)
     os_write (buf, k);
 }
 
+static void put_bignum (const an_vm *vm, an_obj o)
+{
+  uint32_t tmp[AN_BIGNUM_MAX_LIMBS];
+  uint32_t chunks[70]; /* 2048 bits < 617 decimal digits < 69 * 9 digits */
+  uint32_t n = an_heap_word (vm, o.v, 0u);
+  uint32_t nc = 0u;
+  uint32_t i;
+
+  if (n == 0u || n > AN_BIGNUM_MAX_LIMBS)
+  {
+    put_ch ('0');
+    return;
+  }
+  for (i = 0u; i < n; i++)
+    tmp[i] = an_heap_word (vm, o.v, 1u + i);
+  if (o.f != 0u)
+    put_ch ('-');
+  while (n > 0u && nc < 70u)
+  {
+    uint64_t rem = 0u;
+    for (i = n; i > 0u; i--)
+    {
+      uint64_t cur = (rem << 32) | (uint64_t)tmp[i - 1u];
+      tmp[i - 1u] = (uint32_t)(cur / 1000000000u);
+      rem = cur % 1000000000u;
+    }
+    chunks[nc++] = (uint32_t)rem;
+    while (n > 0u && tmp[n - 1u] == 0u)
+      n--;
+  }
+  if (nc == 0u)
+  {
+    put_ch ('0');
+    return;
+  }
+  put_u64 (chunks[nc - 1u]);
+  for (i = nc - 1u; i > 0u; i--)
+  {
+    uint32_t v = chunks[i - 1u];
+    char b[9];
+    int k;
+    for (k = 8; k >= 0; k--)
+    {
+      b[k] = (char)('0' + (char)(v % 10u));
+      v /= 10u;
+    }
+    os_write (b, 9);
+  }
+}
+
 static void put_atom (const an_vm *vm, an_obj o)
 {
   switch (o.t)
   {
   case AN_T_INT:
     put_i64 (an_int_val (o));
+    break;
+  case AN_T_BIGNUM:
+    put_bignum (vm, o);
     break;
   case AN_T_STRING:
   case AN_T_MSTRING:
@@ -382,7 +435,7 @@ enum
   W_LIST_REST,
   W_VEC_REST,
   W_CLOSE,
-  W_ERR_REST, /* error object: irritants, then '>' */
+  W_ERR_REST,  /* error object: irritants, then '>' */
   W_VALS_REST, /* multiple values: the rest, space separated */
   W_GT
 };

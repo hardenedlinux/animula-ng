@@ -25,6 +25,7 @@
  * 3 usage / IO error.
  */
 #include "../core/an.h"
+#include "../core/an_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +42,14 @@ static void print_result (const an_vm *vm, an_obj o)
   {
   case AN_T_INT:
     printf ("%d\n", an_int_val (o));
+    break;
+  case AN_T_BIGNUM:
+#if !defined(AN_KERNEL)
+    (void)an_display ((an_vm *)vm, o);
+    printf ("\n");
+#else
+    printf ("<bignum>\n");
+#endif
     break;
   case AN_T_BOOL:
     printf ("%s\n", o.v ? "#true" : "#false");

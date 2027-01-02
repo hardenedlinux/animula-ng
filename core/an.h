@@ -142,6 +142,7 @@ enum
   AN_T_ERROR = 24,   /* error object: heap vector (message irritants) */
   AN_T_VALUES = 25,  /* two or more values: v = their list (a pair) */
   AN_T_VALUES0 = 26, /* zero values */
+  AN_T_BIGNUM = 27,  /* exact arbitrary-precision integer (pointer-free) */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
   AN_T_FRAME2 = 49,
@@ -790,5 +791,9 @@ bool an_is_heap_type (uint8_t t);
 
 /* bytes objects: word 0 = length, bytes from word 1 */
 #define AN_BYTES_W_LEN 0u
+
+/* bignum objects: AN_HK_BYTES block, word 0 = nlimbs, words 1..n = LE limbs.
+ * 64 limbs = 2048 bits (fits inside OBG fixed class 6, zero large overflow). */
+#define AN_BIGNUM_MAX_LIMBS 64u
 
 #endif /* ANIMULA_AN_H */
