@@ -1657,10 +1657,14 @@
             (lambda () ((assq-ref rl-api 'write-history) hist-file))
             (lambda (_k . _a) #f)))
         (let ((scm-path (string-append td "/eval.scm"))
-              (lef-path (string-append td "/eval.lef")))
+              (lef-path (string-append td "/eval.lef"))
+              (dbg-path (string-append td "/eval.lef.dbg")))
           (when (file-exists? scm-path) (delete-file scm-path))
           (when (file-exists? lef-path) (delete-file lef-path))
-          (when (file-exists? td) (rmdir td)))))))
+          (when (file-exists? dbg-path) (delete-file dbg-path))
+          (catch #t
+            (lambda () (when (file-exists? td) (rmdir td)))
+            (lambda (_k . _a) #f)))))))
 
 ;; ------------------------------------------------------------------
 ;; Standalone USB DFU flashing (White Mode, no build tree required)
