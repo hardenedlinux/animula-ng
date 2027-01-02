@@ -169,6 +169,9 @@ $(BUILD)/test-gc: $(CORE_OBJS) $(BUILD)/tests/test_gc_obg.o
 $(BUILD)/test-gc-hunt: $(CORE_OBJS) $(BUILD)/tests/test_gc_obg_hunt.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 
+$(BUILD)/test-r7rs-prims: $(CORE_OBJS) $(BUILD)/tests/test_r7rs_prims.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
+
 $(BUILD)/bench-gc: $(CORE_OBJS) $(BUILD)/tests/bench_gc.o
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(TLS_LIBS)
 
@@ -226,6 +229,10 @@ test: all sign-tool
 	tests/run-kernel.sh build/linux-obg/animula-vm
 	build/linux-obg/test-gc
 	build/linux-obg/test-gc-hunt
+	$(MAKE) build/linux/test-r7rs-prims
+	build/linux/test-r7rs-prims
+	$(MAKE) GC=obg SUFFIX=-obg build/linux-obg/test-r7rs-prims
+	build/linux-obg/test-r7rs-prims
 
 test-switch:
 	$(MAKE) SUFFIX=-switch DISPATCH=-DAN_DISPATCH_SWITCH
@@ -241,9 +248,10 @@ asan:
 	tests/run-sig.sh build/$(VOS)-asan/animula-vm build/sign-asan/animula-sign
 	$(MAKE) GC=obg SUFFIX=-obg-asan ENABLE_SIG=1 CC=clang \
 	  CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" \
-	  build/$(VOS)-obg-asan/test-gc build/$(VOS)-obg-asan/test-gc-hunt
+	  build/$(VOS)-obg-asan/test-gc build/$(VOS)-obg-asan/test-gc-hunt build/$(VOS)-obg-asan/test-r7rs-prims
 	build/$(VOS)-obg-asan/test-gc
 	build/$(VOS)-obg-asan/test-gc-hunt
+	build/$(VOS)-obg-asan/test-r7rs-prims
 
 ubsan:
 	$(MAKE) SUFFIX=-ubsan ENABLE_SIG=1 CC=clang \
@@ -254,9 +262,10 @@ ubsan:
 	tests/run-sig.sh build/$(VOS)-ubsan/animula-vm build/sign-ubsan/animula-sign
 	$(MAKE) GC=obg SUFFIX=-obg-ubsan ENABLE_SIG=1 CC=clang \
 	  CFLAGS="-O1 -g -fsanitize=undefined,integer -fno-sanitize-recover=all" \
-	  build/$(VOS)-obg-ubsan/test-gc build/$(VOS)-obg-ubsan/test-gc-hunt
+	  build/$(VOS)-obg-ubsan/test-gc build/$(VOS)-obg-ubsan/test-gc-hunt build/$(VOS)-obg-ubsan/test-r7rs-prims
 	build/$(VOS)-obg-ubsan/test-gc
 	build/$(VOS)-obg-ubsan/test-gc-hunt
+	build/$(VOS)-obg-ubsan/test-r7rs-prims
 
 # ---------------------------------------------------------------- fuzz
 FUZZ_FLAGS := -O1 -g -fsanitize=fuzzer,address,undefined -std=gnu11 $(SEMFLAGS)

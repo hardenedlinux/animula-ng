@@ -456,6 +456,11 @@ static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
 #define BF_HANDLER 2u /* handler frame: handler procedure */
 #define BF_RAISED 3u  /* handler frame: raised object */
 #define BF_H_SLOTS 4u
+#define BF_CONT_H 2u /* cont-raise frame: saved handler frame index */
+#define BF_DW_THUNK 2u
+#define BF_DW_AFTER 3u
+#define BF_DW_VAL 4u
+#define BF_DW_SLOTS 5u
 
 /* Call `proc' with (k, a0[, a1]) from a builtin frame; returns into
  * AN_PC_RESUME. */
@@ -703,7 +708,92 @@ static bool handler_active (an_vm *vm)
   return false;
 }
 
-/* (raise obj): escape to the nearest active handler or guard frame */
+/* (dynamic-wind before thunk after): escape-safe without call/cc */
+static an_status start_dwind (an_vm *vm, uint32_t ret)
+{
+  uint32_t f;
+  an_obj before, thunk, after;
+  an_status st;
+  if (vm->sp < 3u)
+    return vm_fail (vm, AN_E_INTERNAL, "dynamic-wind underflow", 0);
+  f = vm->sp - 3u;
+  before = vm->stack[f];
+  thunk = vm->stack[f + 1u];
+  after = vm->stack[f + 2u];
+  if (f + BF_DW_SLOTS > vm->stack_cap)
+    return vm_fail (vm, AN_E_STACK, "stack overflow", f);
+  if (vm->depth >= vm->cfg.depth_limit)
+    return vm_fail (vm, AN_E_DEPTH, "call depth limit", vm->depth);
+  if (!an_push_root (vm, before) || !an_push_root (vm, thunk)
+      || !an_push_root (vm, after))
+    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+  vm->sp = f;
+  st = push_fh (vm, AN_FK_DWIND_BEFORE, ret);
+  if (st == AN_OK)
+    st = push (vm, thunk);
+  if (st == AN_OK)
+    st = push (vm, after);
+  if (st == AN_OK)
+    st = push (vm, an_unspec ());
+  an_pop_roots (vm, 3);
+  if (st != AN_OK)
+    return st;
+  vm->depth++;
+  vm->fp = f;
+  return call_from_builtin (vm, before, 0, an_unspec (), an_unspec ());
+}
+
+static an_status do_raise (an_vm *vm, an_obj obj);
+
+/* (raise-continuable obj): call nearest active handler and resume on return */
+static an_status do_raise_continuable (an_vm *vm, an_obj obj, uint32_t ret)
+{
+  uint32_t h = vm->fp;
+  uint32_t guard = vm->stack_cap;
+  uint32_t f;
+  an_obj handler;
+  an_status st;
+  /*@ loop variant guard; */
+  while (h != AN_NOFP && guard > 0u)
+  {
+    guard--;
+    if (!is_frame (vm, h))
+      return vm_fail (vm, AN_E_INTERNAL, "corrupt frame chain", h);
+    if (vm->stack[h].f == AN_FK_HANDLER || vm->stack[h].f == AN_FK_GUARD)
+      break;
+    h = vm->stack[h].x;
+  }
+  if (h == AN_NOFP || guard == 0u)
+  {
+    os_write ("Uncaught exception: ", 20);
+    (void)an_display (vm, obj);
+    os_write ("\n", 1);
+    return vm_fail (vm, AN_E_RAISE, "uncaught raise-continuable", 0);
+  }
+  if (vm->stack[h].f == AN_FK_GUARD)
+    return do_raise (vm, obj);
+  handler = vm->stack[h + BF_HANDLER];
+  if (vm->depth >= vm->cfg.depth_limit)
+    return vm_fail (vm, AN_E_DEPTH, "call depth limit", vm->depth);
+  f = vm->sp;
+  if (f + AN_FH + 1u > vm->stack_cap)
+    return vm_fail (vm, AN_E_STACK, "stack overflow", f);
+  if (!an_push_root (vm, handler) || !an_push_root (vm, obj))
+    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+  vm->stack[h].f = AN_FK_HANDLER_BUSY;
+  st = push_fh (vm, AN_FK_CONT_RAISE, ret);
+  if (st == AN_OK)
+    st = push (vm, an_int ((int32_t)h));
+  an_pop_roots (vm, 2);
+  if (st != AN_OK)
+    return st;
+  vm->depth++;
+  vm->fp = f;
+  return call_from_builtin (vm, handler, 1, obj, an_unspec ());
+}
+
+/* (raise obj): escape to the nearest active handler or guard frame,
+ * running any enclosing dynamic-wind after thunks along the way. */
 static an_status do_raise (an_vm *vm, an_obj obj)
 {
   uint32_t h = vm->fp, popped = 0;
@@ -714,7 +804,14 @@ static an_status do_raise (an_vm *vm, an_obj obj)
     guard--;
     if (!is_frame (vm, h))
       return vm_fail (vm, AN_E_INTERNAL, "corrupt frame chain", h);
-    if (vm->stack[h].f == AN_FK_HANDLER || vm->stack[h].f == AN_FK_GUARD)
+    if (vm->stack[h].f == AN_FK_CONT_RAISE)
+    {
+      uint32_t bh = (uint32_t)an_int_val (vm->stack[h + BF_CONT_H]);
+      if (is_frame (vm, bh) && vm->stack[bh].f == AN_FK_HANDLER_BUSY)
+        vm->stack[bh].f = AN_FK_HANDLER;
+    }
+    if (vm->stack[h].f == AN_FK_DWIND_THUNK || vm->stack[h].f == AN_FK_HANDLER
+        || vm->stack[h].f == AN_FK_GUARD)
       break;
     h = vm->stack[h].x;
     popped++;
@@ -727,6 +824,19 @@ static an_status do_raise (an_vm *vm, an_obj obj)
     return vm_fail (vm, AN_E_RAISE, "uncaught raise", 0);
   }
   vm->depth = (vm->depth > popped) ? vm->depth - popped : 0u;
+  if (vm->stack[h].f == AN_FK_DWIND_THUNK)
+  {
+    vm->stack[h].f = AN_FK_DWIND_UNWIND;
+    an_gc_root_barrier (vm, obj);
+    vm->stack[h + BF_DW_VAL] = obj;
+    vm->sp = h + BF_DW_SLOTS;
+    vm->fp = h;
+    vm->base = vm->stack[h + 1u].x;
+    vm->clo = vm->stack[h + 1u].v;
+    an_gc_ref_barrier (vm, vm->clo);
+    return call_from_builtin (vm, vm->stack[h + BF_DW_AFTER], 0, an_unspec (),
+                              an_unspec ());
+  }
   /* a guard returns its handler's value; a with-exception-handler handler
    * must not return (raise is not continuable) */
   vm->stack[h].f
@@ -786,6 +896,37 @@ static an_status resume (an_vm *vm)
     (void)an_display (vm, vm->stack[f + BF_RAISED]);
     os_write ("\n", 1);
     return vm_fail (vm, AN_E_RAISE, "non-continuable raise", 0);
+  case AN_FK_CONT_RAISE:
+  {
+    uint32_t bh = (uint32_t)an_int_val (vm->stack[f + BF_CONT_H]);
+    if (is_frame (vm, bh) && vm->stack[bh].f == AN_FK_HANDLER_BUSY)
+      vm->stack[bh].f = AN_FK_HANDLER;
+    return do_return (vm, v);
+  }
+  case AN_FK_DWIND_BEFORE:
+    vm->stack[f].f = AN_FK_DWIND_THUNK;
+    return call_from_builtin (vm, vm->stack[f + BF_DW_THUNK], 0, an_unspec (),
+                              an_unspec ());
+  case AN_FK_DWIND_THUNK:
+    an_gc_root_barrier (vm, v);
+    vm->stack[f + BF_DW_VAL] = v;
+    vm->stack[f].f = AN_FK_DWIND_AFTER;
+    return call_from_builtin (vm, vm->stack[f + BF_DW_AFTER], 0, an_unspec (),
+                              an_unspec ());
+  case AN_FK_DWIND_AFTER:
+    return do_return (vm, vm->stack[f + BF_DW_VAL]);
+  case AN_FK_DWIND_UNWIND:
+  {
+    an_obj raised = vm->stack[f + BF_DW_VAL];
+    vm->fp = vm->stack[f].x;
+    vm->base = vm->stack[f + 1u].x;
+    vm->clo = vm->stack[f + 1u].v;
+    an_gc_ref_barrier (vm, vm->clo);
+    vm->sp = f;
+    if (vm->depth > 0u)
+      vm->depth--;
+    return do_raise (vm, raised);
+  }
   default:
     return vm_fail (vm, AN_E_INTERNAL, "unknown builtin frame", f);
   }
@@ -1221,6 +1362,13 @@ do_tcall:
       NEXT;
     case 45:
       CHECK (start_handler (vm, vm->pc + 1u));
+      NEXT;
+    case 47:
+      CHECK (pop (vm, &o));
+      CHECK (do_raise_continuable (vm, o, vm->pc + 1u));
+      NEXT;
+    case 54:
+      CHECK (start_dwind (vm, vm->pc + 1u));
       NEXT;
     case 200:
       CHECK (start_wrapped (vm, AN_FK_CWV, vm->pc + 1u));

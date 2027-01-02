@@ -65,14 +65,14 @@ static const uint8_t an_prim_tier[AN_PRIM_COUNT] = {
   1, /* 44 i2c-write-list! */
   1, /* 45 with-exception-handler */
   3, /* 46 raise */
-  0, /* 47 raise-continuable */
+  1, /* 47 raise-continuable */
   3, /* 48 %error */
   3, /* 49 error-object? */
   3, /* 50 error-object-message */
   3, /* 51 error-object-irritants */
-  0, /* 52 read-error? */
-  0, /* 53 file-error? */
-  0, /* 54 dynamic-wind */
+  3, /* 52 read-error? */
+  3, /* 53 file-error? */
+  1, /* 54 dynamic-wind */
   3, /* 55 list? */
   3, /* 56 string? */
   3, /* 57 char? */
@@ -280,7 +280,7 @@ static const uint8_t an_prim_arity[AN_PRIM_COUNT] = {
   0, 1, 2, 2, 2, 2, 1, 2, 1, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 3, 2, 2,
   2, 2, 1, 1, 2, 1, 0, 2, 1, 1, 0, 1, 0, 1, 3, 4, 1, 1, 4, 3, 3, 2, 1, 1,
   2, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 1,
-  2, 1, 2, 3, 3, 5, 2, 3, 1, 2, 1, 1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1,
+  2, 1, 2, 3, 3, 5, 2, 3, 1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1,
   1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 0, 2, 1, 1, 2, 3, 2, 3, 2, 3, 5, 4, 0,
   0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 3, 2, 2, 1, 2, 2, 1, 2, 3, 0, 0, 0,
   0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,

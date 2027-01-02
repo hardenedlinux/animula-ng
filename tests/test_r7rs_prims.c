@@ -1,0 +1,500 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Unit tests for newly implemented R7RS reserved-slot primitives. */
+#include "../core/an.h"
+#include "../core/an_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t g_checks = 0u;
+static uint32_t g_fail = 0u;
+
+#define CHECK_EQ(cond, msg)                                  \
+  do                                                         \
+  {                                                          \
+    g_checks++;                                              \
+    if (!(cond))                                             \
+    {                                                        \
+      fprintf (stderr, "FAIL line %d: %s\n", __LINE__, msg); \
+      g_fail++;                                              \
+    }                                                        \
+  } while (0)
+
+static an_obj mk_rat (int32_t num, int32_t den)
+{
+  uint8_t t = (num < 0) ? AN_T_RAT_NEG : AN_T_RAT_POS;
+  uint32_t an = (uint32_t)(num < 0 ? -num : num);
+  return an_mk (t, 0, (an << 16) | (uint32_t)den);
+}
+
+static void init_vm (an_vm *vm, an_prog *prog, an_obj *globals, uint32_t ng)
+{
+  an_config cfg;
+  memset (vm, 0, sizeof (*vm));
+  memset (prog, 0, sizeof (*prog));
+  memset (globals, 0, ng * sizeof (an_obj));
+  prog->tier = AN_TIER_FULL;
+  prog->nglobals = 0u;
+  memset (&cfg, 0, sizeof (cfg));
+  cfg.stack_slots = 256u;
+  cfg.heap_bytes = 32768u;
+  cfg.depth_limit = 64u;
+  cfg.tier = AN_TIER_FULL;
+  CHECK_EQ (an_vm_init (vm, prog, &cfg) == AN_OK, "an_vm_init");
+  vm->unlimited = true;
+  (void)globals;
+}
+
+static void check_values2_int (an_vm *vm, an_obj v, int32_t e0, int32_t e1,
+                               const char *msg)
+{
+  CHECK_EQ (v.t == AN_T_VALUES, msg);
+  if (v.t != AN_T_VALUES)
+    return;
+  an_obj p0 = an_mk (AN_T_PAIR, 0, v.v);
+  an_obj v0 = an_car (vm, p0);
+  an_obj p1 = an_cdr (vm, p0);
+  CHECK_EQ (p1.t == AN_T_PAIR, msg);
+  if (p1.t != AN_T_PAIR)
+    return;
+  an_obj v1 = an_car (vm, p1);
+  CHECK_EQ (an_cdr (vm, p1).t == AN_T_NULL, msg);
+  CHECK_EQ (v0.t == AN_T_INT && an_int_val (v0) == e0, msg);
+  CHECK_EQ (v1.t == AN_T_INT && an_int_val (v1) == e1, msg);
+}
+
+static void test_numeric_prims (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj globals[4];
+  an_obj args[3] = {an_null (), an_null (), an_null ()};
+  an_obj out, tmp, tmp2;
+  init_vm (&vm, &prog, globals, 4u);
+
+  /* 81: floor/ */
+  args[0] = an_int (-13);
+  args[1] = an_int (4);
+  CHECK_EQ (an_prim_call (&vm, 81, args, &out) == AN_OK, "floor/ -13 4");
+  check_values2_int (&vm, out, -4, 3, "floor/ -13 4 == (-4, 3)");
+
+  args[0] = an_int (13);
+  args[1] = an_int (-4);
+  CHECK_EQ (an_prim_call (&vm, 81, args, &out) == AN_OK, "floor/ 13 -4");
+  check_values2_int (&vm, out, -4, -3, "floor/ 13 -4 == (-4, -3)");
+
+  /* 88: truncate/ */
+  args[0] = an_int (-13);
+  args[1] = an_int (4);
+  CHECK_EQ (an_prim_call (&vm, 88, args, &out) == AN_OK, "truncate/ -13 4");
+  check_values2_int (&vm, out, -3, -1, "truncate/ -13 4 == (-3, -1)");
+
+  args[0] = an_int (13);
+  args[1] = an_int (-4);
+  CHECK_EQ (an_prim_call (&vm, 88, args, &out) == AN_OK, "truncate/ 13 -4");
+  check_values2_int (&vm, out, -3, 1, "truncate/ 13 -4 == (-3, 1)");
+
+  /* Bignum floor/ and truncate/ */
+  {
+    an_obj big;
+    args[0] = an_int (2);
+    args[1] = an_int (70);
+    CHECK_EQ (an_prim_call (&vm, 105, args, &big) == AN_OK, "expt 2 70");
+    CHECK_EQ (big.t == AN_T_BIGNUM, "2^70 is bignum");
+    args[0] = big;
+    args[1] = an_int (7);
+    CHECK_EQ (an_prim_call (&vm, 81, args, &out) == AN_OK, "floor/ 2^70 7");
+    CHECK_EQ (out.t == AN_T_VALUES, "floor/ bignum returns values");
+    an_obj q = an_car (&vm, an_mk (AN_T_PAIR, 0, out.v));
+    an_obj r = an_car (&vm, an_cdr (&vm, an_mk (AN_T_PAIR, 0, out.v)));
+    /* Verify q * 7 + r == 2^70 */
+    args[0] = q;
+    args[1] = an_int (7);
+    CHECK_EQ (an_prim_call (&vm, 4, args, &tmp) == AN_OK, "q * 7");
+    args[0] = tmp;
+    args[1] = r;
+    CHECK_EQ (an_prim_call (&vm, 2, args, &tmp2) == AN_OK, "q*7 + r");
+    args[0] = tmp2;
+    args[1] = big;
+    CHECK_EQ (an_prim_call (&vm, 9, args, &tmp) == AN_OK, "q*7+r == 2^70");
+    CHECK_EQ (tmp.t == AN_T_BOOL && tmp.v == 1u, "floor/ bignum identity");
+  }
+
+  /* 104: exact-integer-sqrt */
+  args[0] = an_int (0);
+  CHECK_EQ (an_prim_call (&vm, 104, args, &out) == AN_OK, "isqrt 0");
+  check_values2_int (&vm, out, 0, 0, "isqrt 0 == (0, 0)");
+
+  args[0] = an_int (1);
+  CHECK_EQ (an_prim_call (&vm, 104, args, &out) == AN_OK, "isqrt 1");
+  check_values2_int (&vm, out, 1, 0, "isqrt 1 == (1, 0)");
+
+  args[0] = an_int (14);
+  CHECK_EQ (an_prim_call (&vm, 104, args, &out) == AN_OK, "isqrt 14");
+  check_values2_int (&vm, out, 3, 5, "isqrt 14 == (3, 5)");
+
+  args[0] = an_int (16);
+  CHECK_EQ (an_prim_call (&vm, 104, args, &out) == AN_OK, "isqrt 16");
+  check_values2_int (&vm, out, 4, 0, "isqrt 16 == (4, 0)");
+
+  /* Bignum exact-integer-sqrt: k = 2^80 + 12345 */
+  {
+    an_obj k, s, r, s2, sum;
+    args[0] = an_int (2);
+    args[1] = an_int (80);
+    CHECK_EQ (an_prim_call (&vm, 105, args, &k) == AN_OK, "expt 2 80");
+    args[0] = k;
+    args[1] = an_int (12345);
+    CHECK_EQ (an_prim_call (&vm, 2, args, &k) == AN_OK, "2^80 + 12345");
+    args[0] = k;
+    CHECK_EQ (an_prim_call (&vm, 104, args, &out) == AN_OK, "isqrt bignum");
+    CHECK_EQ (out.t == AN_T_VALUES, "isqrt bignum values");
+    s = an_car (&vm, an_mk (AN_T_PAIR, 0, out.v));
+    r = an_car (&vm, an_cdr (&vm, an_mk (AN_T_PAIR, 0, out.v)));
+    /* s^2 + r == k */
+    args[0] = s;
+    args[1] = s;
+    CHECK_EQ (an_prim_call (&vm, 4, args, &s2) == AN_OK, "s*s");
+    args[0] = s2;
+    args[1] = r;
+    CHECK_EQ (an_prim_call (&vm, 2, args, &sum) == AN_OK, "s*s + r");
+    args[0] = sum;
+    args[1] = k;
+    CHECK_EQ (an_prim_call (&vm, 9, args, &tmp) == AN_OK, "s^2+r == k");
+    CHECK_EQ (tmp.t == AN_T_BOOL && tmp.v == 1u, "isqrt identity");
+    /* r <= 2*s */
+    args[0] = s;
+    args[1] = an_int (2);
+    CHECK_EQ (an_prim_call (&vm, 4, args, &tmp) == AN_OK, "2*s");
+    args[0] = r;
+    args[1] = tmp;
+    CHECK_EQ (an_prim_call (&vm, 12, args, &tmp2) == AN_OK, "r <= 2*s");
+    CHECK_EQ (tmp2.t == AN_T_BOOL && tmp2.v == 1u, "isqrt remainder bound");
+  }
+
+  /* 85: rationalize */
+  args[0] = mk_rat (3, 10);
+  args[1] = mk_rat (1, 10);
+  CHECK_EQ (an_prim_call (&vm, 85, args, &out) == AN_OK,
+            "rationalize 3/10 1/10");
+  CHECK_EQ (out.t == AN_T_RAT_POS && (out.v >> 16) == 1u
+              && (out.v & 0xFFFFu) == 3u,
+            "rationalize 3/10 1/10 == 1/3");
+
+  args[0] = mk_rat (-3, 10);
+  args[1] = mk_rat (1, 10);
+  CHECK_EQ (an_prim_call (&vm, 85, args, &out) == AN_OK,
+            "rationalize -3/10 1/10");
+  CHECK_EQ (out.t == AN_T_RAT_NEG && (out.v >> 16) == 1u
+              && (out.v & 0xFFFFu) == 3u,
+            "rationalize -3/10 1/10 == -1/3");
+
+  args[0] = mk_rat (1, 10);
+  args[1] = mk_rat (1, 5);
+  CHECK_EQ (an_prim_call (&vm, 85, args, &out) == AN_OK,
+            "rationalize 1/10 1/5");
+  CHECK_EQ (out.t == AN_T_INT && an_int_val (out) == 0,
+            "rationalize 1/10 1/5 == 0");
+
+  an_vm_fini (&vm);
+}
+
+static void test_error_and_string_prims (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj globals[4];
+  an_obj args[3] = {an_null (), an_null (), an_null ()};
+  an_obj err_gen, err_read, err_file, out;
+  init_vm (&vm, &prog, globals, 4u);
+
+  args[0] = an_mk (AN_T_SYMBOL, 0, 0);
+  args[1] = an_null ();
+  CHECK_EQ (an_prim_call (&vm, 48, args, &err_gen) == AN_OK, "%error generic");
+  err_read = err_gen;
+  err_read.f = AN_ERR_READ;
+  err_file = err_gen;
+  err_file.f = AN_ERR_FILE;
+
+  args[0] = err_gen;
+  CHECK_EQ (an_prim_call (&vm, 52, args, &out) == AN_OK && out.v == 0u,
+            "read-error? false on generic");
+  CHECK_EQ (an_prim_call (&vm, 53, args, &out) == AN_OK && out.v == 0u,
+            "file-error? false on generic");
+
+  args[0] = err_read;
+  CHECK_EQ (an_prim_call (&vm, 52, args, &out) == AN_OK && out.v == 1u,
+            "read-error? true on AN_ERR_READ");
+  CHECK_EQ (an_prim_call (&vm, 53, args, &out) == AN_OK && out.v == 0u,
+            "file-error? false on AN_ERR_READ");
+
+  args[0] = err_file;
+  CHECK_EQ (an_prim_call (&vm, 52, args, &out) == AN_OK && out.v == 0u,
+            "read-error? false on AN_ERR_FILE");
+  CHECK_EQ (an_prim_call (&vm, 53, args, &out) == AN_OK && out.v == 1u,
+            "file-error? true on AN_ERR_FILE");
+
+  /* 109: string (ASCII and UTF-8) */
+  args[0] = an_mk (AN_T_CHAR, 0, 'A');
+  CHECK_EQ (an_prim_call (&vm, 109, args, &out) == AN_OK, "string 'A'");
+  CHECK_EQ (out.t == AN_T_MSTRING && an_seq_len (&vm, out) == 1u
+              && an_seq_byte (&vm, out, 0) == 'A',
+            "string 'A' bytes");
+
+  args[0] = an_mk (AN_T_CHAR, 0, 0x00E9u); /* e-acute: C3 A9 */
+  CHECK_EQ (an_prim_call (&vm, 109, args, &out) == AN_OK, "string U+00E9");
+  CHECK_EQ (out.t == AN_T_MSTRING && an_seq_len (&vm, out) == 2u
+              && an_seq_byte (&vm, out, 0) == 0xC3u
+              && an_seq_byte (&vm, out, 1) == 0xA9u,
+            "string U+00E9 UTF-8");
+
+  args[0] = an_mk (AN_T_CHAR, 0, 0x4E2Du); /* CJK: E4 B8 AD */
+  CHECK_EQ (an_prim_call (&vm, 109, args, &out) == AN_OK, "string U+4E2D");
+  CHECK_EQ (out.t == AN_T_MSTRING && an_seq_len (&vm, out) == 3u
+              && an_seq_byte (&vm, out, 0) == 0xE4u
+              && an_seq_byte (&vm, out, 1) == 0xB8u
+              && an_seq_byte (&vm, out, 2) == 0xADu,
+            "string U+4E2D UTF-8");
+
+  args[0] = an_mk (AN_T_CHAR, 0, 0x1F600u); /* F0 9F 98 80 */
+  CHECK_EQ (an_prim_call (&vm, 109, args, &out) == AN_OK, "string U+1F600");
+  CHECK_EQ (out.t == AN_T_MSTRING && an_seq_len (&vm, out) == 4u
+              && an_seq_byte (&vm, out, 0) == 0xF0u
+              && an_seq_byte (&vm, out, 1) == 0x9Fu
+              && an_seq_byte (&vm, out, 2) == 0x98u
+              && an_seq_byte (&vm, out, 3) == 0x80u,
+            "string U+1F600 UTF-8");
+
+  an_vm_fini (&vm);
+}
+
+/* Helper to run an in-memory IR program */
+static an_status run_ir (uint32_t *ir, uint32_t ir_len, uint32_t *pool,
+                         uint32_t pool_len, an_fn *fns, uint32_t nfns,
+                         uint16_t fn_init, uint16_t fn_main, uint32_t ng,
+                         an_obj *result_out, an_obj *globals_out)
+{
+  an_vm vm;
+  an_prog prog;
+  an_config cfg;
+  an_status st;
+  memset (&prog, 0, sizeof (prog));
+  prog.tier = AN_TIER_FULL;
+  prog.ir = ir;
+  prog.ir_len = ir_len;
+  prog.pool = pool;
+  prog.pool_len = pool_len;
+  prog.fns = fns;
+  prog.nfns = (uint16_t)nfns;
+  prog.fn_init = fn_init;
+  prog.fn_main = fn_main;
+  prog.nglobals = (uint16_t)ng;
+  memset (&cfg, 0, sizeof (cfg));
+  cfg.stack_slots = 256u;
+  cfg.heap_bytes = 32768u;
+  cfg.depth_limit = 64u;
+  cfg.tier = AN_TIER_FULL;
+  st = an_vm_init (&vm, &prog, &cfg);
+  if (st != AN_OK)
+    return st;
+  st = an_vm_run (&vm);
+  if (result_out != NULL)
+    *result_out = vm.result;
+  if (globals_out != NULL && vm.globals != NULL)
+    memcpy (globals_out, vm.globals, ng * sizeof (an_obj));
+  an_vm_fini (&vm);
+  return st;
+}
+
+static void test_dynamic_wind_and_raise_cont (void)
+{
+  /*
+   * Test 1: dynamic-wind normal return
+   *   global[0] = trace log integer (trace = trace * 10 + digit)
+   *   before() -> trace = trace*10 + 1
+   *   thunk()  -> trace = trace*10 + 2; return 42
+   *   after()  -> trace = trace*10 + 3
+   * Expected: result = 42, global[0] = 123
+   */
+  uint32_t pool[] = {0u, 10u, 1u, 2u, 3u, 42u, 99u, 7u};
+  uint32_t ir_norm[] = {
+    /* 0: main */
+    AN_IR (OP_INT, 0, 0),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_POP, 0, 0),
+    AN_IR (OP_PROC, 0, 1),  /* before */
+    AN_IR (OP_PROC, 0, 2),  /* thunk */
+    AN_IR (OP_PROC, 0, 3),  /* after */
+    AN_IR (OP_PRIM, 0, 54), /* dynamic-wind */
+    AN_IR (OP_HALT, 0, 0),
+    /* 8: before (arity 1: k) */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4), /* * */
+    AN_IR (OP_INT, 0, 2),
+    AN_IR (OP_PRIM, 0, 2), /* + */
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_RET, 0, 0),
+    /* 15: thunk (arity 1: k) */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 3),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_POP, 0, 0),
+    AN_IR (OP_INT, 0, 5), /* 42 */
+    AN_IR (OP_RET, 0, 0),
+    /* 24: after (arity 1: k) */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 4),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_RET, 0, 0),
+    /* 31: init (push 1 global, halt) */
+    AN_IR (OP_INT, 0, 0),
+    AN_IR (OP_HALT, 0, 0),
+  };
+  an_fn fns_norm[] = {
+    {0, 16, 0, 0, 0, 0},  {8, 16, 1, 1, 0, 0},  {15, 16, 1, 1, 0, 0},
+    {24, 16, 1, 1, 0, 0}, {31, 16, 0, 0, 0, 0},
+  };
+  an_obj res = an_null (), globs[2];
+  an_status st = run_ir (ir_norm, (uint32_t)(sizeof (ir_norm) / 4u), pool,
+                         (uint32_t)(sizeof (pool) / 4u), fns_norm, 5u, 4u, 0u,
+                         1u, &res, globs);
+  CHECK_EQ (st == AN_OK, "dynamic-wind normal halts");
+  CHECK_EQ (res.t == AN_T_INT && an_int_val (res) == 42,
+            "dynamic-wind normal returns 42");
+  CHECK_EQ (globs[0].t == AN_T_INT && an_int_val (globs[0]) == 123,
+            "dynamic-wind normal order 1->2->3");
+
+  /*
+   * Test 2: dynamic-wind unwind on raise caught by outer %guard
+   *   global[0] = trace log
+   *   guard body calls dynamic-wind(before=1, thunk_raise=2+raise(99), after=3)
+   *   guard handler appends 4 and returns raised value
+   * Expected: result = 99, global[0] = 1234
+   */
+  uint32_t ir_unwind[] = {
+    /* 0: main */
+    AN_IR (OP_INT, 0, 0),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_POP, 0, 0),
+    AN_IR (OP_PROC, 0, 1),   /* guard body */
+    AN_IR (OP_PROC, 0, 5),   /* guard handler */
+    AN_IR (OP_PRIM, 0, 201), /* %guard */
+    AN_IR (OP_HALT, 0, 0),
+    /* 7: guard body */
+    AN_IR (OP_PROC, 0, 2),  /* before */
+    AN_IR (OP_PROC, 0, 3),  /* thunk_raise */
+    AN_IR (OP_PROC, 0, 4),  /* after */
+    AN_IR (OP_PRIM, 0, 54), /* dynamic-wind */
+    AN_IR (OP_RET, 0, 0),
+    /* 12: before */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 2),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_RET, 0, 0),
+    /* 19: thunk_raise */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 3),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_POP, 0, 0),
+    AN_IR (OP_INT, 0, 6),   /* 99 */
+    AN_IR (OP_PRIM, 0, 46), /* raise */
+    AN_IR (OP_RET, 0, 0),
+    /* 29: after */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 4),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_RET, 0, 0),
+    /* 36: handler (arity 2: k, obj) */
+    AN_IR (OP_GLOBAL, 0, 0),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 4),
+    AN_IR (OP_INT, 0, 4),
+    AN_IR (OP_INT, 0, 2),
+    AN_IR (OP_PRIM, 0, 2), /* 4 */
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_GLOBAL_SET, 0, 0),
+    AN_IR (OP_POP, 0, 0),
+    AN_IR (OP_LOCAL, 0, 1), /* obj */
+    AN_IR (OP_RET, 0, 0),
+    /* 47: init (push 1 global, halt) */
+    AN_IR (OP_INT, 0, 0),
+    AN_IR (OP_HALT, 0, 0),
+  };
+  an_fn fns_unwind[] = {
+    {0, 16, 0, 0, 0, 0},  {7, 16, 1, 1, 0, 0},  {12, 16, 1, 1, 0, 0},
+    {19, 16, 1, 1, 0, 0}, {29, 16, 1, 1, 0, 0}, {36, 16, 2, 2, 0, 0},
+    {47, 16, 0, 0, 0, 0},
+  };
+  st = run_ir (ir_unwind, (uint32_t)(sizeof (ir_unwind) / 4u), pool,
+               (uint32_t)(sizeof (pool) / 4u), fns_unwind, 7u, 6u, 0u, 1u, &res,
+               globs);
+  CHECK_EQ (st == AN_OK, "dynamic-wind unwind halts");
+  CHECK_EQ (res.t == AN_T_INT && an_int_val (res) == 99,
+            "dynamic-wind unwind returns raised 99");
+  CHECK_EQ (globs[0].t == AN_T_INT && an_int_val (globs[0]) == 1234,
+            "dynamic-wind unwind order 1->2->3->4");
+
+  /*
+   * Test 3: raise-continuable resumes caller with handler return value
+   *   with-exception-handler(h(x) = x + 1, thunk = raise-continuable(41) + 7)
+   * Expected: result = (41 + 1) + 7 = 49
+   */
+  uint32_t pool_rc[] = {41u, 1u, 7u};
+  uint32_t ir_rc[] = {
+    /* 0: main */
+    AN_IR (OP_PROC, 0, 1),  /* handler */
+    AN_IR (OP_PROC, 0, 2),  /* thunk */
+    AN_IR (OP_PRIM, 0, 45), /* with-exception-handler */
+    AN_IR (OP_HALT, 0, 0),
+    /* 4: handler (arity 2: k, x) -> x + 1 */
+    AN_IR (OP_LOCAL, 0, 1),
+    AN_IR (OP_INT, 0, 1),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_RET, 0, 0),
+    /* 8: thunk (arity 1: k) -> raise-continuable(41) + 7 */
+    AN_IR (OP_INT, 0, 0),
+    AN_IR (OP_PRIM, 0, 47), /* raise-continuable */
+    AN_IR (OP_INT, 0, 2),
+    AN_IR (OP_PRIM, 0, 2),
+    AN_IR (OP_RET, 0, 0),
+    /* 13: init (0 globals, halt) */
+    AN_IR (OP_HALT, 0, 0),
+  };
+  an_fn fns_rc[] = {
+    {0, 16, 0, 0, 0, 0},
+    {4, 16, 2, 2, 0, 0},
+    {8, 16, 1, 1, 0, 0},
+    {13, 16, 0, 0, 0, 0},
+  };
+  st = run_ir (ir_rc, (uint32_t)(sizeof (ir_rc) / 4u), pool_rc,
+               (uint32_t)(sizeof (pool_rc) / 4u), fns_rc, 4u, 3u, 0u, 0u, &res,
+               NULL);
+  CHECK_EQ (st == AN_OK, "raise-continuable halts");
+  CHECK_EQ (res.t == AN_T_INT && an_int_val (res) == 49,
+            "raise-continuable resumes with 42 + 7 = 49");
+}
+
+int main (void)
+{
+  test_numeric_prims ();
+  test_error_and_string_prims ();
+  test_dynamic_wind_and_raise_cont ();
+  printf ("[r7rs-prims] checks=%u fail=%u\n", g_checks, g_fail);
+  return g_fail == 0u ? 0 : 1;
+}

@@ -371,6 +371,14 @@ typedef struct an_config
   an_tier tier;
 } an_config;
 
+/* Error object kinds (AN_T_ERROR.f). */
+enum
+{
+  AN_ERR_GENERIC = 0u,
+  AN_ERR_READ = 1u,
+  AN_ERR_FILE = 2u
+};
+
 /* Frame kinds (AN_T_FRAME.f). */
 enum
 {
@@ -380,9 +388,16 @@ enum
   AN_FK_FOREACH,
   AN_FK_HANDLER,
   AN_FK_RAISED,
-  AN_FK_CWV,    /* call-with-values: consumer waits for the values */
-  AN_FK_GUARD,  /* %guard: thunk running, handler armed */
-  AN_FK_GUARDED /* %guard: handler running; its value is the result */
+  AN_FK_CWV,          /* call-with-values: consumer waits for the values */
+  AN_FK_GUARD,        /* %guard: thunk running, handler armed */
+  AN_FK_GUARDED,      /* %guard: handler running; its value is the result */
+  AN_FK_HANDLER_BUSY, /* handler frame currently running via raise-continuable
+                       */
+  AN_FK_CONT_RAISE,   /* return point of a continuable exception handler */
+  AN_FK_DWIND_BEFORE, /* dynamic-wind: running before thunk */
+  AN_FK_DWIND_THUNK,  /* dynamic-wind: running body thunk */
+  AN_FK_DWIND_AFTER,  /* dynamic-wind: running after thunk (normal return) */
+  AN_FK_DWIND_UNWIND  /* dynamic-wind: running after thunk (exception unwind) */
 };
 
 #define AN_NOFP 0xFFFFu
