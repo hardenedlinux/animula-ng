@@ -232,6 +232,8 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->gc_rebalance_count = 0u;
   vm->gc_mark_ovf_count = 0u;
   vm->peak_live_words = 0u;
+  vm->rt_mark_words = AN_GC_RT_MARK_WORDS;
+  vm->rt_sweep_blocks = AN_GC_RT_SWEEP_BLOCKS;
   vm->alloc_cache_hits = 0u;
   vm->alloc_heap_carves = 0u;
   vm->alloc_scratch_hits = 0u;
@@ -1667,14 +1669,20 @@ static AN_OBG_HOT void gc_mark_step (an_vm *vm, uint32_t budget)
 
 static void gc_sweep_step (an_vm *vm, uint32_t budget)
 {
+  uint32_t *heap = vm->heap;
+  uint32_t *cfree = vm->cache_free;
+  uint32_t hwords = vm->heap_words;
   uint32_t r = vm->sweep_cur;
   uint32_t lim = (vm->sweep_end <= vm->long_end) ? vm->sweep_end : vm->long_end;
+  uint32_t live_objs = vm->live_objs;
+  uint32_t live_words = vm->live_words;
+  bool major = vm->gc_major;
   uint32_t done = 0u;
 
   /*@ loop variant lim - r; */
   while (r < lim && done < budget)
   {
-    uint32_t h = vm->heap[r];
+    uint32_t h = heap[r];
     uint32_t sz = HDR_SIZE (h);
     uint32_t cls = HDR_CLS (h);
     uint32_t gen = HDR_GEN (h);
@@ -1689,47 +1697,48 @@ static void gc_sweep_step (an_vm *vm, uint32_t budget)
     else if (gen == AN_GEN_PERM)
     {
       if (col != AN_COL_WHITE)
-        vm->heap[r] = SET_COLOR (h, AN_COL_WHITE);
+        heap[r] = SET_COLOR (h, AN_COL_WHITE);
     }
-    else if (!vm->gc_major && gen == AN_GEN2)
+    else if (!major && gen == AN_GEN2)
     {
       if (col != AN_COL_WHITE)
-        vm->heap[r] = SET_COLOR (h, AN_COL_WHITE);
+        heap[r] = SET_COLOR (h, AN_COL_WHITE);
     }
     else if (col == AN_COL_BLACK)
     {
       /* Survived: promote GEN1 -> GEN2 and reset color to WHITE. */
       uint32_t nh = SET_GEN (h, AN_GEN2);
-      nh = SET_COLOR (nh, AN_COL_WHITE);
-      vm->heap[r] = nh;
+      heap[r] = SET_COLOR (nh, AN_COL_WHITE);
     }
     else
     {
       /* Dead: return directly to OBG class cache in O(1). */
       if (cls < AN_OBG_CLASSES)
       {
-        vm->heap[r]
+        heap[r]
           = MK_HDR (sz, cls, AN_HK_FREE, AN_GEN_FREE, AN_COL_WHITE, 0u, 0u);
-        if (r + 1u < vm->heap_words)
-          vm->heap[r + 1u] = vm->cache_free[cls];
-        vm->cache_free[cls] = r;
+        if (r + 1u < hwords)
+          heap[r + 1u] = cfree[cls];
+        cfree[cls] = r;
       }
-      if (vm->live_objs > 0u)
-        vm->live_objs--;
-      if (vm->live_words >= sz + 1u)
-        vm->live_words -= sz + 1u;
+      if (live_objs > 0u)
+        live_objs--;
+      if (live_words >= sz + 1u)
+        live_words -= sz + 1u;
       else
-        vm->live_words = 0u;
+        live_words = 0u;
     }
     r = next;
   }
 
+  vm->live_objs = live_objs;
+  vm->live_words = live_words;
   vm->sweep_cur = r;
   if (r >= lim)
   {
     vm->gc_phase = AN_GC_IDLE;
     vm->gc_count++;
-    if (vm->gc_major)
+    if (major)
     {
       vm->gc_major_count++;
       vm->minor_since_major = 0u;
@@ -1821,6 +1830,18 @@ void an_gc_set_hard_rt (an_vm *vm, bool enable, uint32_t trigger_pct)
     if (vm->gc_phase != AN_GC_IDLE && !vm->gc_major)
       gc_finish (vm);
     vm->gc_hard_rt = true;
+    if (pct > 40u)
+    {
+      /* f_max = 50% contract: 16 words mark, 12 blocks sweep per alloc. */
+      vm->rt_mark_words = 16u;
+      vm->rt_sweep_blocks = 12u;
+    }
+    else
+    {
+      /* f_max = 33% contract: 8 words mark, 8 blocks sweep per alloc. */
+      vm->rt_mark_words = AN_GC_RT_MARK_WORDS;
+      vm->rt_sweep_blocks = AN_GC_RT_SWEEP_BLOCKS;
+    }
     trig = (vm->long_end / 100u) * pct + ((vm->long_end % 100u) * pct) / 100u;
     if (trig < 1u)
       trig = 1u;
@@ -2194,9 +2215,9 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
     if (vm->gc_hard_rt)
     {
       if (vm->gc_phase == AN_GC_MARK)
-        gc_mark_step (vm, AN_GC_RT_MARK_WORDS >> 2);
+        gc_mark_step (vm, ((uint32_t)vm->rt_mark_words) >> 2);
       else if (vm->gc_phase == AN_GC_SWEEP)
-        gc_sweep_step (vm, AN_GC_RT_SWEEP_BLOCKS);
+        gc_sweep_step (vm, (uint32_t)vm->rt_sweep_blocks);
     }
     else
     {

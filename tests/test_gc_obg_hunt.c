@@ -1916,6 +1916,87 @@ static void test_hunt_step_c_8act_33pct_hard_rt (void)
   free (vm.heap);
 }
 
+/* ---------------------------------------------------------------- */
+/* Hunt 13: Hard RT mode at 50% live pair ring (200k allocs)         */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_50pct_hard_rt (void)
+{
+  const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
+  const uint32_t ring_len = 1228u;    /* 1228 * 5 = 6140 words = 50.0% live */
+  const uint32_t n_allocs = 200000u;
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[16], globals[8];
+  uint32_t head = 0u, tail = 0u, i;
+
+  init_vm (&vm, &prog, stack, 16u, globals, 8u, heap_bytes, 0u);
+  an_gc_set_hard_rt (&vm, true, 52u);
+
+  for (i = 0u; i < ring_len; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    CHECK (p != 0u, "hunt13: initial ring alloc");
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)i));
+    an_heap_set (&vm, p, 2u, an_null ());
+    if (head == 0u)
+    {
+      head = p;
+      tail = p;
+      globals[0] = an_mk (AN_T_PAIR, 0u, head);
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+    else
+    {
+      an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+      tail = p;
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+  }
+  vm.peak_live_words = vm.live_words;
+  vm.gc_finish_count = 0u;
+  vm.gc_rebalance_count = 0u;
+  vm.gc_mark_ovf_count = 0u;
+
+  for (i = 0u; i < n_allocs; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    an_obj next_head;
+    if (p == 0u)
+    {
+      CHECK (false, "hunt13: OOM during 200k 50% hard-rt ring");
+      break;
+    }
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)(ring_len + i)));
+    an_heap_set (&vm, p, 2u, an_null ());
+    an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+    tail = p;
+    an_gc_root_barrier (&vm, an_mk (AN_T_PAIR, 0u, tail));
+    globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    next_head = an_heap_get (&vm, head, 2u);
+    head = next_head.v;
+    an_gc_root_barrier (&vm, next_head);
+    globals[0] = next_head;
+  }
+
+  printf ("[gc-obg-hunt] hunt13: 50pct peak=%u/%u (%u%%) maj=%u min=%u fin=%u "
+          "reb=%u ovf=%u\n",
+          (unsigned int)vm.peak_live_words, (unsigned int)vm.long_end,
+          (unsigned int)((vm.peak_live_words * 100u) / vm.long_end),
+          (unsigned int)vm.gc_major_count, (unsigned int)vm.gc_minor_count,
+          (unsigned int)vm.gc_finish_count, (unsigned int)vm.gc_rebalance_count,
+          (unsigned int)vm.gc_mark_ovf_count);
+  CHECK (vm.gc_finish_count == 0u,
+         "hunt13: zero gc_finish fallbacks at 50% live");
+  CHECK (vm.gc_rebalance_count == 0u,
+         "hunt13: zero rebalance fallbacks at 50% live");
+  CHECK (vm.gc_mark_ovf_count == 0u,
+         "hunt13: zero mark stack overflows at 50% live");
+  CHECK (vm.gc_minor_count == 0u, "hunt13: Major-only");
+  CHECK (vm.gc_major_count > 100u, "hunt13: >100 major cycles completed");
+  verify_heap_invariants (&vm, "hunt13 final");
+  free (vm.heap);
+}
+
 int main (void)
 {
   test_hunt_promote_idle_uaf ();
@@ -1930,6 +2011,7 @@ int main (void)
   test_hunt_step_c_mbox_wrap ();
   test_hunt_step_c_root_final_once ();
   test_hunt_step_c_8act_33pct_hard_rt ();
+  test_hunt_step_c_50pct_hard_rt ();
   printf ("[gc-obg-hunt] checks=%d fail=%d hunt_hits=%d\n", g_checks, g_fail,
           g_hunt_hits);
   return (g_fail != 0) ? 1 : 0;
