@@ -289,6 +289,8 @@ enum
   AN_T_VALUES = 25,  /* two or more values: v = their list (a pair) */
   AN_T_VALUES0 = 26, /* zero values */
   AN_T_BIGNUM = 27,  /* exact arbitrary-precision integer (pointer-free) */
+  AN_T_PORT = 28,    /* unified R7RS port: 4-slot heap vector */
+  AN_T_EOF = 29,     /* end-of-file singleton */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
   AN_T_FRAME2 = 49,
@@ -519,6 +521,23 @@ enum
   AN_ERR_FILE = 2u
 };
 
+/* Port flags (AN_T_PORT.f) and backing kinds (AN_T_PORT.x). */
+enum
+{
+  AN_PORT_IN = 1u,
+  AN_PORT_OUT = 2u,
+  AN_PORT_OPEN = 4u,
+  AN_PORT_BINARY = 8u
+};
+
+enum
+{
+  AN_PK_CONSOLE = 0u,
+  AN_PK_STRING = 1u,
+  AN_PK_BV = 2u,
+  AN_PK_FILE = 3u
+};
+
 /* Frame kinds (AN_T_FRAME.f). */
 enum
 {
@@ -692,6 +711,11 @@ typedef struct an_vm
   uint16_t actor_quantum;
   bool main_done;
   an_obj main_result;
+#if AN_FEAT_PORTS
+  an_obj cur_in;
+  an_obj cur_out;
+  an_obj cur_err;
+#endif
 #endif
 } an_vm;
 
@@ -866,6 +890,10 @@ static inline an_obj an_bool (bool b)
 static inline an_obj an_null (void)
 {
   return an_mk (AN_T_NULL, 0, 0);
+}
+static inline an_obj an_eof (void)
+{
+  return an_mk (AN_T_EOF, 0, 0);
 }
 static inline an_obj an_unspec (void)
 {

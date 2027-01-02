@@ -363,6 +363,12 @@ static void put_atom (const an_vm *vm, an_obj o)
   case AN_T_BOOL:
     put (o.v != 0u ? "#true" : "#false");
     break;
+  case AN_T_PORT:
+    put ((o.f & AN_PORT_IN) != 0u ? "#<input-port>" : "#<output-port>");
+    break;
+  case AN_T_EOF:
+    put ("#<eof>");
+    break;
   case AN_T_RAT_POS:
   case AN_T_RAT_NEG:
     if (o.t == AN_T_RAT_NEG)

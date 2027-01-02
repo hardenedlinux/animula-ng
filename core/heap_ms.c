@@ -425,6 +425,12 @@ void an_gc (an_vm *vm)
     mark_ref (vm, vm->clo);
     drain (vm);
   }
+#if AN_FEAT_PORTS
+  mark_obj (vm, vm->cur_in);
+  mark_obj (vm, vm->cur_out);
+  mark_obj (vm, vm->cur_err);
+  drain (vm);
+#endif
 #if !defined(AN_KERNEL)
   if (vm->main_done)
   {

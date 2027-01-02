@@ -47,10 +47,33 @@ an_status an_model_call (an_vm *vm, uint16_t pn, const an_obj *args,
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);
 
+#if AN_FEAT_PORTS
+/* port.c: unified R7RS ports (AN_T_PORT, AN_T_EOF) */
+an_status an_port_init_defaults (an_vm *vm);
+an_status an_port_open_string_in (an_vm *vm, an_obj str, an_obj *out);
+an_status an_port_open_string_out (an_vm *vm, an_obj *out);
+an_status an_port_get_output_string (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_open_bv_in (an_vm *vm, an_obj bv, an_obj *out);
+an_status an_port_open_bv_out (an_vm *vm, an_obj *out);
+an_status an_port_get_output_bv (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_open_file (an_vm *vm, const char *path, uint32_t mode,
+                             bool binary, an_obj *out);
+an_status an_port_close (an_vm *vm, an_obj port);
+an_status an_port_read_u8 (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_peek_u8 (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_write_u8 (an_vm *vm, an_obj port, uint8_t b);
+an_status an_port_read_char (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_peek_char (an_vm *vm, an_obj port, an_obj *out);
+an_status an_port_write_char (an_vm *vm, an_obj port, uint32_t cp);
+an_status an_port_write_bytes (an_vm *vm, an_obj port, const uint8_t *data,
+                               uint32_t len);
+#endif
+
 #define AN_HEAP_TYPE_MASK                                               \
   ((1u << AN_T_PAIR) | (1u << AN_T_VECTOR) | (1u << AN_T_CLOSURE)       \
    | (1u << AN_T_CPX_INEXACT) | (1u << AN_T_MSTRING) | (1u << AN_T_MBV) \
-   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES) | (1u << AN_T_BIGNUM))
+   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES) | (1u << AN_T_BIGNUM)     \
+   | (1u << AN_T_PORT))
 
 #define AN_REF_TYPE_MASK64 \
   ((uint64_t)AN_HEAP_TYPE_MASK | ((uint64_t)1u << AN_T_FRAME2))

@@ -1870,6 +1870,10 @@ an_status an_vm_init (an_vm *vm, an_prog *p, const an_config *cfg)
   for (i = 0; i < n; i++)
     vm->globals[i] = an_unspec ();
   st = an_heap_init_ex (vm, cfg->heap_bytes, cfg->scratch_bytes);
+#if AN_FEAT_PORTS
+  if (st == AN_OK)
+    st = an_port_init_defaults (vm);
+#endif
   if (st == AN_OK)
     st = an_learn_init (vm);
   if (st != AN_OK)

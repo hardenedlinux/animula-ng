@@ -63,7 +63,7 @@ CFLAGS   ?= -O2 -g
 CFLAGS   += -std=gnu11 $(SEMFLAGS) $(WARN) $(DISPATCH) $(PROFILE_DEF)
 
 CORE_SRC := core/heap.c core/verify.c core/interp.c core/prim.c core/print.c \
-            core/learn.c core/csexp.c core/event.c
+            core/learn.c core/csexp.c core/event.c core/port.c
 SIG_DEF  :=
 ifeq ($(ENABLE_SIG),1)
 CORE_SRC += core/sig.c

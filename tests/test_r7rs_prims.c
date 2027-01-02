@@ -551,11 +551,94 @@ static void test_dynamic_wind_and_raise_cont (void)
             "raise-continuable resumes with 42 + 7 = 49");
 }
 
+static void test_ports (void)
+{
+#if AN_FEAT_PORTS
+  an_vm vm;
+  an_prog prog;
+  an_obj globals[4];
+  an_obj out_p, in_p, str, bv_out, bv_in, bv, ch, b;
+  init_vm (&vm, &prog, globals, 4u);
+
+  CHECK_EQ (vm.cur_in.t == AN_T_PORT && (vm.cur_in.f & AN_PORT_IN) != 0u,
+            "cur_in initialized");
+  CHECK_EQ (vm.cur_out.t == AN_T_PORT && (vm.cur_out.f & AN_PORT_OUT) != 0u,
+            "cur_out initialized");
+  CHECK_EQ (vm.cur_err.t == AN_T_PORT && (vm.cur_err.f & AN_PORT_OUT) != 0u,
+            "cur_err initialized");
+
+  /* Output string port -> UTF-8 writes -> get-output-string -> input port */
+  CHECK_EQ (an_port_open_string_out (&vm, &out_p) == AN_OK, "open string out");
+  CHECK_EQ (an_push_root (&vm, out_p), "root out_p");
+  CHECK_EQ (an_port_write_char (&vm, out_p, 'A') == AN_OK, "write 'A'");
+  CHECK_EQ (an_port_write_char (&vm, out_p, 0x4E2Du) == AN_OK, "write U+4E2D");
+  CHECK_EQ (an_port_write_char (&vm, out_p, 0x1F600u) == AN_OK,
+            "write U+1F600");
+  CHECK_EQ (an_port_get_output_string (&vm, out_p, &str) == AN_OK,
+            "get-output-string");
+  CHECK_EQ (an_seq_len (&vm, str) == 8u, "port string byte len 1+3+4=8");
+
+  CHECK_EQ (an_port_open_string_in (&vm, str, &in_p) == AN_OK,
+            "open string in");
+  CHECK_EQ (an_port_peek_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_CHAR
+              && ch.v == 'A',
+            "peek-char 'A'");
+  CHECK_EQ (an_port_read_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_CHAR
+              && ch.v == 'A',
+            "read-char 'A'");
+  CHECK_EQ (an_port_peek_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_CHAR
+              && ch.v == 0x4E2Du,
+            "peek-char U+4E2D");
+  CHECK_EQ (an_port_read_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_CHAR
+              && ch.v == 0x4E2Du,
+            "read-char U+4E2D");
+  CHECK_EQ (an_port_read_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_CHAR
+              && ch.v == 0x1F600u,
+            "read-char U+1F600");
+  CHECK_EQ (an_port_read_char (&vm, in_p, &ch) == AN_OK && ch.t == AN_T_EOF,
+            "read-char EOF");
+  an_pop_roots (&vm, 1u);
+
+  /* Binary bytevector ports + peek-u8 / read-u8 / write-u8 */
+  CHECK_EQ (an_port_open_bv_out (&vm, &bv_out) == AN_OK, "open bv out");
+  CHECK_EQ (an_port_write_u8 (&vm, bv_out, 0xCAu) == AN_OK, "write-u8 CA");
+  CHECK_EQ (an_port_write_u8 (&vm, bv_out, 0xFEu) == AN_OK, "write-u8 FE");
+  CHECK_EQ (an_port_get_output_bv (&vm, bv_out, &bv) == AN_OK, "get-output-bv");
+  CHECK_EQ (an_seq_len (&vm, bv) == 2u, "bv len 2");
+  CHECK_EQ (an_port_open_bv_in (&vm, bv, &bv_in) == AN_OK, "open bv in");
+  CHECK_EQ (an_port_peek_u8 (&vm, bv_in, &b) == AN_OK && b.t == AN_T_INT
+              && an_int_val (b) == 0xCA,
+            "peek-u8 CA");
+  CHECK_EQ (an_port_read_u8 (&vm, bv_in, &b) == AN_OK && b.t == AN_T_INT
+              && an_int_val (b) == 0xCA,
+            "read-u8 CA");
+  CHECK_EQ (an_port_read_u8 (&vm, bv_in, &b) == AN_OK && b.t == AN_T_INT
+              && an_int_val (b) == 0xFE,
+            "read-u8 FE");
+  CHECK_EQ (an_port_read_u8 (&vm, bv_in, &b) == AN_OK && b.t == AN_T_EOF,
+            "read-u8 EOF");
+  CHECK_EQ (an_port_close (&vm, bv_in) == AN_OK, "close-port");
+
+  /* Trigger GC cycles with live default ports */
+  for (uint32_t i = 0u; i < 4000u; i++)
+  {
+    uint32_t r = an_alloc (&vm, AN_HK_PAIR, 4u);
+    CHECK_EQ (r != 0u, "alloc during port GC stress");
+  }
+  CHECK_EQ (vm.cur_in.t == AN_T_PORT && vm.cur_out.t == AN_T_PORT
+              && vm.cur_err.t == AN_T_PORT,
+            "default ports survived GC");
+
+  an_vm_fini (&vm);
+#endif
+}
+
 int main (void)
 {
   test_numeric_prims ();
   test_error_and_string_prims ();
   test_dynamic_wind_and_raise_cont ();
+  test_ports ();
   printf ("[r7rs-prims] checks=%u fail=%u\n", g_checks, g_fail);
   return g_fail == 0u ? 0 : 1;
 }

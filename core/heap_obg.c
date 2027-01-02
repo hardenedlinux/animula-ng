@@ -751,6 +751,11 @@ static AN_OBG_HOT void shade_roots (an_vm *vm)
       r += sz + 1u;
     }
   }
+#if AN_FEAT_PORTS
+  shade_objs (vm, &vm->cur_in, 1u);
+  shade_objs (vm, &vm->cur_out, 1u);
+  shade_objs (vm, &vm->cur_err, 1u);
+#endif
 #if !defined(AN_KERNEL)
   if (vm->main_done)
     shade_objs (vm, &vm->main_result, 1u);
@@ -987,6 +992,24 @@ static void shade_fixed_roots (an_vm *vm)
     else
       shade_words_minor (heap, lim, mstk, &msp, &ovf, AN_T_CLOSURE, vm->clo);
   }
+#if AN_FEAT_PORTS
+  if (major)
+  {
+    shade_words_major (heap, lim, mstk, &msp, &ovf, vm->cur_in.t, vm->cur_in.v);
+    shade_words_major (heap, lim, mstk, &msp, &ovf, vm->cur_out.t,
+                       vm->cur_out.v);
+    shade_words_major (heap, lim, mstk, &msp, &ovf, vm->cur_err.t,
+                       vm->cur_err.v);
+  }
+  else
+  {
+    shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->cur_in.t, vm->cur_in.v);
+    shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->cur_out.t,
+                       vm->cur_out.v);
+    shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->cur_err.t,
+                       vm->cur_err.v);
+  }
+#endif
 #if !defined(AN_KERNEL)
   if (vm->main_done)
   {
@@ -1440,6 +1463,11 @@ static void assert_no_white_roots (const an_vm *vm)
   for (i = 0u; i < vm->nroots && i < AN_TMP_ROOTS; i++)
     check_root_not_white (vm, vm->roots[i], "roots", i);
   check_ref_not_white (vm, vm->clo, "clo", 0u);
+#if AN_FEAT_PORTS
+  check_root_not_white (vm, vm->cur_in, "cur_in", 0u);
+  check_root_not_white (vm, vm->cur_out, "cur_out", 0u);
+  check_root_not_white (vm, vm->cur_err, "cur_err", 0u);
+#endif
   if (vm->main_done)
     check_root_not_white (vm, vm->main_result, "main_result", 0u);
   if (vm->actor_count == 0u)

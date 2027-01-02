@@ -31,6 +31,7 @@ if(CONFIG_ANIMULA_NG)
     ${ANIMULA_ROOT}/core/learn.c
     ${ANIMULA_ROOT}/core/csexp.c
     ${ANIMULA_ROOT}/core/event.c
+    ${ANIMULA_ROOT}/core/port.c
     ${ANIMULA_ROOT}/sonicboom-lite/src/learn.c
     ${ANIMULA_ROOT}/sonicboom-lite/src/blake2s.c
     ${ANIMULA_ROOT}/vos/boom/boom_pool.c
