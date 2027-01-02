@@ -39,6 +39,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
+#include <zephyr/linker/sections.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/usb/usbd.h>
 
@@ -48,6 +49,7 @@
 #define DISCO_VM_STACK_SLOTS 256u
 #define DISCO_VM_DEPTH_LIMIT 64u
 #define DISCO_LINE_MAX 256u
+#define DISCO_XFER_BUF_SIZE 32768u
 
 #define XFER_OK 0u
 #define XFER_ERR_ARG 1u
@@ -76,7 +78,8 @@ static const struct gpio_dt_spec g_led_blue
 static const struct device *const g_uart
   = DEVICE_DT_GET (DT_CHOSEN (zephyr_console));
 
-static an_vm g_vm;
+static an_vm g_vm __ccm_bss_section;
+static uint8_t g_xfer_buf[DISCO_XFER_BUF_SIZE] __ccm_bss_section;
 static alonzo_frame_rx g_rx;
 static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
 static uint8_t g_tx_seq;
@@ -297,7 +300,8 @@ static void xfer_abort (void)
 {
   if (g_xfer.ram_buf)
   {
-    os_free (g_xfer.ram_buf);
+    if (g_xfer.ram_buf != g_xfer_buf)
+      os_free (g_xfer.ram_buf);
     g_xfer.ram_buf = NULL;
   }
   g_xfer.active = false;
@@ -405,7 +409,10 @@ static void handle_frame (const alonzo_frame *f)
       break;
     }
     xfer_abort ();
-    g_xfer.ram_buf = (uint8_t *)os_malloc (info.total_size);
+    if (info.total_size <= DISCO_XFER_BUF_SIZE)
+      g_xfer.ram_buf = g_xfer_buf;
+    else
+      g_xfer.ram_buf = (uint8_t *)os_malloc (info.total_size);
     if (!g_xfer.ram_buf)
     {
       send_ack (f->seq, XFER_ERR_NOMEM);
@@ -471,7 +478,8 @@ static void handle_frame (const alonzo_frame *f)
 
     err[0] = '\0';
     st = run_lef_ram (buf, sz, &gc, err, sizeof (err));
-    os_free (buf);
+    if (buf != g_xfer_buf)
+      os_free (buf);
 
     if (status_is_ok (st))
       link_printf ("(ok (status . ok) (gc . %u))\n", (unsigned int)gc);

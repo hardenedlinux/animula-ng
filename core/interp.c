@@ -387,6 +387,49 @@ static an_status call_at (an_vm *vm, an_obj c, uint32_t f, uint32_t argc)
   return enter (vm, c, f + AN_FH, argc);
 }
 
+static bool ret_is_trivial (const uint32_t *ir, uint32_t ir_len, uint32_t pc)
+{
+  uint32_t steps;
+  /*@ loop variant 8 - steps; */
+  for (steps = 0u; steps < 8u && pc < ir_len; steps++)
+  {
+    uint32_t w = ir[pc];
+    uint8_t op = AN_IR_OP (w);
+    if (op == OP_RET)
+      return true;
+    if (op == OP_JMP)
+      pc = AN_IR_B (w);
+    else if (op == OP_NOP)
+      pc++;
+    else
+      return false;
+  }
+  return false;
+}
+
+static uint32_t clo_max_sbase (const an_vm *vm, an_obj o)
+{
+  uint32_t max_keep = 0u;
+  uint32_t clo, steps;
+  if (o.t != AN_T_CLOSURE)
+    return 0u;
+  clo = o.v;
+  /*@ loop variant 64 - steps; */
+  for (steps = 0u; clo != 0u && steps < 64u; steps++)
+  {
+    uint32_t fidx = an_heap_word (vm, clo, AN_CLO_W_INFO) >> 16;
+    if (fidx < vm->prog->nfns && !(vm->prog->fns[fidx].kind & AN_FN_FLAG_FREE))
+      break;
+    {
+      uint32_t sb = an_heap_word (vm, clo, AN_CLO_W_SBASE);
+      if (sb + 1u > max_keep)
+        max_keep = sb + 1u;
+    }
+    clo = an_heap_word (vm, clo, AN_CLO_W_SCLO);
+  }
+  return max_keep;
+}
+
 static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
 {
   uint32_t src, i;
@@ -433,16 +476,47 @@ static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
    * needs that region (laco lets non-escaping closures read their parent's
    * locals through the static link instead of capturing them).  Keep the
    * region: the callee runs on top of it and returns straight to our
-   * caller.  When a subsequent tail call does not reference this frame,
-   * reclaim back to `dst' (fp + AN_FH) so actor loops stay O(1) stack. */
+   * caller.  When a subsequent tail call does not reference this frame or
+   * its dead OP_RET trampoline parents, unwind them so CPS loops that call
+   * helper functions stay strictly O(1) stack. */
   {
-    uint32_t dst = (vm->fp == AN_NOFP) ? 0u : (vm->fp + AN_FH);
-    if (c.t == AN_T_CLOSURE)
+    uint32_t min_keep = clo_max_sbase (vm, c);
+    bool can_unwind = true;
+    uint32_t dst;
+
+    if (c.t == AN_T_PROC && c.v < vm->prog->nfns
+        && (vm->prog->fns[c.v].kind & AN_FN_FLAG_FREE))
+      can_unwind = false;
+    /*@ loop variant argc - i; */
+    for (i = 0u; i < argc; i++)
     {
-      uint32_t sbase = an_heap_word (vm, c.v, AN_CLO_W_SBASE);
-      if (sbase >= dst && sbase < src + argc)
-        return enter (vm, c, src, argc);
+      uint32_t k = clo_max_sbase (vm, vm->stack[src + i]);
+      if (k > min_keep)
+        min_keep = k;
     }
+
+    while (can_unwind && vm->fp != AN_NOFP && is_frame (vm, vm->fp))
+    {
+      uint32_t f = vm->fp;
+      uint32_t ret_pc, pfp;
+      if (vm->stack[f].f != AN_FK_NORMAL)
+        break;
+      ret_pc = vm->stack[f].v;
+      if (!ret_is_trivial (vm->prog->ir, vm->prog->ir_len, ret_pc))
+        break;
+      pfp = vm->stack[f].x;
+      if (pfp == AN_NOFP || !is_frame (vm, pfp))
+        break;
+      if (min_keep > pfp + AN_FH)
+        break;
+      vm->fp = pfp;
+      if (vm->depth > 0u)
+        vm->depth--;
+    }
+
+    dst = (vm->fp == AN_NOFP) ? 0u : (vm->fp + AN_FH);
+    if (min_keep > dst && min_keep <= src + argc)
+      return enter (vm, c, src, argc);
 
     /* replace the current activation: move args down to dst */
     if (!an_push_root (vm, c))
@@ -1378,7 +1452,11 @@ do_call:
   {
     const an_fn *fn = &fns[b];
     if (__builtin_expect (
-          fn->opt == fn->arity && a == fn->arity && vm->sp >= (uint32_t)a, 1))
+          fn->opt == fn->arity && a == fn->arity && vm->sp >= (uint32_t)a
+            && vm->base == vm->fp + AN_FH
+            && !(vm->stack[vm->fp].f == AN_FK_NORMAL
+                 && ret_is_trivial (ir, ir_len, vm->stack[vm->fp].v)),
+          1))
     {
       uint32_t src = vm->sp - (uint32_t)a;
       if (__builtin_expect (vm->base <= src

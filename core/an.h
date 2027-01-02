@@ -399,7 +399,8 @@ enum
   AN_FN_PROC = 0,
   AN_FN_CLOSURE = 1,
   AN_FN_MAIN = 2,
-  AN_FN_GLOBAL_INIT = 3
+  AN_FN_GLOBAL_INIT = 3,
+  AN_FN_FLAG_FREE = 0x80u /* set in kind if body accesses outer frame */
 };
 
 typedef struct an_fn

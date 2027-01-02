@@ -1545,9 +1545,13 @@ static an_status emit (vctx *v)
       w = AN_IR (OP_LOCAL_SET, 0, d.a);
       break;
     case K_FREE:
+      if (v->owner[i] > 0u)
+        p->fns[v->owner[i] - 1u].kind |= (uint8_t)AN_FN_FLAG_FREE;
       w = AN_IR (OP_FREE, d.a, d.b);
       break;
     case K_FREE_SET:
+      if (v->owner[i] > 0u)
+        p->fns[v->owner[i] - 1u].kind |= (uint8_t)AN_FN_FLAG_FREE;
       w = AN_IR (OP_FREE_SET, d.a, d.b);
       break;
     case K_GLOBAL:
@@ -1578,6 +1582,8 @@ static an_status emit (vctx *v)
       }
       else if (d.kind == K_CALL_FREE)
       {
+        if (v->owner[i] > 0u)
+          p->fns[v->owner[i] - 1u].kind |= (uint8_t)AN_FN_FLAG_FREE;
         op = tail ? OP_TCALL_FREE : OP_CALL_FREE;
         b = d.b | ((uint32_t)d.a << 8);
       }
