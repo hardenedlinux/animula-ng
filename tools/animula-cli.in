@@ -24,9 +24,11 @@
 
 (use-modules (rnrs bytevectors)
              (ice-9 binary-ports)
+             (ice-9 format)
              (ice-9 match)
              (ice-9 pretty-print)
              (ice-9 rdelim)
+             (srfi srfi-1)
              (system foreign))
 
 (define MAGIC0 #xA1)
@@ -1746,6 +1748,18 @@
     (assert-eq "mqtt-publish-hdr" #x30 (bytevector-u8-ref p 0)))
   (let ((s (mqtt-make-subscribe 1 "a/b")))
     (assert-eq "mqtt-subscribe-hdr" #x82 (bytevector-u8-ref s 0)))
+  (let* ((pcs (parse-backtrace-line "(backtrace 20 79)"))
+         (dbg (list (vector "demo.scm")
+                    '((0 35 "boom" 0 3) (35 65 "mid" 0 8) (65 81 "<main>" 0 1))))
+         (bt-out (with-output-to-string
+                   (lambda () (print-symbolized-bt dbg pcs)))))
+    (assert-eq "dbg-parse-bt" '(20 79) pcs)
+    (assert-eq "dbg-resolve-boom"
+               '("boom" "demo.scm" 3 0 35)
+               (dbg-resolve-pc dbg 20))
+    (assert-eq "dbg-bt-format-hex"
+               "Backtrace:\n  #0  boom  at demo.scm:3  (pc 0x14)\n  #1  <main>  at demo.scm:1  (pc 0x4f)\n"
+               bt-out))
   (when (ble-lib-available?)
     (ensure-ble-procs))
   (format #t "[animula-cli] self-test ok (ble-ffi=~a)~%"
