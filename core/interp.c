@@ -433,29 +433,33 @@ static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
    * needs that region (laco lets non-escaping closures read their parent's
    * locals through the static link instead of capturing them).  Keep the
    * region: the callee runs on top of it and returns straight to our
-   * caller.  Stack growth is bounded by the capacity check in enter(). */
-  if (c.t == AN_T_CLOSURE)
+   * caller.  When a subsequent tail call does not reference this frame,
+   * reclaim back to `dst' (fp + AN_FH) so actor loops stay O(1) stack. */
   {
-    uint32_t sbase = an_heap_word (vm, c.v, AN_CLO_W_SBASE);
-    if (sbase >= vm->base && sbase < src + argc)
-      return enter (vm, c, src, argc);
-  }
+    uint32_t dst = (vm->fp == AN_NOFP) ? 0u : (vm->fp + AN_FH);
+    if (c.t == AN_T_CLOSURE)
+    {
+      uint32_t sbase = an_heap_word (vm, c.v, AN_CLO_W_SBASE);
+      if (sbase >= dst && sbase < src + argc)
+        return enter (vm, c, src, argc);
+    }
 
-  /* replace the current activation: move args down to base */
-  if (!an_push_root (vm, c))
-    return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
-  /*@ loop variant argc - i; */
-  for (i = 0; i < argc; i++)
-  {
-    an_obj moved = vm->stack[src + i];
-    an_gc_root_barrier (vm, moved);
-    vm->stack[vm->base + i] = moved;
-  }
-  vm->sp = vm->base + argc;
-  {
-    an_status st = enter (vm, c, vm->base, argc);
-    an_pop_roots (vm, 1);
-    return st;
+    /* replace the current activation: move args down to dst */
+    if (!an_push_root (vm, c))
+      return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
+    /*@ loop variant argc - i; */
+    for (i = 0; i < argc; i++)
+    {
+      an_obj moved = vm->stack[src + i];
+      an_gc_root_barrier (vm, moved);
+      vm->stack[dst + i] = moved;
+    }
+    vm->sp = dst + argc;
+    {
+      an_status st = enter (vm, c, dst, argc);
+      an_pop_roots (vm, 1);
+      return st;
+    }
   }
 }
 
