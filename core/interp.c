@@ -235,6 +235,7 @@ static an_status prim_value (an_vm *vm, an_obj c, const an_obj *args,
   case 46:
   case 47:
   case 48:
+  case 54:
   case 200:
   case 201:
     return vm_fail (vm, AN_E_UNSUPPORTED, "control primitive called as a value",
@@ -1116,6 +1117,8 @@ static an_status run (an_vm *vm)
   const uint32_t *pool = vm->prog->pool;
   const uint32_t ir_len = vm->prog->ir_len;
   const uint32_t pool_len = vm->prog->pool_len;
+  const an_fn *fns = vm->prog->fns;
+  const uint32_t nfns = vm->prog->nfns;
   an_status st;
   uint32_t w;
   uint8_t op;
@@ -1222,6 +1225,19 @@ fetch:
   NEXT;
 
   CASE (OP_LOCAL)
+  if (__builtin_expect (vm->clo == 0u && vm->base + (uint32_t)b < vm->sp
+                          && vm->sp < vm->stack_cap,
+                        1))
+  {
+    o = vm->stack[vm->base + (uint32_t)b];
+    if (__builtin_expect (o.t != AN_T_FRAME && o.t != AN_T_FRAME2, 1))
+    {
+      an_gc_root_barrier (vm, o);
+      vm->stack[vm->sp++] = o;
+      vm->pc++;
+      NEXT;
+    }
+  }
   CHECK (var_get (vm, 0, b, &o));
   CHECK (push (vm, o));
   vm->pc++;
@@ -1282,6 +1298,30 @@ fetch:
   goto do_call;
 
   CASE (OP_CALL_FN)
+  if (__builtin_expect (b < nfns, 1))
+  {
+    const an_fn *fn = &fns[b];
+    if (__builtin_expect (fn->opt == fn->arity && a == fn->arity
+                            && vm->depth < vm->cfg.depth_limit
+                            && vm->sp >= (uint32_t)a + AN_FH,
+                          1))
+    {
+      uint32_t f = vm->sp - (uint32_t)a - AN_FH;
+      if (__builtin_expect (is_frame (vm, f)
+                              && f + AN_FH + (uint32_t)fn->max_stack
+                                   <= vm->stack_cap,
+                            1))
+      {
+        vm->stack[f].v = vm->pc + 1u;
+        vm->depth++;
+        vm->fp = f;
+        vm->base = f + AN_FH;
+        vm->clo = 0u;
+        vm->pc = fn->entry;
+        NEXT;
+      }
+    }
+  }
   c = an_mk (AN_T_PROC, 0, b);
   goto do_call;
 
@@ -1313,6 +1353,35 @@ do_call:
   goto do_tcall;
 
   CASE (OP_TCALL_FN)
+  if (__builtin_expect (b < nfns && vm->fp != AN_NOFP, 1))
+  {
+    const an_fn *fn = &fns[b];
+    if (__builtin_expect (
+          fn->opt == fn->arity && a == fn->arity && vm->sp >= (uint32_t)a, 1))
+    {
+      uint32_t src = vm->sp - (uint32_t)a;
+      if (__builtin_expect (vm->base <= src
+                              && vm->base + (uint32_t)fn->max_stack
+                                   <= vm->stack_cap,
+                            1))
+      {
+        if (src != vm->base)
+        {
+          uint32_t i;
+          for (i = 0u; i < (uint32_t)a; i++)
+          {
+            an_obj moved = vm->stack[src + i];
+            an_gc_root_barrier (vm, moved);
+            vm->stack[vm->base + i] = moved;
+          }
+        }
+        vm->sp = vm->base + (uint32_t)a;
+        vm->clo = 0u;
+        vm->pc = fn->entry;
+        NEXT;
+      }
+    }
+  }
   c = an_mk (AN_T_PROC, 0, b);
   goto do_tcall;
 
@@ -1652,6 +1721,39 @@ do_tcall:
       vm->sp -= 2u;
       CHECK (do_raise (vm, o));
       NEXT;
+    case 195: /* vector-ref (safe fast path) */
+      if (vm->sp >= 2u && vm->stack[vm->sp - 2u].t == AN_T_VECTOR
+          && vm->stack[vm->sp - 1u].t == AN_T_INT)
+      {
+        an_obj vec = vm->stack[vm->sp - 2u];
+        int32_t idx = an_int_val (vm->stack[vm->sp - 1u]);
+        if (idx >= 0 && (uint32_t)idx < (uint32_t)vec.x)
+        {
+          an_obj res = an_heap_get (vm, vec.v, 2u * (uint32_t)idx);
+          an_gc_root_barrier (vm, res);
+          vm->stack[vm->sp - 2u] = res;
+          vm->sp--;
+          vm->pc++;
+          NEXT;
+        }
+      }
+      break;
+    case 196: /* vector-set! (safe fast path) */
+      if (vm->sp >= 3u && vm->stack[vm->sp - 3u].t == AN_T_VECTOR
+          && vm->stack[vm->sp - 2u].t == AN_T_INT)
+      {
+        an_obj vec = vm->stack[vm->sp - 3u];
+        int32_t idx = an_int_val (vm->stack[vm->sp - 2u]);
+        if (idx >= 0 && (uint32_t)idx < (uint32_t)vec.x)
+        {
+          an_heap_set (vm, vec.v, 2u * (uint32_t)idx, vm->stack[vm->sp - 1u]);
+          vm->stack[vm->sp - 3u] = an_unspec ();
+          vm->sp -= 2u;
+          vm->pc++;
+          NEXT;
+        }
+      }
+      break;
     default:
       break;
     }
@@ -1668,6 +1770,24 @@ do_tcall:
   }
 
   CASE (OP_RET)
+  if (__builtin_expect (
+        vm->sp > 0u && vm->fp != AN_NOFP && is_frame (vm, vm->fp), 1))
+  {
+    uint32_t f = vm->fp;
+    o = vm->stack[--vm->sp];
+    vm->pc = vm->stack[f].v;
+    vm->fp = vm->stack[f].x;
+    vm->base = vm->stack[f + 1u].x;
+    vm->clo = vm->stack[f + 1u].v;
+    if (__builtin_expect (vm->clo != 0u, 0))
+      an_gc_ref_barrier (vm, vm->clo);
+    vm->sp = f;
+    if (vm->depth > 0u)
+      vm->depth--;
+    an_gc_root_barrier (vm, o);
+    vm->stack[vm->sp++] = o;
+    NEXT;
+  }
   CHECK (pop (vm, &o));
   CHECK (do_return (vm, o));
   NEXT;
