@@ -755,6 +755,7 @@ static an_status append2 (an_vm *vm, an_obj a, an_obj b, an_obj *out)
     if (head.t == AN_T_NULL)
     {
       head = cell;
+      an_gc_root_barrier (vm, head);
       vm->roots[vm->nroots - 1u] = head;
     }
     else
@@ -1386,6 +1387,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
         return st;
       }
       lst = node;
+      an_gc_root_barrier (vm, lst);
       vm->roots[vm->nroots - 1u] = lst;
     }
     an_pop_roots (vm, 1);

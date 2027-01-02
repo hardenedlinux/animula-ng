@@ -44,6 +44,7 @@ static an_status push (an_vm *vm, an_obj o)
 {
   if (vm->sp >= vm->stack_cap)
     return vm_fail (vm, AN_E_STACK, "stack overflow", vm->sp);
+  an_gc_root_barrier (vm, o);
   vm->stack[vm->sp++] = o;
   return AN_OK;
 }
@@ -174,6 +175,7 @@ static an_status var_set (an_vm *vm, uint32_t up, uint32_t off, an_obj o)
   {
     if (vm->stack[idx].t == AN_T_FRAME || vm->stack[idx].t == AN_T_FRAME2)
       return vm_fail (vm, AN_E_INTERNAL, "frame slot written", off);
+    an_gc_root_barrier (vm, o);
     vm->stack[idx] = o;
   }
   return AN_OK;
@@ -203,6 +205,7 @@ static an_status do_return (an_vm *vm, an_obj r)
   vm->fp = vm->stack[f].x;
   vm->base = vm->stack[f + 1u].x;
   vm->clo = vm->stack[f + 1u].v;
+  an_gc_ref_barrier (vm, vm->clo);
   vm->sp = f;
   if (vm->depth > 0u)
     vm->depth--;
@@ -267,9 +270,11 @@ static an_status fold_rest (an_vm *vm, uint32_t base, uint32_t opt,
       an_pop_roots (vm, 1);
       return vm_fail (vm, st, "rest list", k);
     }
+    an_gc_root_barrier (vm, lst);
     vm->roots[vm->nroots - 1u] = lst;
   }
   an_pop_roots (vm, 1);
+  an_gc_root_barrier (vm, lst);
   vm->stack[base + opt] = lst;
   vm->sp = base + opt + 1u;
   return AN_OK;
@@ -336,6 +341,7 @@ static an_status enter (an_vm *vm, an_obj c, uint32_t base, uint32_t argc)
     return vm_fail (vm, AN_E_STACK, "stack capacity", base);
   vm->base = base;
   vm->clo = clo;
+  an_gc_ref_barrier (vm, clo);
   vm->pc = fn->entry;
   return AN_OK;
 }
@@ -389,7 +395,11 @@ static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
       return vm_fail (vm, AN_E_STACK, "stack overflow", vm->sp);
     /*@ loop variant i; */
     for (i = argc; i > 0u; i--)
-      vm->stack[src + AN_FH + i - 1u] = vm->stack[src + i - 1u];
+    {
+      an_obj moved = vm->stack[src + i - 1u];
+      an_gc_root_barrier (vm, moved);
+      vm->stack[src + AN_FH + i - 1u] = moved;
+    }
     vm->sp = src;
     st = push_fh (vm, AN_FK_TOP, AN_PC_HALT);
     if (st != AN_OK)
@@ -418,7 +428,11 @@ static an_status tail_call (an_vm *vm, an_obj c, uint32_t argc)
     return vm_fail (vm, AN_E_INTERNAL, "root stack full", 0);
   /*@ loop variant argc - i; */
   for (i = 0; i < argc; i++)
-    vm->stack[vm->base + i] = vm->stack[src + i];
+  {
+    an_obj moved = vm->stack[src + i];
+    an_gc_root_barrier (vm, moved);
+    vm->stack[vm->base + i] = moved;
+  }
   vm->sp = vm->base + argc;
   {
     an_status st = enter (vm, c, vm->base, argc);
@@ -476,7 +490,11 @@ static an_status iter_step (an_vm *vm)
   }
   if (rest.t != AN_T_PAIR)
     return vm_fail (vm, AN_E_TYPE, "map/for-each over an improper list", 0);
-  vm->stack[f + BF_REST] = an_cdr (vm, rest);
+  {
+    an_obj next = an_cdr (vm, rest);
+    an_gc_root_barrier (vm, next);
+    vm->stack[f + BF_REST] = next;
+  }
   return call_from_builtin (vm, vm->stack[f + BF_PROC], 1, an_car (vm, rest),
                             an_unspec ());
 }
@@ -713,11 +731,13 @@ static an_status do_raise (an_vm *vm, an_obj obj)
    * must not return (raise is not continuable) */
   vm->stack[h].f
     = (vm->stack[h].f == AN_FK_GUARD) ? AN_FK_GUARDED : AN_FK_RAISED;
+  an_gc_root_barrier (vm, obj);
   vm->stack[h + BF_RAISED] = obj;
   vm->sp = h + BF_H_SLOTS;
   vm->fp = h;
   vm->base = vm->stack[h + 1u].x;
   vm->clo = vm->stack[h + 1u].v;
+  an_gc_ref_barrier (vm, vm->clo);
   return call_from_builtin (vm, vm->stack[h + BF_HANDLER], 1, obj,
                             an_unspec ());
 }
@@ -741,6 +761,7 @@ static an_status resume (an_vm *vm)
     st = an_cons (vm, v, an_null (), &cell);
     if (st != AN_OK)
       return vm_fail (vm, st, "map", 0);
+    an_gc_root_barrier (vm, cell);
     if (vm->stack[f + BF_HEAD].t == AN_T_NULL)
       vm->stack[f + BF_HEAD] = cell;
     else
@@ -810,6 +831,7 @@ static an_status build_list (an_vm *vm, uint32_t n)
       an_pop_roots (vm, 1);
       return vm_fail (vm, st, "list literal", n);
     }
+    an_gc_root_barrier (vm, lst);
     vm->roots[vm->nroots - 1u] = lst;
   }
   an_pop_roots (vm, 1);
@@ -1062,6 +1084,7 @@ fetch:
   if (b >= vm->prog->nglobals)
     return vm_fail (vm, AN_E_INTERNAL, "global index", b);
   CHECK (pop (vm, &o));
+  an_gc_root_barrier (vm, o);
   vm->globals[b] = o;
   CHECK (push (vm, an_unspec ()));
   vm->pc++;
@@ -1608,6 +1631,7 @@ static void actor_save (an_vm *vm)
   ac->fp = vm->fp;
   ac->base = vm->base;
   ac->clo = vm->clo;
+  an_gc_ref_barrier (vm, ac->clo);
   ac->depth = vm->depth;
 }
 
@@ -1622,6 +1646,7 @@ static void actor_load (an_vm *vm, uint8_t pid)
   vm->fp = ac->fp;
   vm->base = ac->base;
   vm->clo = ac->clo;
+  an_gc_ref_barrier (vm, vm->clo);
   vm->depth = ac->depth;
   ac->state = AN_ACTOR_RUNNING;
   vm->actor_quantum = AN_ACTOR_QUANTUM;
@@ -1691,6 +1716,7 @@ static bool actor_deliver (an_vm *vm, uint32_t pid, an_obj msg)
   {
     if (ac->sp >= ac->stack_cap)
       return false;
+    an_gc_root_barrier (vm, msg);
     ac->stack[ac->sp++] = msg;
     ac->wake_ns = 0u;
     ac->state = AN_ACTOR_READY;
@@ -1698,6 +1724,7 @@ static bool actor_deliver (an_vm *vm, uint32_t pid, an_obj msg)
   }
   if (ac->mbox_count >= AN_MAILBOX_CAP)
     return false;
+  an_gc_root_barrier (vm, msg);
   ac->mbox[((uint32_t)ac->mbox_head + ac->mbox_count) % AN_MAILBOX_CAP] = msg;
   ac->mbox_count++;
   return true;
@@ -1827,6 +1854,7 @@ static an_status actor_finish_current (an_vm *vm, an_obj res)
   if (pid == 0u)
   {
     vm->main_done = true;
+    an_gc_root_barrier (vm, res);
     vm->main_result = res;
   }
   if (vm->actor_count == 0u)
@@ -2002,7 +2030,11 @@ an_status an_vm_boot (an_vm *vm)
     return vm_fail (vm, AN_E_INTERNAL, "global init left wrong depth", vm->sp);
   /*@ loop variant p->nglobals - i; */
   for (i = 0; i < p->nglobals; i++)
-    vm->globals[i] = vm->stack[i];
+  {
+    an_obj gval = vm->stack[i];
+    an_gc_root_barrier (vm, gval);
+    vm->globals[i] = gval;
+  }
   vm->booted = true;
   vm->status = AN_OK;
   return AN_OK;

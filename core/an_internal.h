@@ -52,6 +52,43 @@ an_status an_display (an_vm *vm, an_obj o);
 void an_obg_shade_roots_bench (an_vm *vm, bool major);
 void an_obg_reset_colors_bench (an_vm *vm);
 bool an_obg_is_live_ref_bench (const an_vm *vm, uint32_t ref);
+/* Root write barriers for incremental root scanning (Step C). */
+void an_obg_root_barrier_slow (an_vm *vm, an_obj o);
+void an_obg_ref_barrier_slow (an_vm *vm, uint32_t ref);
+#if !defined(AN_GC_OBG_NO_ROOT_BARRIER)
+static inline void an_gc_root_barrier (an_vm *vm, an_obj o)
+{
+  if (__builtin_expect (vm->gc_phase == 1u, 0))
+    an_obg_root_barrier_slow (vm, o);
+}
+static inline void an_gc_ref_barrier (an_vm *vm, uint32_t ref)
+{
+  if (__builtin_expect (vm->gc_phase == 1u, 0) && ref != 0u)
+    an_obg_ref_barrier_slow (vm, ref);
+}
+#else
+static inline void an_gc_root_barrier (an_vm *vm, an_obj o)
+{
+  (void)vm;
+  (void)o;
+}
+static inline void an_gc_ref_barrier (an_vm *vm, uint32_t ref)
+{
+  (void)vm;
+  (void)ref;
+}
+#endif
+#else
+static inline void an_gc_root_barrier (an_vm *vm, an_obj o)
+{
+  (void)vm;
+  (void)o;
+}
+static inline void an_gc_ref_barrier (an_vm *vm, uint32_t ref)
+{
+  (void)vm;
+  (void)ref;
+}
 #endif
 
 #endif

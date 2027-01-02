@@ -60,6 +60,9 @@ static int g_hunt_hits = 0;
 #define GEN_1_T 1u
 #define GEN_2_T 2u
 #define GEN_PERM_T 3u
+#define COL_WHITE_T 0u
+#define COL_GRAY_T 1u
+#define COL_BLACK_T 2u
 
 #define CLS_WORDS_T(c) (4u << (c))
 
@@ -1466,9 +1469,11 @@ static void test_hunt_hard_rt_33pct_ring (void)
     an_heap_set (&vm, p, 2u, an_null ());
     an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
     tail = p;
+    an_gc_root_barrier (&vm, an_mk (AN_T_PAIR, 0u, tail));
     globals[1] = an_mk (AN_T_PAIR, 0u, tail);
     next_head = an_heap_get (&vm, head, 2u);
     head = next_head.v;
+    an_gc_root_barrier (&vm, next_head);
     globals[0] = next_head;
   }
 
@@ -1508,6 +1513,409 @@ static void test_hunt_hard_rt_33pct_ring (void)
   free (vm.heap);
 }
 
+/* ---------------------------------------------------------------- */
+/* Hunt 8: Step C slot moved across root_slot (both directions)      */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_cursor_moves (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[64], globals[16];
+  init_vm (&vm, &prog, stack, 64u, globals, 16u, 49152u, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  uint32_t a = mk_pair (&vm, an_int (0x1111), an_null ());
+  uint32_t b = mk_pair (&vm, an_int (0x2222), an_null ());
+  stack[4] = an_mk (AN_T_PAIR, 0u, a);
+  stack[30] = an_mk (AN_T_PAIR, 0u, b);
+  vm.sp = 32u;
+
+  /* Start incremental Major GC and step into AN_RS_STACK around slot 8..16. */
+  vm.gc_phase = 1u;
+  vm.gc_major = true;
+  vm.root_phase = 1u; /* AN_RS_GLOBALS */
+  vm.root_actor = 0u;
+  vm.root_slot = 0u;
+  an_gc_step (&vm, 2u); /* finish 16 globals */
+  an_gc_step (&vm, 2u); /* scan stack[0..7] */
+  an_gc_step (&vm, 2u); /* scan stack[8..15] */
+  CHECK (vm.root_phase == 2u && vm.root_slot >= 8u && vm.root_slot <= 24u,
+         "hunt8: paused mid-stack root scan");
+
+  /* Move WHITE b from unscanned slot 30 -> scanned slot 2 via barrier,
+   * and clear slot 30. */
+  an_obg_root_barrier_slow (&vm, stack[30]);
+  stack[2] = stack[30];
+  stack[30] = an_null ();
+
+  /* Move a from scanned slot 4 -> unscanned slot 31 via barrier, clear 4. */
+  an_obg_root_barrier_slow (&vm, stack[4]);
+  stack[31] = stack[4];
+  stack[4] = an_null ();
+
+  uint32_t guard = 0u;
+  while (vm.gc_phase != 0u && guard < 4000u)
+  {
+    an_gc_step (&vm, 2u);
+    guard++;
+  }
+  CHECK (vm.gc_phase == 0u, "hunt8: completed cycle");
+  CHECK (H_GEN (vm.heap[a]) != GEN_FREE_T
+           && an_int_val (an_heap_get (&vm, a, 0u)) == 0x1111,
+         "hunt8: scanned->unscanned survived");
+  CHECK (H_GEN (vm.heap[b]) != GEN_FREE_T
+           && an_int_val (an_heap_get (&vm, b, 0u)) == 0x2222,
+         "hunt8: unscanned->scanned survived");
+  verify_heap_invariants (&vm, "hunt8 final");
+  free (vm.heap);
+}
+
+/* ---------------------------------------------------------------- */
+/* Hunt 9: Step C actor switch mid-container & DEAD actor stale clo  */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_actor_switch_and_respawn (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj s0[128], s1[128], globals[16];
+  init_vm (&vm, &prog, s0, 128u, globals, 16u, 49152u, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  vm.actor_count = 2u;
+  vm.cur_actor = 0u;
+  vm.actors[0].state = AN_ACTOR_RUNNING;
+  vm.actors[0].stack = s0;
+  vm.actors[0].stack_cap = 128u;
+  vm.actors[0].sp = 64u;
+  vm.actors[1].state = AN_ACTOR_READY;
+  vm.actors[1].stack = s1;
+  vm.actors[1].stack_cap = 128u;
+  vm.actors[1].sp = 64u;
+
+  for (uint32_t i = 0u; i < 64u; i++)
+  {
+    uint32_t p0 = mk_pair (&vm, an_int (1000 + (int32_t)i), an_null ());
+    uint32_t p1 = mk_pair (&vm, an_int (2000 + (int32_t)i), an_null ());
+    s0[i] = an_mk (AN_T_PAIR, 0u, p0);
+    s1[i] = an_mk (AN_T_PAIR, 0u, p1);
+  }
+  /* Populate a DEAD actor with a stale clo pointing inside a live object's
+   * payload word to prove DEAD actors are never scanned. */
+  uint32_t victim_vec = mk_vec (&vm, 8u);
+  globals[0] = an_mk (AN_T_VECTOR, 0u, victim_vec);
+  an_heap_set_word (&vm, victim_vec, 2u, 0x12345678u);
+  vm.actors[2].state = AN_ACTOR_DEAD;
+  vm.actors[2].clo = victim_vec + 3u;
+
+  vm.sp = 64u;
+  vm.gc_phase = 1u;
+  vm.gc_major = true;
+  vm.root_phase = 1u; /* AN_RS_GLOBALS */
+  vm.root_actor = 0u;
+  vm.root_slot = 0u;
+
+  /* Advance through globals and part of actor 0, then context switch to 1. */
+  while (vm.root_phase < 3u || vm.root_slot == 0u)
+    an_gc_step (&vm, 2u);
+  CHECK (vm.root_phase == 3u && vm.root_actor == 0u && vm.root_slot > 0u,
+         "hunt9: paused mid-actor 0");
+  vm.actors[0].sp = vm.sp;
+  vm.actors[0].state = AN_ACTOR_READY;
+  vm.cur_actor = 1u;
+  vm.stack = s1;
+  vm.stack_cap = 128u;
+  vm.sp = vm.actors[1].sp;
+  vm.actors[1].state = AN_ACTOR_RUNNING;
+
+  /* Finish cycle while actor 1 is active. */
+  uint32_t guard = 0u;
+  while (vm.gc_phase != 0u && guard < 4000u)
+  {
+    an_gc_step (&vm, 2u);
+    guard++;
+  }
+  CHECK (vm.gc_phase == 0u, "hunt9: completed cycle after switch");
+  CHECK (an_heap_word (&vm, victim_vec, 2u) == 0x12345678u,
+         "hunt9: DEAD actor stale clo did not corrupt payload");
+  for (uint32_t i = 0u; i < 64u; i++)
+  {
+    CHECK (H_GEN (vm.heap[s0[i].v]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, s0[i].v, 0u))
+                  == 1000 + (int32_t)i,
+           "hunt9: actor 0 slot survived switch");
+    CHECK (H_GEN (vm.heap[s1[i].v]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, s1[i].v, 0u))
+                  == 2000 + (int32_t)i,
+           "hunt9: actor 1 slot survived switch");
+  }
+
+  /* Now test actor exit + respawn right at root_actor. */
+  vm.actors[2].state = AN_ACTOR_DEAD;
+  vm.actors[2].clo = victim_vec + 3u;
+  vm.gc_phase = 1u;
+  vm.gc_major = true;
+  vm.root_phase = 1u; /* AN_RS_GLOBALS */
+  vm.root_actor = 0u;
+  vm.root_slot = 0u;
+  while (vm.root_phase < 3u || vm.root_actor < 2u)
+    an_gc_step (&vm, 2u);
+  /* Respawn actor 2 cleanly with fresh stack object pushed via barrier. */
+  uint32_t fresh = mk_pair (&vm, an_int (0x55AA), an_null ());
+  vm.actors[2].state = AN_ACTOR_READY;
+  vm.actors[2].stack = s0; /* reuse buffer for test */
+  vm.actors[2].stack_cap = 16u;
+  vm.actors[2].sp = 1u;
+  vm.actors[2].clo = 0u;
+  an_obg_root_barrier_slow (&vm, an_mk (AN_T_PAIR, 0u, fresh));
+  s0[0] = an_mk (AN_T_PAIR, 0u, fresh);
+  guard = 0u;
+  while (vm.gc_phase != 0u && guard < 4000u)
+  {
+    an_gc_step (&vm, 2u);
+    guard++;
+  }
+  CHECK (H_GEN (vm.heap[fresh]) != GEN_FREE_T
+           && an_int_val (an_heap_get (&vm, fresh, 0u)) == 0x55AA,
+         "hunt9: respawned actor object survived");
+  verify_heap_invariants (&vm, "hunt9 final");
+  free (vm.heap);
+}
+
+/* ---------------------------------------------------------------- */
+/* Hunt 10: Step C mailbox wrap during MARK                          */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_mbox_wrap (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[16], globals[8];
+  init_vm (&vm, &prog, stack, 16u, globals, 8u, 49152u, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  vm.actor_count = 1u;
+  vm.cur_actor = 0u;
+  vm.actors[0].state = AN_ACTOR_RUNNING;
+  vm.actors[0].stack = stack;
+  vm.actors[0].stack_cap = 16u;
+  vm.actors[0].mbox_head = 6u;
+  vm.actors[0].mbox_count = 0u;
+
+  uint32_t msgs[6];
+  for (uint32_t i = 0u; i < 5u; i++)
+  {
+    msgs[i] = mk_pair (&vm, an_int (3000 + (int32_t)i), an_null ());
+    vm.actors[0].mbox[(6u + i) % AN_MAILBOX_CAP]
+      = an_mk (AN_T_PAIR, 0u, msgs[i]);
+    vm.actors[0].mbox_count++;
+  }
+
+  vm.gc_phase = 1u;
+  vm.gc_major = true;
+  vm.root_phase = 4u; /* AN_RS_MBOX */
+  vm.root_actor = 0u;
+  vm.root_slot = 0u;
+
+  /* Enqueue one more wrapped message with barrier during MARK. */
+  msgs[5] = mk_pair (&vm, an_int (3005), an_null ());
+  an_obg_root_barrier_slow (&vm, an_mk (AN_T_PAIR, 0u, msgs[5]));
+  vm.actors[0].mbox[(6u + 5u) % AN_MAILBOX_CAP]
+    = an_mk (AN_T_PAIR, 0u, msgs[5]);
+  vm.actors[0].mbox_count++;
+
+  uint32_t guard = 0u;
+  while (vm.gc_phase != 0u && guard < 4000u)
+  {
+    an_gc_step (&vm, 2u);
+    guard++;
+  }
+  CHECK (vm.gc_phase == 0u, "hunt10: completed cycle with wrapped mbox");
+  for (uint32_t i = 0u; i < 6u; i++)
+  {
+    CHECK (H_GEN (vm.heap[msgs[i]]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, msgs[i], 0u))
+                  == 3000 + (int32_t)i,
+           "hunt10: wrapped mailbox message survived");
+  }
+  verify_heap_invariants (&vm, "hunt10 final");
+  free (vm.heap);
+}
+
+/* ---------------------------------------------------------------- */
+/* Hunt 11: Review 3.4 ROOT_FINAL once-bound with fixed-root barrier */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_root_final_once (void)
+{
+  an_vm vm;
+  an_prog prog;
+  an_obj stack[16], globals[8];
+  init_vm (&vm, &prog, stack, 16u, globals, 8u, 49152u, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  uint32_t x = mk_pair (&vm, an_int (0xBEEF), an_null ());
+  uint32_t p = mk_pair (&vm, an_mk (AN_T_PAIR, 0u, x), an_null ());
+  CHECK (an_push_root (&vm, an_mk (AN_T_PAIR, 0u, p)), "hunt11: push P");
+
+  /* Advance to ROOT_FINAL with P still WHITE in vm->roots[0]. */
+  vm.gc_phase = 1u;
+  vm.gc_major = true;
+  vm.root_phase = 6u; /* AN_RS_DONE */
+  vm.mark_sp = 0u;
+  vm.scan_obj = 0u;
+  vm.rescan_cur = 0u;
+  vm.mark_overflow = false;
+
+  /* 1st ROOT_FINAL tick: shades P to GRAY and pauses (mark_sp == 1). */
+  an_gc_step (&vm, 2u);
+  CHECK (vm.gc_phase == 1u && vm.mark_sp == 1u,
+         "hunt11: ROOT_FINAL shaded P and stayed in MARK");
+
+  /* Mutator loads X from GRAY P into fixed root vm->roots[0] with barrier
+   * and clears P's field (the exact Review 3.4 counterexample trace). */
+  an_obj x_obj = an_heap_get (&vm, p, 0u);
+  an_obg_root_barrier_slow (&vm, x_obj);
+  vm.roots[0] = x_obj;
+  an_heap_set (&vm, p, 0u, an_null ());
+  CHECK (H_COL (vm.heap[x]) == COL_GRAY_T,
+         "hunt11: fixed-root barrier shaded X immediately");
+
+  /* Drain P and X. */
+  an_gc_step (&vm, 2u);
+  an_gc_step (&vm, 2u);
+  CHECK (vm.mark_sp == 0u, "hunt11: mark stack drained");
+
+  /* Next ROOT_FINAL tick MUST enter SWEEP immediately (zero extra re-mark). */
+  an_gc_step (&vm, 2u);
+  CHECK (vm.gc_phase == 2u,
+         "hunt11: ROOT_FINAL entered SWEEP without repeating");
+
+  while (vm.gc_phase != 0u)
+    an_gc_step (&vm, 8u);
+  CHECK (H_GEN (vm.heap[x]) != GEN_FREE_T
+           && an_int_val (an_heap_get (&vm, x, 0u)) == 0xBEEF,
+         "hunt11: X survived cycle");
+  an_pop_roots (&vm, 1u);
+  verify_heap_invariants (&vm, "hunt11 final");
+  free (vm.heap);
+}
+
+/* ---------------------------------------------------------------- */
+/* Hunt 12: 8 actors (1,248 roots) + 33% live pair ring, 200k allocs */
+/* ---------------------------------------------------------------- */
+static void test_hunt_step_c_8act_33pct_hard_rt (void)
+{
+  const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
+  const uint32_t ring_len = 811u;     /* 811 * 5 = 4055 words = 33.0% live */
+  const uint32_t n_allocs = 200000u;
+  an_vm vm;
+  an_prog prog;
+  an_obj main_stk[256], act_stk[AN_MAX_ACTORS * AN_ACTOR_STACK], globals[16];
+  uint32_t root_pairs[256];
+  uint32_t head = 0u, tail = 0u, i, a, m;
+
+  init_vm (&vm, &prog, main_stk, 256u, globals, 16u, heap_bytes, 0u);
+  an_gc_set_hard_rt (&vm, true, 35u);
+
+  for (i = 0u; i < 256u; i++)
+  {
+    root_pairs[i] = mk_pair (&vm, an_int ((int32_t)(500000u + i)), an_null ());
+    main_stk[i] = an_mk (AN_T_PAIR, 0u, root_pairs[i]);
+  }
+  vm.sp = 256u;
+  for (i = 0u; i < 16u; i++)
+    globals[i] = main_stk[i];
+  vm.cur_actor = 0u;
+  vm.actor_count = (uint8_t)AN_MAX_ACTORS;
+  for (a = 0u; a < AN_MAX_ACTORS; a++)
+  {
+    an_actor *ac = &vm.actors[a];
+    ac->state = (a == 0u) ? AN_ACTOR_RUNNING : AN_ACTOR_READY;
+    ac->stack = (a == 0u) ? main_stk : &act_stk[a * AN_ACTOR_STACK];
+    ac->stack_cap = (a == 0u) ? 256u : AN_ACTOR_STACK;
+    ac->sp = (a == 0u) ? 256u : AN_ACTOR_STACK;
+    ac->clo = root_pairs[a];
+    ac->mbox_head = 0u;
+    ac->mbox_count = (uint8_t)AN_MAILBOX_CAP;
+    if (a != 0u)
+      for (i = 0u; i < AN_ACTOR_STACK; i++)
+        ac->stack[i] = main_stk[(a * 17u + i) & 255u];
+    for (m = 0u; m < AN_MAILBOX_CAP; m++)
+      ac->mbox[m] = main_stk[(a * 8u + m) & 255u];
+  }
+
+  /* Add live pairs on top of the 256 root pairs? Keep total live at ~33%
+   * (811 pairs = 555 ring pairs + 256 root pairs = 811 pairs total). */
+  const uint32_t ring_only = ring_len - 256u;
+  for (i = 0u; i < ring_only; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    CHECK (p != 0u, "hunt12: initial ring alloc");
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)i));
+    an_heap_set (&vm, p, 2u, an_null ());
+    if (head == 0u)
+    {
+      head = p;
+      tail = p;
+      globals[0] = an_mk (AN_T_PAIR, 0u, head);
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+    else
+    {
+      an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+      tail = p;
+      globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+  }
+  vm.peak_live_words = vm.live_words;
+  vm.gc_finish_count = 0u;
+  vm.gc_rebalance_count = 0u;
+  vm.gc_mark_ovf_count = 0u;
+
+  for (i = 0u; i < n_allocs; i++)
+  {
+    uint32_t p = an_alloc (&vm, AN_HK_PAIR, 4u);
+    an_obj next_head;
+    if (p == 0u)
+    {
+      CHECK (false, "hunt12: OOM during 200k 8-actor ring");
+      break;
+    }
+    an_heap_set (&vm, p, 0u, an_int ((int32_t)(ring_only + i)));
+    an_heap_set (&vm, p, 2u, an_null ());
+    an_heap_set (&vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+    tail = p;
+    an_obg_root_barrier_slow (&vm, an_mk (AN_T_PAIR, 0u, tail));
+    globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    next_head = an_heap_get (&vm, head, 2u);
+    head = next_head.v;
+    an_obg_root_barrier_slow (&vm, next_head);
+    globals[0] = next_head;
+  }
+
+  printf (
+    "[gc-obg-hunt] hunt12: 8act-33pct peak=%u/%u (%u%%) maj=%u min=%u fin=%u "
+    "reb=%u ovf=%u\n",
+    (unsigned int)vm.peak_live_words, (unsigned int)vm.long_end,
+    (unsigned int)((vm.peak_live_words * 100u) / vm.long_end),
+    (unsigned int)vm.gc_major_count, (unsigned int)vm.gc_minor_count,
+    (unsigned int)vm.gc_finish_count, (unsigned int)vm.gc_rebalance_count,
+    (unsigned int)vm.gc_mark_ovf_count);
+  CHECK (vm.gc_finish_count == 0u,
+         "hunt12: zero gc_finish fallbacks with 8 actors at 33% live");
+  CHECK (vm.gc_rebalance_count == 0u,
+         "hunt12: zero rebalance fallbacks with 8 actors at 33% live");
+  CHECK (vm.gc_mark_ovf_count == 0u,
+         "hunt12: zero mark stack overflows with mark_sp>=64 drain rule");
+  CHECK (vm.gc_minor_count == 0u, "hunt12: Major-only");
+  CHECK (vm.gc_major_count > 100u, "hunt12: >100 major cycles completed");
+  for (i = 0u; i < 256u; i++)
+    CHECK (H_GEN (vm.heap[root_pairs[i]]) != GEN_FREE_T
+             && an_int_val (an_heap_get (&vm, root_pairs[i], 0u))
+                  == (int32_t)(500000u + i),
+           "hunt12: root pair intact");
+  verify_heap_invariants (&vm, "hunt12 final");
+  free (vm.heap);
+}
+
 int main (void)
 {
   test_hunt_promote_idle_uaf ();
@@ -1517,6 +1925,11 @@ int main (void)
   test_hunt_random_oracle_fuzz ();
   test_hunt_half_scanned_vector ();
   test_hunt_hard_rt_33pct_ring ();
+  test_hunt_step_c_cursor_moves ();
+  test_hunt_step_c_actor_switch_and_respawn ();
+  test_hunt_step_c_mbox_wrap ();
+  test_hunt_step_c_root_final_once ();
+  test_hunt_step_c_8act_33pct_hard_rt ();
   printf ("[gc-obg-hunt] checks=%d fail=%d hunt_hits=%d\n", g_checks, g_fail,
           g_hunt_hits);
   return (g_fail != 0) ? 1 : 0;

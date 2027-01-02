@@ -63,6 +63,15 @@
 #define AN_GC_MARK 1u
 #define AN_GC_SWEEP 2u
 
+/* Incremental root scan sub-phases inside AN_GC_MARK (Step C). */
+#define AN_RS_IDLE 0u
+#define AN_RS_GLOBALS 1u
+#define AN_RS_STACK 2u
+#define AN_RS_ACTORS 3u
+#define AN_RS_MBOX 4u
+#define AN_RS_PERM 5u
+#define AN_RS_DONE 6u
+
 /* Hard real-time mode (f_max = 33%, S_max = 4 words): Major-only cycles,
  * trigger just above f_max, fixed 8-word mark and 8-block sweep budgets. */
 #define AN_GC_RT_MARK_WORDS 8u
@@ -203,6 +212,9 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->rem_count = 0u;
   vm->rem_overflow = false;
   vm->gc_phase = AN_GC_IDLE;
+  vm->root_phase = AN_RS_IDLE;
+  vm->root_actor = 0u;
+  vm->root_slot = 0u;
   vm->gc_major = false;
   vm->gc_hard_rt = false;
   vm->sweep_cur = 1u;
@@ -218,6 +230,8 @@ an_status an_heap_init_ex (an_vm *vm, uint32_t long_bytes,
   vm->gc_major_count = 0u;
   vm->gc_finish_count = 0u;
   vm->gc_rebalance_count = 0u;
+  vm->gc_mark_ovf_count = 0u;
+  vm->peak_live_words = 0u;
   vm->alloc_cache_hits = 0u;
   vm->alloc_heap_carves = 0u;
   vm->alloc_scratch_hits = 0u;
@@ -399,6 +413,7 @@ bool an_push_root (an_vm *vm, an_obj o)
 {
   if (vm->nroots >= AN_TMP_ROOTS)
     return false;
+  an_gc_root_barrier (vm, o);
   vm->roots[vm->nroots++] = o;
   return true;
 }
@@ -448,7 +463,11 @@ static void shade_ref (an_vm *vm, uint32_t ref)
   if (vm->mark_sp < AN_MARK_STACK)
     vm->mark_stack[vm->mark_sp++] = ref;
   else
+  {
+    if (!vm->mark_overflow)
+      vm->gc_mark_ovf_count++;
     vm->mark_overflow = true;
+  }
 }
 
 static void obg_barrier_edge (an_vm *vm, uint32_t parent, uint32_t child)
@@ -554,6 +573,8 @@ static AN_OBG_HOT void shade_range (an_vm *vm, const uint32_t *p, uint32_t n)
       shade_words_minor (heap, lim, mstk, &msp, &ovf, p[i << 1],
                          p[(i << 1) + 1u]);
   }
+  if (!vm->mark_overflow && ovf)
+    vm->gc_mark_ovf_count++;
   vm->mark_sp = msp;
   vm->mark_overflow = ovf;
 }
@@ -579,8 +600,24 @@ static AN_OBG_HOT void shade_objs (an_vm *vm, const an_obj *objs, uint32_t n)
     for (i = 0u; i < n; i++)
       shade_words_minor (heap, lim, mstk, &msp, &ovf, objs[i].t, objs[i].v);
   }
+  if (!vm->mark_overflow && ovf)
+    vm->gc_mark_ovf_count++;
   vm->mark_sp = msp;
   vm->mark_overflow = ovf;
+}
+
+void an_obg_root_barrier_slow (an_vm *vm, an_obj o)
+{
+  if (vm->gc_phase != AN_GC_MARK || vm->heap == NULL)
+    return;
+  shade_objs (vm, &o, 1u);
+}
+
+void an_obg_ref_barrier_slow (an_vm *vm, uint32_t ref)
+{
+  if (vm->gc_phase != AN_GC_MARK || vm->heap == NULL || ref == 0u)
+    return;
+  shade_ref (vm, ref);
 }
 
 static AN_OBG_HOT uint32_t scan_children_step (an_vm *vm, uint32_t ref,
@@ -915,6 +952,251 @@ static void shade_rem_set (an_vm *vm)
   }
 }
 
+static void shade_fixed_roots (an_vm *vm)
+{
+  if (vm->nroots > 0u)
+  {
+    uint32_t nr = (vm->nroots < AN_TMP_ROOTS) ? vm->nroots : AN_TMP_ROOTS;
+    shade_objs (vm, vm->roots, nr);
+  }
+  if (vm->clo != 0u)
+    shade_ref (vm, vm->clo);
+  if (!vm->gc_hard_rt && vm->promote_root != 0u && vm->gc_phase == AN_GC_MARK)
+  {
+    uint32_t pq[AN_SCRATCH_PROMOTE_CAP];
+    an_memset (pq, 0, sizeof (pq));
+    shade_scratch_long_refs (vm, vm->promote_root, pq);
+  }
+#if !defined(AN_KERNEL)
+  if (vm->main_done)
+    shade_objs (vm, &vm->main_result, 1u);
+  {
+    uint32_t a;
+    for (a = 0u; a < AN_MAX_ACTORS; a++)
+    {
+      const an_actor *ac = &vm->actors[a];
+      if (ac->state == AN_ACTOR_DEAD || a == (uint32_t)vm->cur_actor)
+        continue;
+      if (ac->clo != 0u)
+        shade_ref (vm, ac->clo);
+    }
+  }
+#endif
+}
+
+static AN_OBG_HOT void gc_root_scan_step (an_vm *vm, uint32_t slot_budget)
+{
+  uint32_t used = 0u;
+  if (slot_budget == 0u)
+    return;
+
+  while (used < slot_budget && vm->root_phase < AN_RS_DONE)
+  {
+    switch (vm->root_phase)
+    {
+    case AN_RS_GLOBALS:
+    {
+      uint32_t lim
+        = (vm->globals != NULL && vm->prog != NULL) ? vm->prog->nglobals : 0u;
+      if (vm->root_slot < lim)
+      {
+        uint32_t take = lim - vm->root_slot;
+        if (take > slot_budget - used)
+          take = slot_budget - used;
+        shade_objs (vm, &vm->globals[vm->root_slot], take);
+        vm->root_slot += take;
+        used += take;
+      }
+      if (vm->root_slot >= lim)
+      {
+        vm->root_slot = 0u;
+        vm->root_actor = 0u;
+#if !defined(AN_KERNEL)
+        vm->root_phase = (vm->actor_count > 0u) ? AN_RS_ACTORS : AN_RS_STACK;
+#else
+        vm->root_phase = AN_RS_STACK;
+#endif
+      }
+      break;
+    }
+    case AN_RS_STACK:
+    {
+      uint32_t lim = (vm->stack != NULL)
+                       ? ((vm->sp < vm->stack_cap) ? vm->sp : vm->stack_cap)
+                       : 0u;
+      if (vm->root_slot < lim)
+      {
+        uint32_t take = lim - vm->root_slot;
+        if (take > slot_budget - used)
+          take = slot_budget - used;
+        shade_objs (vm, &vm->stack[vm->root_slot], take);
+        vm->root_slot += take;
+        used += take;
+      }
+      if (vm->root_slot >= lim)
+      {
+        vm->root_slot = (vm->gc_major && vm->perm_count > 0u) ? 1u : 0u;
+        vm->root_phase
+          = (vm->gc_major && vm->perm_count > 0u) ? AN_RS_PERM : AN_RS_DONE;
+      }
+      break;
+    }
+#if !defined(AN_KERNEL)
+    case AN_RS_ACTORS:
+    {
+      if (vm->root_actor >= AN_MAX_ACTORS)
+      {
+        vm->root_actor = 0u;
+        vm->root_slot = 0u;
+        vm->root_phase = AN_RS_MBOX;
+        break;
+      }
+      {
+        uint32_t a = vm->root_actor;
+        const an_actor *ac = &vm->actors[a];
+        const an_obj *stk;
+        uint32_t lim;
+        if (ac->state == AN_ACTOR_DEAD)
+        {
+          vm->root_actor++;
+          vm->root_slot = 0u;
+          break;
+        }
+        if (a == (uint32_t)vm->cur_actor)
+        {
+          stk = vm->stack;
+          lim = (stk != NULL)
+                  ? ((vm->sp < vm->stack_cap) ? vm->sp : vm->stack_cap)
+                  : 0u;
+        }
+        else
+        {
+          stk = ac->stack;
+          lim = (stk != NULL)
+                  ? ((ac->sp < ac->stack_cap) ? ac->sp : ac->stack_cap)
+                  : 0u;
+        }
+        if (vm->root_slot < lim)
+        {
+          uint32_t take = lim - vm->root_slot;
+          if (take > slot_budget - used)
+            take = slot_budget - used;
+          shade_objs (vm, &stk[vm->root_slot], take);
+          vm->root_slot += take;
+          used += take;
+        }
+        if (vm->root_slot >= lim)
+        {
+          vm->root_actor++;
+          vm->root_slot = 0u;
+          if (vm->root_actor >= AN_MAX_ACTORS)
+          {
+            vm->root_actor = 0u;
+            vm->root_phase = AN_RS_MBOX;
+          }
+        }
+      }
+      break;
+    }
+    case AN_RS_MBOX:
+    {
+      if (vm->root_actor >= AN_MAX_ACTORS)
+      {
+        vm->root_slot = (vm->gc_major && vm->perm_count > 0u) ? 1u : 0u;
+        vm->root_phase
+          = (vm->gc_major && vm->perm_count > 0u) ? AN_RS_PERM : AN_RS_DONE;
+        break;
+      }
+      {
+        const an_actor *ac = &vm->actors[vm->root_actor];
+        if (ac->state == AN_ACTOR_DEAD || ac->mbox_count == 0u)
+        {
+          vm->root_actor++;
+          break;
+        }
+        {
+          uint32_t mc = (ac->mbox_count < AN_MAILBOX_CAP) ? ac->mbox_count
+                                                          : AN_MAILBOX_CAP;
+          if (used > 0u && used + mc > slot_budget)
+            return;
+          {
+            uint32_t head = (uint32_t)ac->mbox_head % AN_MAILBOX_CAP;
+            uint32_t first = AN_MAILBOX_CAP - head;
+            if (first >= mc)
+            {
+              shade_objs (vm, &ac->mbox[head], mc);
+            }
+            else
+            {
+              shade_objs (vm, &ac->mbox[head], first);
+              shade_objs (vm, &ac->mbox[0], mc - first);
+            }
+          }
+          used += mc;
+          vm->root_actor++;
+          if (vm->root_actor >= AN_MAX_ACTORS)
+          {
+            vm->root_slot = (vm->gc_major && vm->perm_count > 0u) ? 1u : 0u;
+            vm->root_phase
+              = (vm->gc_major && vm->perm_count > 0u) ? AN_RS_PERM : AN_RS_DONE;
+          }
+        }
+      }
+      break;
+    }
+#endif
+    case AN_RS_PERM:
+    {
+      uint32_t lim
+        = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+      uint32_t r = (vm->root_slot >= 1u) ? vm->root_slot : 1u;
+      if (!vm->gc_major || vm->perm_count == 0u || r >= lim)
+      {
+        vm->root_phase = AN_RS_DONE;
+        vm->root_slot = 0u;
+        break;
+      }
+      while (r < lim && used < slot_budget)
+      {
+        uint32_t h = vm->heap[r];
+        uint32_t sz = HDR_SIZE (h);
+        uint32_t next = (sz < lim - r) ? (r + sz + 1u) : lim;
+        if (HDR_GEN (h) == AN_GEN_PERM)
+        {
+          uint32_t cur = 0u;
+          bool done = false;
+          used += scan_children_step (vm, r, &cur, slot_budget - used, &done);
+          if (!done)
+          {
+            vm->scan_obj = r;
+            vm->scan_cur = cur;
+            vm->scan_is_rem = false;
+            vm->root_slot = next;
+            return;
+          }
+        }
+        else
+        {
+          used += 1u;
+        }
+        r = next;
+      }
+      vm->root_slot = r;
+      if (r >= lim)
+      {
+        vm->root_phase = AN_RS_DONE;
+        vm->root_slot = 0u;
+      }
+      break;
+    }
+    default:
+      vm->root_phase = AN_RS_DONE;
+      vm->root_slot = 0u;
+      break;
+    }
+  }
+}
+
 static void gc_start (an_vm *vm, bool major)
 {
   if (vm->gc_hard_rt || vm->rem_overflow
@@ -922,6 +1204,9 @@ static void gc_start (an_vm *vm, bool major)
     major = true;
   vm->gc_major = major;
   vm->gc_phase = AN_GC_MARK;
+  vm->root_phase = AN_RS_GLOBALS;
+  vm->root_actor = 0u;
+  vm->root_slot = 0u;
   vm->mark_sp = 0u;
   vm->mark_overflow = false;
   vm->rescan_cur = 0u;
@@ -933,12 +1218,10 @@ static void gc_start (an_vm *vm, bool major)
   vm->sweep_cur = 1u;
   vm->alloc_since_gc = 0u;
 
-  shade_roots (vm);
   if (!major)
   {
     vm->rem_scan_end
       = (vm->rem_count <= AN_GC_REM_CAP) ? vm->rem_count : AN_GC_REM_CAP;
-    (void)shade_rem_set_step (vm, AN_GC_STEP_WORK << 2);
   }
   else
   {
@@ -1066,9 +1349,101 @@ static void drain_mark_all (an_vm *vm)
   }
 }
 
+#if !defined(NDEBUG) && !defined(AN_KERNEL) && !defined(__ZEPHYR__)
+#include <stdio.h>
+#include <stdlib.h>
+static void check_root_not_white (const an_vm *vm, an_obj o, const char *where,
+                                  uint32_t idx)
+{
+  uint32_t h, gen, col;
+  if (!is_ref_obj (o) || o.v >= vm->long_end || !valid_ref (vm, o.v))
+    return;
+  h = vm->heap[o.v];
+  gen = HDR_GEN (h);
+  col = HDR_COLOR (h);
+  if (gen == AN_GEN_FREE)
+    return;
+  if (col == AN_COL_WHITE && (vm->gc_major || gen == AN_GEN1))
+  {
+    fprintf (stderr,
+             "OBG INVARIANT VIOLATION at begin_sweep: %s[%u] -> ref=%u "
+             "(gen=%u col=%u major=%u)\n",
+             where, (unsigned int)idx, (unsigned int)o.v, (unsigned int)gen,
+             (unsigned int)col, (unsigned int)vm->gc_major);
+    abort ();
+  }
+}
+static void check_ref_not_white (const an_vm *vm, uint32_t ref,
+                                 const char *where, uint32_t idx)
+{
+  if (ref == 0u || ref >= vm->long_end || !valid_ref (vm, ref))
+    return;
+  check_root_not_white (vm, an_mk (AN_T_PAIR, 0u, ref), where, idx);
+}
+static void assert_no_white_roots (const an_vm *vm)
+{
+  uint32_t i;
+  if (vm->globals != NULL && vm->prog != NULL)
+    for (i = 0u; i < vm->prog->nglobals; i++)
+      check_root_not_white (vm, vm->globals[i], "globals", i);
+  for (i = 0u; i < vm->nroots && i < AN_TMP_ROOTS; i++)
+    check_root_not_white (vm, vm->roots[i], "roots", i);
+  check_ref_not_white (vm, vm->clo, "clo", 0u);
+  if (vm->main_done)
+    check_root_not_white (vm, vm->main_result, "main_result", 0u);
+  if (vm->actor_count == 0u)
+  {
+    if (vm->stack != NULL)
+    {
+      uint32_t lim = (vm->sp < vm->stack_cap) ? vm->sp : vm->stack_cap;
+      for (i = 0u; i < lim; i++)
+        check_root_not_white (vm, vm->stack[i], "stack", i);
+    }
+  }
+  else
+  {
+    uint32_t a, m;
+    for (a = 0u; a < AN_MAX_ACTORS; a++)
+    {
+      const an_actor *ac = &vm->actors[a];
+      const an_obj *stk;
+      uint32_t lim;
+      if (ac->state == AN_ACTOR_DEAD)
+        continue;
+      if (a == (uint32_t)vm->cur_actor)
+      {
+        stk = vm->stack;
+        lim = (stk != NULL)
+                ? ((vm->sp < vm->stack_cap) ? vm->sp : vm->stack_cap)
+                : 0u;
+      }
+      else
+      {
+        stk = ac->stack;
+        lim = (stk != NULL)
+                ? ((ac->sp < ac->stack_cap) ? ac->sp : ac->stack_cap)
+                : 0u;
+        check_ref_not_white (vm, ac->clo, "actor.clo", a);
+      }
+      for (i = 0u; i < lim; i++)
+        check_root_not_white (vm, stk[i], "actor.stack", (a << 16) | i);
+      for (m = 0u; m < ac->mbox_count && m < AN_MAILBOX_CAP; m++)
+      {
+        uint32_t idx = ((uint32_t)ac->mbox_head + m) % AN_MAILBOX_CAP;
+        check_root_not_white (vm, ac->mbox[idx], "actor.mbox", (a << 16) | m);
+      }
+    }
+  }
+}
+#else
+#define assert_no_white_roots(vm) ((void)(vm))
+#endif
+
 static void begin_sweep (an_vm *vm)
 {
   uint32_t lim = (vm->bump_cur <= vm->long_end) ? vm->bump_cur : vm->long_end;
+  assert_no_white_roots (vm);
+  vm->root_phase = AN_RS_IDLE;
   vm->gc_phase = AN_GC_SWEEP;
   if (vm->gc_major)
   {
@@ -1104,6 +1479,19 @@ static AN_OBG_HOT void gc_mark_step (an_vm *vm, uint32_t budget)
     used += resume_scan_obj (vm, word_budget);
     if (vm->scan_obj != 0u || used >= word_budget)
       return;
+  }
+
+  /* Incremental root scan (Step C): drain heap mark stack when >= half full
+   * so root scanning never overflows the 128-entry mark stack. */
+  if (vm->root_phase < AN_RS_DONE)
+  {
+    if (vm->mark_sp < (AN_MARK_STACK >> 1))
+    {
+      gc_root_scan_step (vm, word_budget - used);
+      if (vm->gc_hard_rt || vm->root_phase < AN_RS_DONE)
+        return;
+    }
+    /* else: fall through to drain mark stack for word_budget words. */
   }
 
   if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
@@ -1188,11 +1576,18 @@ static AN_OBG_HOT void gc_mark_step (an_vm *vm, uint32_t budget)
         used += 1u;
       }
     }
+    if (!vm->mark_overflow && ovf)
+      vm->gc_mark_ovf_count++;
     vm->mark_sp = msp;
     vm->mark_overflow = ovf;
   }
 
-  if (vm->scan_obj == 0u && vm->mark_sp == 0u)
+  /* In hard RT mode, keep ROOT_FINAL + begin_sweep on its own dedicated tick.
+   */
+  if (vm->gc_hard_rt && used > 0u)
+    return;
+
+  if (vm->root_phase == AN_RS_DONE && vm->scan_obj == 0u && vm->mark_sp == 0u)
   {
     if (!vm->gc_major && vm->rem_scan_cur < vm->rem_scan_end)
     {
@@ -1213,8 +1608,8 @@ static AN_OBG_HOT void gc_mark_step (an_vm *vm, uint32_t budget)
           || vm->mark_overflow)
         return;
     }
-    /* Atomic final root scan closes the stack-mutation window before sweep. */
-    shade_roots (vm);
+    /* Atomic final close over fixed register/temp roots (<= 17 slots). */
+    shade_fixed_roots (vm);
     if (vm->scan_obj != 0u || vm->mark_sp > 0u || vm->mark_overflow)
       return;
     begin_sweep (vm);
@@ -1317,8 +1712,10 @@ static void gc_finish (an_vm *vm)
     guard--;
     if (vm->gc_phase == AN_GC_MARK)
     {
-      drain_mark_all (vm);
+      if (vm->scan_obj != 0u)
+        (void)resume_scan_obj (vm, AN_MAX_OBJ_WORDS + 1u);
       shade_roots (vm);
+      vm->root_phase = AN_RS_DONE;
       if (!vm->gc_major && vm->rem_count > 0u)
         shade_rem_set (vm);
       drain_mark_all (vm);
@@ -1370,6 +1767,8 @@ void an_gc_set_hard_rt (an_vm *vm, bool enable, uint32_t trigger_pct)
                      ? trigger_pct
                      : AN_GC_RT_TRIGGER_PCT;
     uint32_t trig;
+    if (vm->scratch_active)
+      return;
     if (vm->gc_phase != AN_GC_IDLE && !vm->gc_major)
       gc_finish (vm);
     vm->gc_hard_rt = true;
@@ -1610,6 +2009,8 @@ static uint32_t init_long_slot (an_vm *vm, uint32_t r, uint32_t sz,
   }
   vm->live_objs++;
   vm->live_words += sz + 1u;
+  if (vm->live_words > vm->peak_live_words)
+    vm->peak_live_words = vm->live_words;
   return r;
 }
 
@@ -1728,6 +2129,8 @@ static uint32_t alloc_long (an_vm *vm, uint32_t kind, uint32_t payload_words)
         vm->gen1_max = end;
       vm->live_objs++;
       vm->live_words += sz + 1u;
+      if (vm->live_words > vm->peak_live_words)
+        vm->peak_live_words = vm->live_words;
       vm->alloc_cache_hits++;
       return r;
     }
@@ -2256,7 +2659,8 @@ static an_obj promote_obj (an_vm *vm, an_obj o, an_status *st)
 
 void an_scratch_begin (an_vm *vm)
 {
-  if (vm->heap == NULL || vm->long_end >= vm->heap_words || vm->scratch_active)
+  if (vm->heap == NULL || vm->long_end >= vm->heap_words || vm->scratch_active
+      || vm->gc_hard_rt)
     return;
   vm->scratch_top = vm->long_end;
   vm->scratch_active = true;

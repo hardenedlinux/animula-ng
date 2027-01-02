@@ -454,10 +454,13 @@ typedef struct an_vm
   uint32_t gen1_max;
   uint32_t cache_free[AN_OBG_CLASSES];
   uint8_t gc_phase; /* 0=IDLE, 1=MARK, 2=SWEEP */
+  uint8_t root_phase;
+  uint8_t root_actor;
   bool gc_major;
   bool gc_hard_rt;
   bool scratch_active;
   bool rem_overflow;
+  uint32_t root_slot;
   uint32_t scratch_top;
   uint32_t alloc_cache_hits;
   uint32_t alloc_heap_carves;
@@ -470,6 +473,8 @@ typedef struct an_vm
   uint32_t gc_major_count;
   uint32_t gc_finish_count;
   uint32_t gc_rebalance_count;
+  uint32_t gc_mark_ovf_count;
+  uint32_t peak_live_words;
   uint32_t scratch_peak_words;
   uint32_t scratch_oom_count;
   uint32_t promote_root;

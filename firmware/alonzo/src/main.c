@@ -1813,9 +1813,14 @@ static void run_gc_step_rt_ring_case (link_state_t *ls, gc_bench_ctx_t *ctx,
       an_heap_set (&ctx->vm, r, 2u, an_null ());
       an_heap_set (&ctx->vm, tail, 2u, an_mk (AN_T_PAIR, 0u, r));
       tail = r;
+      an_gc_root_barrier (&ctx->vm, an_mk (AN_T_PAIR, 0u, tail));
       ctx->globals[1] = an_mk (AN_T_PAIR, 0u, tail);
-      ctx->globals[0] = an_heap_get (&ctx->vm, head, 2u);
-      head = ctx->globals[0].v;
+      {
+        an_obj nh = an_heap_get (&ctx->vm, head, 2u);
+        an_gc_root_barrier (&ctx->vm, nh);
+        ctx->globals[0] = nh;
+        head = nh.v;
+      }
     }
 
     if (ok)
@@ -1823,15 +1828,18 @@ static void run_gc_step_rt_ring_case (link_state_t *ls, gc_bench_ctx_t *ctx,
       link_printf (
         ls,
         "  (rt-ring-33pct (live-pct . %u) (allocs . %u) (max-cyc . %u) "
-        "(max-us . %u) (at . %u) (min . %u) (maj . %u) (fin . %u) (reb . %u) "
+        "(max-us . %u) (at . %u) (peak-live-w . %u) (peak-live-pct . %u) "
+        "(min . %u) (maj . %u) (fin . %u) (reb . %u) (ovf . %u) "
         "(why . \"%s\"))\n",
         (unsigned int)live_pct, (unsigned int)n_allocs, (unsigned int)max_cyc,
         (unsigned int)gc_bench_cyc_to_us (max_cyc, hz), (unsigned int)max_idx,
+        (unsigned int)ctx->vm.peak_live_words,
+        (unsigned int)((ctx->vm.peak_live_words * 100u) / ctx->vm.long_end),
         (unsigned int)(ctx->vm.gc_minor_count - min0),
         (unsigned int)(ctx->vm.gc_major_count - maj0),
         (unsigned int)(an_gc_fallback_finish_count (&ctx->vm) - fin0),
         (unsigned int)(an_gc_fallback_rebalance_count (&ctx->vm) - reb0),
-        ctx->cause);
+        (unsigned int)ctx->vm.gc_mark_ovf_count, ctx->cause);
     }
     else
     {
@@ -1848,6 +1856,316 @@ static void run_gc_step_rt_ring_case (link_state_t *ls, gc_bench_ctx_t *ctx,
     os_free (ctx->vm.heap);
     ctx->vm.heap = NULL;
   }
+  k_yield ();
+}
+
+static void run_gc_step_rt_ring_8act_case (link_state_t *ls,
+                                           gc_bench_ctx_t *ctx, uint32_t hz)
+{
+  const uint32_t heap_bytes = 49152u; /* 48 KiB = 12288 words */
+  const uint32_t ring_only = 555u;    /* 555 + 256 root pairs = 811 (33%) */
+  const uint32_t n_allocs = 20000u;
+  an_obj *main_stk = (an_obj *)os_malloc (256u * sizeof (an_obj));
+  an_obj *act_stk
+    = (an_obj *)os_malloc ((AN_MAX_ACTORS * AN_ACTOR_STACK) * sizeof (an_obj));
+  uint32_t head = 0u, tail = 0u, i, a, m;
+  uint32_t max_idle = 0u, max_start = 0u, max_rscan = 0u, max_mark = 0u;
+  uint32_t max_final = 0u, max_sweep = 0u, max_cyc = 0u, max_idx = 0u;
+  uint32_t min0, maj0, fin0, reb0, ovf0, live_pct = 0u;
+  bool ok = true;
+
+  if (main_stk == NULL || act_stk == NULL)
+  {
+    if (main_stk)
+      os_free (main_stk);
+    if (act_stk)
+      os_free (act_stk);
+    link_write_str (ls, "  (rt-ring-33pct-8act (err . nomem))\n");
+    return;
+  }
+
+  if (!gc_bench_init (ctx, heap_bytes, 0u))
+  {
+    os_free (act_stk);
+    os_free (main_stk);
+    link_write_str (ls, "  (rt-ring-33pct-8act (err . init))\n");
+    return;
+  }
+
+  an_gc_set_hard_rt (&ctx->vm, true, 35u);
+  ctx->vm.stack = main_stk;
+  ctx->vm.stack_cap = 256u;
+  ctx->vm.sp = 256u;
+
+  for (i = 0u; i < 256u; i++)
+  {
+    uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+    if (p == 0u)
+    {
+      ok = false;
+      break;
+    }
+    an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)(500000u + i)));
+    main_stk[i] = an_mk (AN_T_PAIR, 0u, p);
+  }
+  for (i = 0u; ok && i < 16u; i++)
+    ctx->globals[i] = main_stk[i];
+
+  ctx->vm.cur_actor = 0u;
+  ctx->vm.actor_count = (uint8_t)AN_MAX_ACTORS;
+  for (a = 0u; ok && a < AN_MAX_ACTORS; a++)
+  {
+    an_actor *ac = &ctx->vm.actors[a];
+    ac->state = (a == 0u) ? AN_ACTOR_RUNNING : AN_ACTOR_READY;
+    ac->stack = (a == 0u) ? main_stk : &act_stk[a * AN_ACTOR_STACK];
+    ac->stack_cap = (a == 0u) ? 256u : AN_ACTOR_STACK;
+    ac->sp = (a == 0u) ? 256u : AN_ACTOR_STACK;
+    ac->clo = main_stk[a].v;
+    ac->mbox_head = 0u;
+    ac->mbox_count = (uint8_t)AN_MAILBOX_CAP;
+    if (a != 0u)
+      for (i = 0u; i < AN_ACTOR_STACK; i++)
+        ac->stack[i] = main_stk[(a * 17u + i) & 255u];
+    for (m = 0u; m < AN_MAILBOX_CAP; m++)
+      ac->mbox[m] = main_stk[(a * 8u + m) & 255u];
+  }
+
+  for (i = 0u; ok && i < ring_only; i++)
+  {
+    uint32_t p = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+    if (p == 0u)
+    {
+      ok = false;
+      break;
+    }
+    an_heap_set (&ctx->vm, p, 0u, an_int ((int32_t)i));
+    an_heap_set (&ctx->vm, p, 2u, an_null ());
+    if (head == 0u)
+    {
+      head = p;
+      tail = p;
+      ctx->globals[0] = an_mk (AN_T_PAIR, 0u, head);
+      ctx->globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+    else
+    {
+      an_heap_set (&ctx->vm, tail, 2u, an_mk (AN_T_PAIR, 0u, p));
+      tail = p;
+      ctx->globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+    }
+  }
+
+  if (ok)
+  {
+    ctx->vm.peak_live_words = ctx->vm.live_words;
+    live_pct = (ctx->vm.live_words * 100u) / ctx->vm.long_end;
+    min0 = ctx->vm.gc_minor_count;
+    maj0 = ctx->vm.gc_major_count;
+    fin0 = an_gc_fallback_finish_count (&ctx->vm);
+    reb0 = an_gc_fallback_rebalance_count (&ctx->vm);
+    ovf0 = ctx->vm.gc_mark_ovf_count;
+    ctx->cause[0] = '\0';
+
+    for (i = 0u; i < n_allocs; i++)
+    {
+      uint8_t ph0 = ctx->vm.gc_phase;
+      uint8_t rph0 = ctx->vm.root_phase;
+      uint32_t msp0 = ctx->vm.mark_sp;
+      unsigned int key = irq_lock ();
+      uint32_t t0 = bench_cyc_now ();
+      uint32_t r = an_alloc (&ctx->vm, AN_HK_PAIR, 4u);
+      uint32_t d = bench_cyc_now () - t0;
+      irq_unlock (key);
+      if (r == 0u)
+      {
+        ok = false;
+        break;
+      }
+      if (ph0 == 0u && ctx->vm.gc_phase == 0u)
+      {
+        if (d > max_idle)
+          max_idle = d;
+      }
+      else if (ph0 == 0u && ctx->vm.gc_phase == 1u)
+      {
+        if (d > max_start)
+          max_start = d;
+      }
+      else if (ph0 == 1u)
+      {
+        if (rph0 < 6u && msp0 < 64u)
+        {
+          if (d > max_rscan)
+            max_rscan = d;
+        }
+        else if (rph0 == 6u && msp0 == 0u)
+        {
+          if (d > max_final)
+            max_final = d;
+        }
+        else
+        {
+          if (d > max_mark)
+            max_mark = d;
+        }
+      }
+      else if (ph0 == 2u)
+      {
+        if (d > max_sweep)
+          max_sweep = d;
+      }
+      if (d > max_cyc)
+      {
+        max_cyc = d;
+        max_idx = i;
+        (void)snprintk (ctx->cause, sizeof (ctx->cause),
+                        "ph=%u->%u rph=%u msp=%u", (unsigned int)ph0,
+                        (unsigned int)ctx->vm.gc_phase, (unsigned int)rph0,
+                        (unsigned int)msp0);
+      }
+      an_heap_set (&ctx->vm, r, 0u, an_int ((int32_t)(ring_only + i)));
+      an_heap_set (&ctx->vm, r, 2u, an_null ());
+      an_heap_set (&ctx->vm, tail, 2u, an_mk (AN_T_PAIR, 0u, r));
+      tail = r;
+      an_gc_root_barrier (&ctx->vm, an_mk (AN_T_PAIR, 0u, tail));
+      ctx->globals[1] = an_mk (AN_T_PAIR, 0u, tail);
+      {
+        an_obj nh = an_heap_get (&ctx->vm, head, 2u);
+        an_gc_root_barrier (&ctx->vm, nh);
+        ctx->globals[0] = nh;
+        head = nh.v;
+      }
+    }
+
+    if (ok)
+    {
+      link_printf (
+        ls,
+        "  (rt-ring-33pct-8act (roots . 1248) (live-pct . %u) (allocs . %u) "
+        "(idle-cyc . %u) (start-cyc . %u) (rscan-cyc . %u) (mark-cyc . %u) "
+        "(final-cyc . %u) (sweep-cyc . %u) (max-cyc . %u) (max-us . %u) "
+        "(at . %u) (peak-live-w . %u) (peak-live-pct . %u) "
+        "(min . %u) (maj . %u) (fin . %u) (reb . %u) (ovf . %u) "
+        "(why . \"%s\"))\n",
+        (unsigned int)live_pct, (unsigned int)n_allocs, (unsigned int)max_idle,
+        (unsigned int)max_start, (unsigned int)max_rscan,
+        (unsigned int)max_mark, (unsigned int)max_final,
+        (unsigned int)max_sweep, (unsigned int)max_cyc,
+        (unsigned int)gc_bench_cyc_to_us (max_cyc, hz), (unsigned int)max_idx,
+        (unsigned int)ctx->vm.peak_live_words,
+        (unsigned int)((ctx->vm.peak_live_words * 100u) / ctx->vm.long_end),
+        (unsigned int)(ctx->vm.gc_minor_count - min0),
+        (unsigned int)(ctx->vm.gc_major_count - maj0),
+        (unsigned int)(an_gc_fallback_finish_count (&ctx->vm) - fin0),
+        (unsigned int)(an_gc_fallback_rebalance_count (&ctx->vm) - reb0),
+        (unsigned int)(ctx->vm.gc_mark_ovf_count - ovf0), ctx->cause);
+    }
+    else
+    {
+      link_write_str (ls, "  (rt-ring-33pct-8act (err . oom))\n");
+    }
+  }
+  else
+  {
+    link_write_str (ls, "  (rt-ring-33pct-8act (err . setup))\n");
+  }
+
+  if (ctx->vm.heap != NULL)
+  {
+    os_free (ctx->vm.heap);
+    ctx->vm.heap = NULL;
+  }
+  os_free (act_stk);
+  os_free (main_stk);
+  k_yield ();
+}
+
+static void run_gc_step_barrier_cost_case (link_state_t *ls, uint32_t hz)
+{
+  /* Compiled: (define (loop n acc) (if (= n 0) acc (loop (- n 1) (+ acc n))))
+   *           (loop 10000 0) -> 50005000 */
+  static const uint8_t prog_lef[] = {
+    0x4cu, 0x45u, 0x46u, 0x00u, 0x06u, 0x01u, 0x00u, 0x00u, 0x00u, 0x08u, 0x00u,
+    0x00u, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u, 0x36u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x1fu, 0xe2u, 0x09u, 0x00u,
+    0x00u, 0x03u, 0x03u, 0xffu, 0x01u, 0xe2u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xc9u, 0xb1u, 0x00u, 0x0fu, 0xa0u, 0x04u, 0x02u, 0x40u, 0xa0u, 0x0du, 0x00u,
+    0x01u, 0xe2u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0xc3u, 0x02u, 0x01u, 0xc2u,
+    0xa5u, 0x00u, 0xa0u, 0x0eu, 0xe2u, 0x0au, 0x00u, 0x00u, 0x00u, 0x00u, 0xe2u,
+    0x00u, 0x00u, 0x00u, 0x27u, 0x10u, 0xe2u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xa5u, 0x00u, 0xffu};
+  an_prog prog;
+  an_vm vm;
+  an_config cfg;
+  char err[AN_ERRMSG];
+  uint32_t idle_cyc = 0u, mark_cyc = 0u;
+  uint32_t r_idle = 0u, r_mark = 0u;
+  an_status st;
+
+  err[0] = '\0';
+  st = an_load (prog_lef, (uint32_t)sizeof (prog_lef), AN_TIER_FULL, &prog, err,
+                sizeof (err));
+  if (st != AN_OK)
+  {
+    link_printf (ls, "  (barrier-cost (err . load-%d))\n", (int)st);
+    return;
+  }
+  cfg.heap_bytes = 8192u;
+  cfg.scratch_bytes = 0u;
+  cfg.stack_slots = 64u;
+  cfg.depth_limit = 64u;
+  cfg.budget = 0u;
+  cfg.tier = AN_TIER_FULL;
+  st = an_vm_init (&vm, &prog, &cfg);
+  if (st != AN_OK)
+  {
+    an_unload (&prog);
+    link_write_str (ls, "  (barrier-cost (err . init))\n");
+    return;
+  }
+  st = an_vm_boot (&vm);
+  if (st == AN_OK)
+  {
+    unsigned int key;
+    uint32_t t0;
+    vm.gc_phase = 0u; /* IDLE */
+    key = irq_lock ();
+    t0 = bench_cyc_now ();
+    st = an_vm_event (&vm, NULL, 0u, NULL);
+    idle_cyc = bench_cyc_now () - t0;
+    irq_unlock (key);
+    r_idle = vm.result.v;
+
+    vm.gc_phase = 1u; /* MARK (barrier slow path taken on every push/write) */
+    vm.gc_major = true;
+    vm.root_phase = 6u;
+    key = irq_lock ();
+    t0 = bench_cyc_now ();
+    st = an_vm_event (&vm, NULL, 0u, NULL);
+    mark_cyc = bench_cyc_now () - t0;
+    irq_unlock (key);
+    r_mark = vm.result.v;
+    vm.gc_phase = 0u;
+  }
+#if defined(AN_GC_OBG_NO_ROOT_BARRIER)
+  link_printf (
+    ls,
+    "  (barrier-cost (barrier . #f) (ok . %s) (idle-cyc . %u) "
+    "(idle-us . %u) (mark-cyc . %u) (mark-us . %u))\n",
+    (st == AN_OK && r_idle == 50005000u && r_mark == 50005000u) ? "#t" : "#f",
+    (unsigned int)idle_cyc, (unsigned int)gc_bench_cyc_to_us (idle_cyc, hz),
+    (unsigned int)mark_cyc, (unsigned int)gc_bench_cyc_to_us (mark_cyc, hz));
+#else
+  link_printf (
+    ls,
+    "  (barrier-cost (barrier . #t) (ok . %s) (idle-cyc . %u) "
+    "(idle-us . %u) (mark-cyc . %u) (mark-us . %u))\n",
+    (st == AN_OK && r_idle == 50005000u && r_mark == 50005000u) ? "#t" : "#f",
+    (unsigned int)idle_cyc, (unsigned int)gc_bench_cyc_to_us (idle_cyc, hz),
+    (unsigned int)mark_cyc, (unsigned int)gc_bench_cyc_to_us (mark_cyc, hz));
+#endif
+  an_vm_fini (&vm);
+  an_unload (&prog);
   k_yield ();
 }
 
@@ -1873,6 +2191,8 @@ static void handle_cmd_gc_step_bench (link_state_t *ls)
   for (i = 0u; i < 5u; i++)
     run_gc_step_vec_case (ls, ctx, hz, lens[i]);
   run_gc_step_rt_ring_case (ls, ctx, hz);
+  run_gc_step_rt_ring_8act_case (ls, ctx, hz);
+  run_gc_step_barrier_cost_case (ls, hz);
   run_gc_step_roots_case (ls, ctx, hz);
   link_write_str (ls, ")\n");
   os_free (ctx);
