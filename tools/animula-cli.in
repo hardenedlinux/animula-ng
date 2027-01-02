@@ -355,6 +355,7 @@
         (if nl
             (begin
               (pretty-print-line (utf8->string (bv-slice buf start nl)))
+              (force-output)
               (loop (+ nl 1)))
             (vector-set! buf-box 0 (bv-slice buf start (bytevector-length buf))))))))
 
@@ -510,12 +511,17 @@
                   (else (loop))))))))))))
 
 (define (link-drain-console! l timeout-sec idle-gap)
-  (let ((deadline (+ (now-sec) timeout-sec))
-        (dec (link-dec l))
-        (out-buf (vector #vu8())))
-    (let loop ((got-any #f) (last-rx (now-sec)))
-      (let ((rem (- deadline (now-sec))))
-        (when (> rem 0.0)
+  (let* ((start (now-sec))
+         (first-deadline (+ start timeout-sec))
+         (max-deadline (+ start 120.0))
+         (dec (link-dec l))
+         (out-buf (vector #vu8())))
+    (let loop ((got-any #f) (last-rx start))
+      (let* ((now (now-sec))
+             (dl (if got-any max-deadline first-deadline))
+             (rem (- dl now)))
+        (when (and (> rem 0.0)
+                   (not (and got-any (>= (- now last-rx) idle-gap))))
           (case (link-kind l)
             ((serial)
              (let ((p (link-handle l)))
@@ -537,8 +543,7 @@
                                (if saw
                                    (loop #t (now-sec))
                                    (loop got-any last-rx)))))))
-                   (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
-                     (loop got-any last-rx)))))
+                   (loop got-any last-rx))))
             ((ble)
              (let ((ms (max 10 (inexact->exact (floor (* (min rem 0.1) 1000))))))
                (call-with-values (lambda () (ble-poll-once! l ms))
@@ -547,8 +552,7 @@
                        (begin
                          (console-buf-push! out-buf bv)
                          (loop #t (now-sec)))
-                       (unless (and got-any (>= (- (now-sec) last-rx) idle-gap))
-                         (loop got-any last-rx)))))))))))
+                       (loop got-any last-rx))))))))))
     (console-buf-flush! out-buf)))
 
 ;; ------------------------------------------------------------------
@@ -1313,7 +1317,7 @@
                             (let* ((file (string-trim-spaces (substring trimmed 9)))
                                    (data (read-file-bv file)))
                               (do-transfer! l KIND-LEF-RAM data "")
-                              (link-drain-console! l 5.0 0.25)))
+                              (link-drain-console! l 5.0 0.6)))
                           (lambda (k . a) (format #t "(error cli ~s)~%" (cons k a))))
                         (dispatch rest))
                        ((string-prefix? ":stage " trimmed)
@@ -1629,7 +1633,7 @@
     (("run-ram" file)
      (let ((data (read-file-bv file)))
        (do-transfer! l KIND-LEF-RAM data "")
-       (link-drain-console! l 5.0 0.25)))
+       (link-drain-console! l 5.0 0.6)))
     (("eval" expr)
      (let ((data (compile-scheme-expr expr laco-bin)))
        (do-transfer! l KIND-LEF-RAM data "")

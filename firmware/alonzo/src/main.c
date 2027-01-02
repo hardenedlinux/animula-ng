@@ -103,7 +103,6 @@ static link_state_t g_links[2];
 static xfer_state_t g_xfer;
 static gc_stats_t g_gc_stats;
 static uint8_t g_wire[ALONZO_FRAME_MAX_WIRE];
-static uint8_t g_cap[ALONZO_CAP_BYTES];
 static bool g_tf_mounted;
 static bool g_ble_connected;
 static link_id_t g_pubsub_link = LINK_USB;
@@ -625,6 +624,11 @@ static bool status_is_ok (an_status st)
   return st == AN_OK || st == AN_HALT;
 }
 
+static void link_tx_stream_cb (const uint8_t *buf, size_t len, void *ctx)
+{
+  link_write_bytes ((link_state_t *)ctx, buf, len);
+}
+
 static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
                                    uint32_t len, uint32_t *gc_out,
                                    char *err_out, size_t err_cap)
@@ -634,7 +638,6 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
   char err[AN_ERRMSG];
   an_status st;
   bool capture = (ls != NULL && (ls->id == LINK_BLE || ls->reply_framed));
-  size_t cap_n = 0u;
 
   err[0] = '\0';
   st = an_load (buf, len, AN_TIER_FULL, &prog, err, sizeof (err));
@@ -672,7 +675,7 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
   }
 
   if (capture)
-    vos_zephyr_tx_capture_begin (g_cap, sizeof (g_cap));
+    vos_zephyr_set_tx_stream_hook (link_tx_stream_cb, ls);
 
   st = an_vm_run (&g_vm);
 
@@ -686,11 +689,7 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
   }
 
   if (capture)
-  {
-    cap_n = vos_zephyr_tx_capture_end ();
-    if (cap_n > 0u)
-      link_write_bytes (ls, g_cap, cap_n);
-  }
+    vos_zephyr_set_tx_stream_hook (NULL, NULL);
 
   record_gc_stats (&g_vm);
   if (gc_out)

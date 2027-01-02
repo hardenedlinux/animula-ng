@@ -71,6 +71,8 @@ static uint8_t
 static boom_pool animula_pool;
 static bool pool_ready;
 static uint8_t *tx_cap_buf;
+static void (*tx_stream_cb) (const uint8_t *, size_t, void *);
+static void *tx_stream_ctx;
 static size_t tx_cap_max;
 static size_t tx_cap_len;
 
@@ -146,6 +148,12 @@ void os_write (const char *buf, size_t len)
   if (!buf || len == 0u)
     return;
 
+  if (tx_stream_cb != NULL)
+  {
+    tx_stream_cb ((const uint8_t *)buf, len, tx_stream_ctx);
+    return;
+  }
+
   if (tx_cap_buf != NULL)
   {
     for (i = 0u; i < len && tx_cap_len < tx_cap_max; i++)
@@ -185,6 +193,14 @@ size_t vos_zephyr_tx_capture_end (void)
   tx_cap_max = 0u;
   tx_cap_len = 0u;
   return n;
+}
+
+void vos_zephyr_set_tx_stream_hook (void (*cb) (const uint8_t *buf, size_t len,
+                                                void *ctx),
+                                    void *ctx)
+{
+  tx_stream_cb = cb;
+  tx_stream_ctx = ctx;
 }
 
 int32_t os_read (uint8_t *buf, size_t cap, uint32_t timeout_ms)
