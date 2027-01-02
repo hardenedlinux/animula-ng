@@ -2043,16 +2043,18 @@ static void run_gc_step_rt_ring_8act_case (link_state_t *ls,
         ls,
         "  (rt-ring-33pct-8act (roots . 1248) (live-pct . %u) (allocs . %u) "
         "(idle-cyc . %u) (start-cyc . %u) (rscan-cyc . %u) (mark-cyc . %u) "
-        "(final-cyc . %u) (sweep-cyc . %u) (max-cyc . %u) (max-us . %u) "
-        "(at . %u) (peak-live-w . %u) (peak-live-pct . %u) "
-        "(min . %u) (maj . %u) (fin . %u) (reb . %u) (ovf . %u) "
-        "(why . \"%s\"))\n",
+        "(final-cyc . %u) (sweep-cyc . %u) ",
         (unsigned int)live_pct, (unsigned int)n_allocs, (unsigned int)max_idle,
         (unsigned int)max_start, (unsigned int)max_rscan,
         (unsigned int)max_mark, (unsigned int)max_final,
-        (unsigned int)max_sweep, (unsigned int)max_cyc,
-        (unsigned int)gc_bench_cyc_to_us (max_cyc, hz), (unsigned int)max_idx,
-        (unsigned int)ctx->vm.peak_live_words,
+        (unsigned int)max_sweep);
+      link_printf (
+        ls,
+        "(max-cyc . %u) (max-us . %u) (at . %u) (peak-live-w . %u) "
+        "(peak-live-pct . %u) (min . %u) (maj . %u) (fin . %u) (reb . %u) "
+        "(ovf . %u) (why . \"%s\"))\n",
+        (unsigned int)max_cyc, (unsigned int)gc_bench_cyc_to_us (max_cyc, hz),
+        (unsigned int)max_idx, (unsigned int)ctx->vm.peak_live_words,
         (unsigned int)((ctx->vm.peak_live_words * 100u) / ctx->vm.long_end),
         (unsigned int)(ctx->vm.gc_minor_count - min0),
         (unsigned int)(ctx->vm.gc_major_count - maj0),

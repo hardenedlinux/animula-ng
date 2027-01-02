@@ -47,6 +47,14 @@ an_status an_model_call (an_vm *vm, uint16_t pn, const an_obj *args,
 /* print.c (not in kernel builds) */
 an_status an_display (an_vm *vm, an_obj o);
 
+#define AN_HEAP_TYPE_MASK                                               \
+  ((1u << AN_T_PAIR) | (1u << AN_T_VECTOR) | (1u << AN_T_CLOSURE)       \
+   | (1u << AN_T_CPX_INEXACT) | (1u << AN_T_MSTRING) | (1u << AN_T_MBV) \
+   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES))
+
+#define AN_REF_TYPE_MASK64 \
+  ((uint64_t)AN_HEAP_TYPE_MASK | ((uint64_t)1u << AN_T_FRAME2))
+
 #if defined(AN_GC_OBG)
 /* Benchmark helpers: invoke shade_roots directly (probes off). */
 void an_obg_shade_roots_bench (an_vm *vm, bool major);
@@ -58,7 +66,9 @@ void an_obg_ref_barrier_slow (an_vm *vm, uint32_t ref);
 #if !defined(AN_GC_OBG_NO_ROOT_BARRIER)
 static inline void an_gc_root_barrier (an_vm *vm, an_obj o)
 {
-  if (__builtin_expect (vm->gc_phase == 1u, 0))
+  if (__builtin_expect (vm->gc_phase == 1u, 0) && o.v != 0u
+      && (o.t < 32u ? (((AN_HEAP_TYPE_MASK >> o.t) & 1u) != 0u)
+                    : (o.t == AN_T_FRAME2)))
     an_obg_root_barrier_slow (vm, o);
 }
 static inline void an_gc_ref_barrier (an_vm *vm, uint32_t ref)

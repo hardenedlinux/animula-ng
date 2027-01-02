@@ -954,34 +954,83 @@ static void shade_rem_set (an_vm *vm)
 
 static void shade_fixed_roots (an_vm *vm)
 {
+  uint32_t *heap = vm->heap;
+  uint32_t *mstk = vm->mark_stack;
+  uint32_t lim = vm->long_end;
+  uint32_t msp = vm->mark_sp;
+  bool ovf = vm->mark_overflow;
+  bool major = vm->gc_major;
+  uint32_t i;
+
   if (vm->nroots > 0u)
   {
     uint32_t nr = (vm->nroots < AN_TMP_ROOTS) ? vm->nroots : AN_TMP_ROOTS;
-    shade_objs (vm, vm->roots, nr);
+    if (major)
+    {
+      for (i = 0u; i < nr; i++)
+        shade_words_major (heap, lim, mstk, &msp, &ovf, vm->roots[i].t,
+                           vm->roots[i].v);
+    }
+    else
+    {
+      for (i = 0u; i < nr; i++)
+        shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->roots[i].t,
+                           vm->roots[i].v);
+    }
   }
   if (vm->clo != 0u)
-    shade_ref (vm, vm->clo);
+  {
+    if (major)
+      shade_words_major (heap, lim, mstk, &msp, &ovf, AN_T_CLOSURE, vm->clo);
+    else
+      shade_words_minor (heap, lim, mstk, &msp, &ovf, AN_T_CLOSURE, vm->clo);
+  }
+#if !defined(AN_KERNEL)
+  if (vm->main_done)
+  {
+    if (major)
+      shade_words_major (heap, lim, mstk, &msp, &ovf, vm->main_result.t,
+                         vm->main_result.v);
+    else
+      shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->main_result.t,
+                         vm->main_result.v);
+  }
+  {
+    uint32_t cur = (uint32_t)vm->cur_actor;
+    uint32_t a;
+    if (major)
+    {
+      for (a = 0u; a < AN_MAX_ACTORS; a++)
+      {
+        const an_actor *ac = &vm->actors[a];
+        if (ac->state != AN_ACTOR_DEAD && a != cur && ac->clo != 0u)
+          shade_words_major (heap, lim, mstk, &msp, &ovf, AN_T_CLOSURE,
+                             ac->clo);
+      }
+    }
+    else
+    {
+      for (a = 0u; a < AN_MAX_ACTORS; a++)
+      {
+        const an_actor *ac = &vm->actors[a];
+        if (ac->state != AN_ACTOR_DEAD && a != cur && ac->clo != 0u)
+          shade_words_minor (heap, lim, mstk, &msp, &ovf, AN_T_CLOSURE,
+                             ac->clo);
+      }
+    }
+  }
+#endif
+  if (!vm->mark_overflow && ovf)
+    vm->gc_mark_ovf_count++;
+  vm->mark_sp = msp;
+  vm->mark_overflow = ovf;
+
   if (!vm->gc_hard_rt && vm->promote_root != 0u && vm->gc_phase == AN_GC_MARK)
   {
     uint32_t pq[AN_SCRATCH_PROMOTE_CAP];
     an_memset (pq, 0, sizeof (pq));
     shade_scratch_long_refs (vm, vm->promote_root, pq);
   }
-#if !defined(AN_KERNEL)
-  if (vm->main_done)
-    shade_objs (vm, &vm->main_result, 1u);
-  {
-    uint32_t a;
-    for (a = 0u; a < AN_MAX_ACTORS; a++)
-    {
-      const an_actor *ac = &vm->actors[a];
-      if (ac->state == AN_ACTOR_DEAD || a == (uint32_t)vm->cur_actor)
-        continue;
-      if (ac->clo != 0u)
-        shade_ref (vm, ac->clo);
-    }
-  }
-#endif
 }
 
 static AN_OBG_HOT void gc_root_scan_step (an_vm *vm, uint32_t slot_budget)

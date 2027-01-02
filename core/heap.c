@@ -82,14 +82,6 @@ void an_set_err (char *err, uint32_t errlen, const char *msg, uint32_t num)
   err[len] = '\0';
 }
 
-#define AN_HEAP_TYPE_MASK                                               \
-  ((1u << AN_T_PAIR) | (1u << AN_T_VECTOR) | (1u << AN_T_CLOSURE)       \
-   | (1u << AN_T_CPX_INEXACT) | (1u << AN_T_MSTRING) | (1u << AN_T_MBV) \
-   | (1u << AN_T_ERROR) | (1u << AN_T_VALUES))
-
-#define AN_REF_TYPE_MASK64 \
-  ((uint64_t)AN_HEAP_TYPE_MASK | ((uint64_t)1u << AN_T_FRAME2))
-
 bool an_is_heap_type (uint8_t t)
 {
   return t < 32u && ((AN_HEAP_TYPE_MASK >> t) & 1u) != 0u;
