@@ -1380,6 +1380,7 @@ uint32_t an_seq_len (const an_vm *vm, an_obj o)
     return o.x;
   case AN_T_MSTRING:
   case AN_T_MBV:
+  case AN_T_DSYM:
     return an_heap_word (vm, o.v, AN_BYTES_W_LEN);
   default:
     return 0;
@@ -1399,6 +1400,7 @@ uint8_t an_seq_byte (const an_vm *vm, an_obj o, uint32_t i)
     return 0;
   case AN_T_MSTRING:
   case AN_T_MBV:
+  case AN_T_DSYM:
     return an_heap_byte (vm, o.v, i);
   default:
     return 0;
@@ -2084,6 +2086,8 @@ bool an_prim_implemented (uint16_t pn)
   case 284: /* bitwise-xor */
   case 285: /* bitwise-not */
   case 286: /* arithmetic-shift */
+  case 288: /* symbol->string */
+  case 289: /* string->symbol */
     return true;
   case 199: /* %values */
     return true;
@@ -3379,7 +3383,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     *out = type_pred (a, AN_T_KEYWORD);
     return AN_OK;
   case 59:
-    *out = type_pred (a, AN_T_SYMBOL);
+    *out = an_bool (a.t == AN_T_SYMBOL || a.t == AN_T_DSYM);
     return AN_OK;
   case 60:
     *out
@@ -4296,7 +4300,7 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
   case 287: /* %make-read-error (message irritants) */
   {
     uint32_t ref;
-    if (!is_str (a) && a.t != AN_T_SYMBOL)
+    if (!is_str (a) && a.t != AN_T_SYMBOL && a.t != AN_T_DSYM)
       return AN_E_TYPE;
     ref = an_alloc (vm, AN_HK_VECTOR, 4u);
     if (ref == 0u)
@@ -4305,6 +4309,107 @@ an_status an_prim_call (an_vm *vm, uint16_t pn, const an_obj *args, an_obj *out)
     an_heap_set (vm, ref, 2, b);
     *out = an_mk (AN_T_ERROR, 0, ref);
     out->f = AN_ERR_READ;
+    return AN_OK;
+  }
+  case 288: /* symbol->string */
+  {
+    uint32_t len, i;
+    an_obj s;
+    if (a.t != AN_T_SYMBOL && a.t != AN_T_DSYM)
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    st = an_new_bytes (vm, AN_T_MSTRING, len, &s);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < len; i++)
+      an_heap_set_byte (vm, s.v, i, an_seq_byte (vm, a, i));
+    an_heap_set_byte (vm, s.v, len, 0u);
+    *out = s;
+    return AN_OK;
+  }
+  case 289: /* string->symbol */
+  {
+    uint32_t len, i, pos, end;
+    an_obj cur, sym, pair;
+    if (!is_str (a))
+      return AN_E_TYPE;
+    len = an_seq_len (vm, a);
+    /* 1. Check static symbol table for exact match (preserves eq? with
+     * literals). */
+    if (vm->prog != NULL && vm->prog->sym_len > 0u)
+    {
+      pos = vm->prog->sym_off;
+      end = vm->prog->sym_off + vm->prog->sym_len;
+      while (pos < end)
+      {
+        uint32_t slen = 0u;
+        while (pos + slen < end && vm->prog->body[pos + slen] != 0u)
+          slen++;
+        if (slen == len)
+        {
+          bool match = true;
+          for (i = 0u; i < len; i++)
+          {
+            if (vm->prog->body[pos + i] != an_seq_byte (vm, a, i))
+            {
+              match = false;
+              break;
+            }
+          }
+          if (match)
+          {
+            *out = an_mk (AN_T_SYMBOL, 0, pos);
+            return AN_OK;
+          }
+        }
+        pos += slen + 1u;
+      }
+    }
+    /* 2. Check dynamically interned symbols. */
+    cur = vm->dyn_syms;
+    while (cur.t == AN_T_PAIR)
+    {
+      an_obj ds = an_car (vm, cur);
+      if (ds.t == AN_T_DSYM && an_seq_len (vm, ds) == len)
+      {
+        bool match = true;
+        for (i = 0u; i < len; i++)
+        {
+          if (an_seq_byte (vm, ds, i) != an_seq_byte (vm, a, i))
+          {
+            match = false;
+            break;
+          }
+        }
+        if (match)
+        {
+          *out = ds;
+          return AN_OK;
+        }
+      }
+      cur = an_cdr (vm, cur);
+    }
+    /* 3. Intern new dynamic symbol on the heap. */
+    st = an_new_bytes (vm, AN_T_DSYM, len, &sym);
+    if (st != AN_OK)
+      return st;
+    for (i = 0u; i < len; i++)
+      an_heap_set_byte (vm, sym.v, i, an_seq_byte (vm, a, i));
+    an_heap_set_byte (vm, sym.v, len, 0u);
+    if (!an_push_root (vm, sym))
+      return AN_E_HEAP;
+    {
+      uint32_t pref = an_alloc (vm, AN_HK_PAIR, 4u);
+      an_pop_roots (vm, 1u);
+      if (pref == 0u)
+        return AN_E_HEAP;
+      an_heap_set (vm, pref, 0u, sym);
+      an_heap_set (vm, pref, 2u, vm->dyn_syms);
+      pair = an_mk (AN_T_PAIR, 0, pref);
+      vm->dyn_syms = pair;
+      an_gc_root_barrier (vm, vm->dyn_syms);
+    }
+    *out = sym;
     return AN_OK;
   }
   default:

@@ -333,6 +333,7 @@ static void put_atom (const an_vm *vm, an_obj o)
   case AN_T_STRING:
   case AN_T_MSTRING:
   case AN_T_SYMBOL:
+  case AN_T_DSYM:
     put_seq (vm, o);
     break;
   case AN_T_KEYWORD:

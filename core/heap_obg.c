@@ -756,6 +756,7 @@ static AN_OBG_HOT void shade_roots (an_vm *vm)
   shade_objs (vm, &vm->cur_out, 1u);
   shade_objs (vm, &vm->cur_err, 1u);
 #endif
+  shade_objs (vm, &vm->dyn_syms, 1u);
 #if !defined(AN_KERNEL)
   if (vm->main_done)
     shade_objs (vm, &vm->main_result, 1u);
@@ -1010,6 +1011,12 @@ static void shade_fixed_roots (an_vm *vm)
                        vm->cur_err.v);
   }
 #endif
+  if (major)
+    shade_words_major (heap, lim, mstk, &msp, &ovf, vm->dyn_syms.t,
+                       vm->dyn_syms.v);
+  else
+    shade_words_minor (heap, lim, mstk, &msp, &ovf, vm->dyn_syms.t,
+                       vm->dyn_syms.v);
 #if !defined(AN_KERNEL)
   if (vm->main_done)
   {
@@ -1468,6 +1475,7 @@ static void assert_no_white_roots (const an_vm *vm)
   check_root_not_white (vm, vm->cur_out, "cur_out", 0u);
   check_root_not_white (vm, vm->cur_err, "cur_err", 0u);
 #endif
+  check_root_not_white (vm, vm->dyn_syms, "dyn_syms", 0u);
   if (vm->main_done)
     check_root_not_white (vm, vm->main_result, "main_result", 0u);
   if (vm->actor_count == 0u)

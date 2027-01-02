@@ -543,7 +543,9 @@
   (prim 284 bitwise-xor            (arity 2) (full check) (kernel check))
   (prim 285 bitwise-not            (arity 1) (full check) (kernel check))
   (prim 286 arithmetic-shift       (arity 2) (full check) (kernel check))
-  (prim 287 %make-read-error       (arity 2) (full check) (kernel reject)))
+  (prim 287 %make-read-error       (arity 2) (full check) (kernel reject))
+  (prim 288 symbol->string         (arity 1) (full check) (kernel check))
+  (prim 289 string->symbol         (arity 1) (full check) (kernel check)))
 
  ;; ------------------------------------------------------------------
  ;; Helper functions (VM primitives that wrap native libraries).

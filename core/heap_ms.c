@@ -429,6 +429,7 @@ void an_gc (an_vm *vm)
   mark_obj (vm, vm->cur_in);
   mark_obj (vm, vm->cur_out);
   mark_obj (vm, vm->cur_err);
+  mark_obj (vm, vm->dyn_syms);
   drain (vm);
 #endif
 #if !defined(AN_KERNEL)

@@ -291,6 +291,7 @@ enum
   AN_T_BIGNUM = 27,  /* exact arbitrary-precision integer (pointer-free) */
   AN_T_PORT = 28,    /* unified R7RS port: 4-slot heap vector */
   AN_T_EOF = 29,     /* end-of-file singleton */
+  AN_T_DSYM = 30,    /* heap-interned dynamic symbol (AN_HK_BYTES) */
   /* internal, never visible to programs */
   AN_T_FRAME = 48,
   AN_T_FRAME2 = 49,
@@ -717,6 +718,7 @@ typedef struct an_vm
   an_obj cur_err;
 #endif
 #endif
+  an_obj dyn_syms; /* interned AN_T_DSYM list for string->symbol */
 } an_vm;
 
 /* ------------------------------------------------------------------ */

@@ -912,6 +912,32 @@ static void test_time_math_complex_bitwise_readerr (void)
               "file-error? false on read error");
   }
 
+  /* symbol->string (288) and string->symbol (289) */
+  {
+    an_obj s1, s2, sym1, sym2, rt;
+    args[0] = an_int (3);
+    args[1] = an_mk (AN_T_CHAR, 0, 'z');
+    CHECK_EQ (an_prim_call (&vm, 108, args, &s1) == AN_OK, "alloc sym str 1");
+    args[0] = an_int (3);
+    args[1] = an_mk (AN_T_CHAR, 0, 'z');
+    CHECK_EQ (an_prim_call (&vm, 108, args, &s2) == AN_OK, "alloc sym str 2");
+    args[0] = s1;
+    CHECK_EQ (an_prim_call (&vm, 289, args, &sym1) == AN_OK
+                && sym1.t == AN_T_DSYM,
+              "string->symbol dyn 1");
+    args[0] = s2;
+    CHECK_EQ (an_prim_call (&vm, 289, args, &sym2) == AN_OK
+                && sym2.t == AN_T_DSYM && sym2.v == sym1.v,
+              "string->symbol interns eq?");
+    args[0] = sym1;
+    CHECK_EQ (an_prim_call (&vm, 59, args, &out) == AN_OK && out.v == 1u,
+              "symbol? on AN_T_DSYM");
+    CHECK_EQ (an_prim_call (&vm, 288, args, &rt) == AN_OK
+                && rt.t == AN_T_MSTRING && an_seq_len (&vm, rt) == 3u
+                && an_seq_byte (&vm, rt, 0u) == 'z',
+              "symbol->string round-trip");
+  }
+
   an_vm_fini (&vm);
 }
 
