@@ -666,7 +666,7 @@ static an_status run_lef_for_link (link_state_t *ls, const uint8_t *buf,
   }
 
   static const uint32_t heap_sizes[]
-    = {ALONZO_VM_HEAP_BYTES, 24576u, 16384u, 12288u, 8192u};
+    = {65536u, 49152u, ALONZO_VM_HEAP_BYTES, 24576u, 16384u, 12288u, 8192u};
   size_t hi;
 
   cfg.stack_slots = ALONZO_VM_STACK_SLOTS;

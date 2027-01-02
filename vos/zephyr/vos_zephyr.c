@@ -64,6 +64,9 @@
 #if defined(CONFIG_HWINFO)
 #include <zephyr/drivers/hwinfo.h>
 #endif
+#if defined(CONFIG_ANIMULA_XIP_FLASH)
+#include <zephyr/drivers/flash.h>
+#endif
 #if defined(CONFIG_WIFI)
 #include <zephyr/net/net_if.h>
 #include <zephyr/net/wifi_mgmt.h>
@@ -163,6 +166,107 @@ void os_free (void *ptr)
   if (pool_ready)
     boom_pool_free (&animula_pool, ptr);
 }
+
+#if defined(CONFIG_ANIMULA_XIP_FLASH)
+#define ANIMULA_XIP_OFF ((off_t)CONFIG_ANIMULA_XIP_FLASH_OFFSET)
+#define ANIMULA_XIP_SIZE ((size_t)CONFIG_ANIMULA_XIP_FLASH_SIZE)
+#define ANIMULA_XIP_BASE \
+  ((uintptr_t)CONFIG_FLASH_BASE_ADDRESS + (uintptr_t)ANIMULA_XIP_OFF)
+
+static const struct device *const xip_flash_dev
+  = DEVICE_DT_GET (DT_CHOSEN (zephyr_flash_controller));
+static size_t xip_pos;
+static bool xip_scanned;
+
+static void xip_scan_once (void)
+{
+  const uint32_t *base = (const uint32_t *)ANIMULA_XIP_BASE;
+  size_t words = ANIMULA_XIP_SIZE / sizeof (uint32_t);
+  size_t i = words;
+  while (i > 0u && base[i - 1u] == 0xFFFFFFFFu)
+    i--;
+  xip_pos = i * sizeof (uint32_t);
+  xip_scanned = true;
+}
+
+bool os_xip_owns (const void *ptr)
+{
+  uintptr_t a = (uintptr_t)ptr;
+  return a >= ANIMULA_XIP_BASE && a < ANIMULA_XIP_BASE + ANIMULA_XIP_SIZE;
+}
+
+bool os_xip_reserve (size_t total_bytes)
+{
+  size_t aligned = (total_bytes + 3u) & ~3u;
+  if (aligned == 0u || aligned > ANIMULA_XIP_SIZE)
+    return false;
+  if (!device_is_ready (xip_flash_dev))
+    return false;
+  if (!xip_scanned)
+    xip_scan_once ();
+  if (xip_pos + aligned > ANIMULA_XIP_SIZE)
+  {
+    if (flash_erase (xip_flash_dev, ANIMULA_XIP_OFF, ANIMULA_XIP_SIZE) != 0)
+      return false;
+    xip_pos = 0u;
+  }
+  return true;
+}
+
+const void *os_xip_store (const void *data, size_t len)
+{
+  const uint8_t *src = (const uint8_t *)data;
+  size_t aligned = (len + 3u) & ~3u;
+  size_t full = len & ~3u;
+  size_t tail = len - full;
+  uintptr_t addr;
+
+  if (!data || len == 0u || !device_is_ready (xip_flash_dev))
+    return NULL;
+  if (!xip_scanned)
+    xip_scan_once ();
+  if (xip_pos + aligned > ANIMULA_XIP_SIZE)
+    return NULL;
+
+  addr = ANIMULA_XIP_BASE + xip_pos;
+  if (full > 0u)
+  {
+    if (flash_write (xip_flash_dev, ANIMULA_XIP_OFF + (off_t)xip_pos, src, full)
+        != 0)
+      return NULL;
+  }
+  if (tail > 0u)
+  {
+    uint8_t pad[4] = {0xFFu, 0xFFu, 0xFFu, 0xFFu};
+    memcpy (pad, src + full, tail);
+    if (flash_write (xip_flash_dev, ANIMULA_XIP_OFF + (off_t)(xip_pos + full),
+                     pad, sizeof (pad))
+        != 0)
+      return NULL;
+  }
+  xip_pos += aligned;
+  return (const void *)addr;
+}
+#else
+bool os_xip_owns (const void *ptr)
+{
+  ARG_UNUSED (ptr);
+  return false;
+}
+
+bool os_xip_reserve (size_t total_bytes)
+{
+  ARG_UNUSED (total_bytes);
+  return false;
+}
+
+const void *os_xip_store (const void *data, size_t len)
+{
+  ARG_UNUSED (data);
+  ARG_UNUSED (len);
+  return NULL;
+}
+#endif
 
 void os_write (const char *buf, size_t len)
 {

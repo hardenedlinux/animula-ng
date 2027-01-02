@@ -78,6 +78,31 @@ config ANIMULA_GC_OBG
 	  Opt into core/heap_obg.c (-DAN_GC_OBG). Leave disabled to use the
 	  stable classic mark-sweep collector (core/heap.c).
 
+config ANIMULA_XIP_FLASH
+	bool "Relocate verified program RO tables to internal NOR Flash (XIP)"
+	default n
+	depends on ANIMULA_NG && FLASH
+	help
+	  After an_load() verifies a program (>= 4 KiB RO footprint), commit
+	  its immutable body, IR, constant pool, function table, and debug
+	  offset table into a dedicated internal NOR Flash sector and free
+	  the RAM copies so the full VM SRAM pool stays available for the
+	  GC heap and actor stacks.
+
+config ANIMULA_XIP_FLASH_OFFSET
+	hex "XIP NOR Flash sector offset from FLASH_BASE"
+	default 0x60000
+	depends on ANIMULA_XIP_FLASH
+	help
+	  Byte offset of the dedicated NOR Flash sector (must be sector-
+	  aligned). On STM32F411 (512 KiB Flash, Alonzo), 0x60000 is Sector 7
+	  (128 KiB, 0x08060000..0x0807FFFF).
+
+config ANIMULA_XIP_FLASH_SIZE
+	hex "XIP NOR Flash region size (bytes, sector-aligned)"
+	default 0x20000
+	depends on ANIMULA_XIP_FLASH
+
 config ANIMULA_PROFILE_RT
 	bool "Hard real-time profile (disables bignum, float, and ports)"
 	default n

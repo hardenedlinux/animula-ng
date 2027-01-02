@@ -53,6 +53,16 @@ enum an_vos_err
 void *os_malloc (size_t size);
 void os_free (void *ptr);
 
+#if !defined(AN_KERNEL)
+/* Optional XIP read-only storage (e.g. internal NOR Flash sector on STM32).
+ * Call os_xip_reserve(total_bytes) before a batch of os_xip_store() calls so
+ * any sector erase happens before the first write of a program.  Platforms
+ * without XIP storage return false / NULL and core keeps RAM copies. */
+bool os_xip_reserve (size_t total_bytes);
+const void *os_xip_store (const void *data, size_t len);
+bool os_xip_owns (const void *ptr);
+#endif
+
 /* Byte sink used by display.  Kernel tier has no display; boom may still
  * implement it for diagnostics. */
 void os_write (const char *buf, size_t len);

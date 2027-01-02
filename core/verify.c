@@ -1781,18 +1781,27 @@ static void free_ctx (vctx *v)
 
 void an_unload (an_prog *p)
 {
+#if !defined(AN_KERNEL)
+  if (p->body && !os_xip_owns (p->body))
+    os_free (p->body);
+  if (p->ir && !os_xip_owns (p->ir))
+    os_free (p->ir);
+  if (p->ir_off && !os_xip_owns (p->ir_off))
+    os_free (p->ir_off);
+  if (p->pool && !os_xip_owns (p->pool))
+    os_free (p->pool);
+  if (p->fns && !os_xip_owns (p->fns))
+    os_free (p->fns);
+#else
   if (p->body)
     os_free (p->body);
   if (p->ir)
     os_free (p->ir);
-#if !defined(AN_KERNEL)
-  if (p->ir_off)
-    os_free (p->ir_off);
-#endif
   if (p->pool)
     os_free (p->pool);
   if (p->fns)
     os_free (p->fns);
+#endif
   if (p->learn_objs)
     os_free (p->learn_objs);
   if (p->learn_edges)
@@ -2341,6 +2350,70 @@ an_status an_load_with (const uint8_t *buf, uint32_t len,
     an_unload (p);
     return st;
   }
+
+#if !defined(AN_KERNEL)
+  /* Relocate verified read-only tables into VOS XIP Flash (if enabled and
+   * non-trivial) so the full VM SRAM pool stays free for the GC heap. */
+  {
+    size_t body_sz = (size_t)p->body_len;
+    size_t ir_sz = (size_t)p->ir_len * sizeof (uint32_t);
+    size_t pool_sz = (size_t)p->pool_len * sizeof (uint32_t);
+    size_t fns_sz = (size_t)p->nfns * sizeof (an_fn);
+    size_t iroff_sz = p->ir_off ? (size_t)p->ir_len * sizeof (uint16_t) : 0u;
+    size_t total = ((body_sz + 3u) & ~3u) + ((ir_sz + 3u) & ~3u)
+                   + ((pool_sz + 3u) & ~3u) + ((fns_sz + 3u) & ~3u)
+                   + ((iroff_sz + 3u) & ~3u);
+    if (total >= 4096u && os_xip_reserve (total))
+    {
+      const void *q;
+      if (p->body && body_sz > 0u)
+      {
+        q = os_xip_store (p->body, body_sz);
+        if (q)
+        {
+          os_free (p->body);
+          p->body = (uint8_t *)(uintptr_t)q;
+        }
+      }
+      if (p->ir && ir_sz > 0u)
+      {
+        q = os_xip_store (p->ir, ir_sz);
+        if (q)
+        {
+          os_free (p->ir);
+          p->ir = (uint32_t *)(uintptr_t)q;
+        }
+      }
+      if (p->pool && pool_sz > 0u)
+      {
+        q = os_xip_store (p->pool, pool_sz);
+        if (q)
+        {
+          os_free (p->pool);
+          p->pool = (uint32_t *)(uintptr_t)q;
+        }
+      }
+      if (p->fns && fns_sz > 0u)
+      {
+        q = os_xip_store (p->fns, fns_sz);
+        if (q)
+        {
+          os_free (p->fns);
+          p->fns = (an_fn *)(uintptr_t)q;
+        }
+      }
+      if (p->ir_off && iroff_sz > 0u)
+      {
+        q = os_xip_store (p->ir_off, iroff_sz);
+        if (q)
+        {
+          os_free (p->ir_off);
+          p->ir_off = (uint16_t *)(uintptr_t)q;
+        }
+      }
+    }
+  }
+#endif
   return AN_OK;
 }
 

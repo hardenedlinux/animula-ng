@@ -58,6 +58,25 @@ void os_free (void *ptr)
   free (ptr);
 }
 
+bool os_xip_reserve (size_t total_bytes)
+{
+  (void)total_bytes;
+  return false;
+}
+
+const void *os_xip_store (const void *data, size_t len)
+{
+  (void)data;
+  (void)len;
+  return NULL;
+}
+
+bool os_xip_owns (const void *ptr)
+{
+  (void)ptr;
+  return false;
+}
+
 void os_write (const char *buf, size_t len)
 {
   (void)fwrite (buf, 1, len, stdout);
